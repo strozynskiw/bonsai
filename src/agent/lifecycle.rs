@@ -129,32 +129,7 @@ impl Agent {
 
     /// Clear the current durable conversation and all of its owned evidence.
     pub async fn clear(&mut self) {
-        self.pending_session_rotation_snapshot = None;
         self.reset_for_new_session().await;
-    }
-
-    /// Clear the live conversation while retaining its durable ledgers for the
-    /// outgoing session flush performed by the TUI.
-    pub(crate) async fn clear_for_session_rotation(&mut self) {
-        let snapshot = SessionRotationSnapshot {
-            context: self.context_message_snapshot(),
-            context_controls: self.context_controls.clone(),
-            context_sources: self.summary_sources.clone(),
-            context_source_stable_ids: self.summary_source_stable_ids.clone(),
-            native_replay: self.native_replay_snapshot(),
-            tool_call_identities: self.tool_call_identity_snapshot(),
-            compaction_events: std::mem::take(&mut self.compaction_events),
-            verification_runs: std::mem::take(&mut self.verification.verification_runs),
-            self_review_runs: std::mem::take(&mut self.self_review_runs),
-        };
-        self.reset_for_new_session().await;
-        self.pending_session_rotation_snapshot = Some(snapshot);
-    }
-
-    pub(crate) fn take_pending_session_rotation_snapshot(
-        &mut self,
-    ) -> Option<SessionRotationSnapshot> {
-        self.pending_session_rotation_snapshot.take()
     }
 
     pub(crate) fn tool_call_identity_snapshot(&self) -> Vec<crate::provider::ToolCallIdentity> {

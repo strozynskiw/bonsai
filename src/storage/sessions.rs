@@ -82,6 +82,13 @@ impl Storage {
 
     pub async fn ensure_project(&self, path: &Path) -> Result<i64> {
         let path = canonicalize_lossy(path);
+        Self::ensure_project_on(&self.pool, &path).await
+    }
+
+    async fn ensure_project_on<'e>(
+        executor: impl sqlx::Executor<'e, Database = Sqlite>,
+        path: &Path,
+    ) -> Result<i64> {
         let path_text = path.to_string_lossy().to_string();
         let display_name = path
             .file_name()
@@ -98,7 +105,7 @@ impl Storage {
         )
         .bind(path_text)
         .bind(display_name)
-        .fetch_one(&self.pool)
+        .fetch_one(executor)
         .await
         .with_context(|| format!("Failed to save project {}", path.display()))
     }
@@ -167,6 +174,27 @@ impl Storage {
         creation: SessionCreation,
     ) -> Result<SessionId> {
         let project_id = self.ensure_project(project_path).await?;
+        Self::insert_session_on(
+            &self.pool,
+            project_id,
+            project_path,
+            provider_id,
+            model,
+            reasoning,
+            creation,
+        )
+        .await
+    }
+
+    async fn insert_session_on<'e>(
+        executor: impl sqlx::Executor<'e, Database = Sqlite>,
+        project_id: i64,
+        project_path: &Path,
+        provider_id: &str,
+        model: &str,
+        reasoning: ReasoningSelection,
+        creation: SessionCreation,
+    ) -> Result<SessionId> {
         let name = project_path
             .file_name()
             .map(|value| value.to_string_lossy().to_string())
@@ -206,10 +234,80 @@ impl Storage {
         .bind(now)
         .bind(kind.as_db_str())
         .bind(level.map(crate::tool::ApprovalLevel::label))
-        .fetch_one(&self.pool)
+        .fetch_one(executor)
         .await
         .context("Failed to create persisted session")?;
         Ok(SessionId::from_raw(id))
+    }
+
+    /// Publish the new identity and end the previous session together.
+    /// No other connection can observe a replacement while the old task or
+    /// its advisory claims still belong to the outgoing session.
+    pub(crate) async fn rotate_lifecycle_session(
+        &self,
+        current: SessionId,
+        project_path: &Path,
+        execution_root: &Path,
+        selection: &SessionRunSelection,
+        exit: SessionExit<'_>,
+    ) -> Result<SessionId> {
+        let path = canonicalize_lossy(project_path);
+        let root = canonical_project_path(execution_root);
+        let mut tx = self
+            .begin_write()
+            .await
+            .context("Failed to begin session rotation")?;
+        let project_id = Self::ensure_project_on(&mut *tx, &path).await?;
+        let next = Self::insert_session_on(
+            &mut *tx,
+            project_id,
+            project_path,
+            &selection.provider_id,
+            &selection.model,
+            selection.reasoning,
+            SessionCreation::Lifecycle,
+        )
+        .await?;
+        anyhow::ensure!(next != current, "Cannot rotate missing session {current}");
+        Self::supersede_active_task_in_tx(
+            &mut tx,
+            current,
+            now_ms(),
+            "A session reset superseded the active task.",
+        )
+        .await?;
+        if let Some(episode) = exit.boundary {
+            Self::close_rotation_episode_in_tx(&mut tx, current, episode).await?;
+        }
+        let updated =
+            Self::write_session_termination(&mut *tx, current, &exit.status, exit.reason).await?;
+        anyhow::ensure!(updated == 1, "Cannot rotate missing session {current}");
+        if exit.status.is_terminal() {
+            Self::release_all_peer_claims_on(&mut *tx, current).await?;
+        }
+        Self::retire_clean_lifecycle_session_on(&mut *tx, current).await?;
+        // The new idle session must be live and own its execution workspace
+        // when other connections first see it. No run timer is open yet.
+        let now = now_ms();
+        let published = sqlx::query(
+            "UPDATE sessions SET peer_execution_root = ?, last_heartbeat_ms = ? WHERE id = ?",
+        )
+        .bind(root)
+        .bind(now)
+        .bind(next.as_i64())
+        .execute(&mut *tx)
+        .await
+        .context("Failed to publish replacement session")?;
+        anyhow::ensure!(
+            published.rows_affected() == 1,
+            "Missing replacement session"
+        );
+        self.attach_recovery_workspace_session_in_tx(&mut tx, execution_root, next, now)
+            .await?;
+        tx.commit()
+            .await
+            .context("Failed to commit session rotation")?;
+        Ok(next)
     }
 
     /// Load the opaque provider cache-routing identity for a persisted session.
@@ -413,6 +511,20 @@ impl Storage {
         status: SessionStatus,
         reason: Option<crate::run_budget::RunBudgetExhaustion>,
     ) -> Result<()> {
+        Self::write_session_termination(&self.pool, session_id, &status, reason).await?;
+        // A finished session holds no advisory claims (peers P4).
+        if status.is_terminal() {
+            self.release_all_peer_claims(session_id).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_session_termination<'e>(
+        executor: impl sqlx::Executor<'e, Database = Sqlite>,
+        session_id: SessionId,
+        status: &SessionStatus,
+        reason: Option<crate::run_budget::RunBudgetExhaustion>,
+    ) -> Result<u64> {
         let now = now_ms();
         let ended_at = status.is_terminal().then_some(now);
         let terminal_reason = reason
@@ -421,7 +533,7 @@ impl Storage {
         // IMPORTANT LIFECYCLE INVARIANT: no terminal session may remain busy.
         // Peers and `/sessions` treat that bit as live work; leaving it set after
         // interruption creates a permanently running ghost session.
-        sqlx::query(
+        let updated = sqlx::query(
             r#"
             UPDATE sessions
             SET status = ?, terminal_reason = ?, updated_at_ms = ?,
@@ -444,7 +556,7 @@ impl Storage {
         .bind(now)
         .bind(status.is_terminal())
         .bind(session_id.as_i64())
-        .execute(&self.pool)
+        .execute(executor)
         .await
         .with_context(|| {
             format!(
@@ -452,11 +564,7 @@ impl Storage {
                 status.as_db_str()
             )
         })?;
-        // A finished session holds no advisory claims (peers P4).
-        if status.is_terminal() {
-            self.release_all_peer_claims(session_id).await?;
-        }
-        Ok(())
+        Ok(updated.rows_affected())
     }
 
     pub async fn set_session_summary(&self, session_id: SessionId, summary: &str) -> Result<()> {

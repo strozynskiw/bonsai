@@ -18,7 +18,9 @@ pub(in crate::commands) fn clear<'a>(context: SharedCommandContext<'a>) -> Comma
         let SharedCommandContext { agent, parsed, .. } = context;
         let ParsedCommand { parts, .. } = parsed;
         let mut outcome = CommandOutcome::default();
-        agent.clear_for_session_rotation().await;
+        if !context.runtime.defer_session_reset {
+            agent.clear().await;
+        }
         outcome.clear_transcript = true;
         let message = if parts.first() == Some(&"/new") {
             "Started new session"

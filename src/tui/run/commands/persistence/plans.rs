@@ -265,7 +265,7 @@ pub(super) async fn new_plan(app: &mut AppState, plan_store: &SharedPlanStore) {
 
 /// Clear the working plan from the canvas: empty the shared plan store, mirror it
 /// into `app.plan`, and drop any saved-plan association. Mirrors the `/new` flow's
-/// clear; the periodic `persist_changed_app_snapshots` re-persists the emptied
+/// clear; the periodic snapshot flush re-persists the emptied
 /// plan via its signature diff, so no manual signature reset is needed here.
 pub(in crate::tui) async fn clear_canvas_plan(app: &mut AppState, plan_store: &SharedPlanStore) {
     {
@@ -412,6 +412,7 @@ pub(in crate::tui::run) async fn open_saved_plan_clean(
         *state.current_session_id,
         deps.project_root,
         app,
+        None,
     )
     .await?;
     let cache_key = deps.storage.conversation_cache_key(next_id).await?;

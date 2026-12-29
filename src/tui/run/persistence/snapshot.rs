@@ -23,44 +23,44 @@ fn usage_snapshot_from_context_report(
     Some(crate::persistence::UsageStateSnapshot { usage, turns })
 }
 
-/// Flush only the app-derived snapshots (transcript, plan, todo) for
-/// `session_id`. Use this — instead of [`persist_changed_snapshots`] — at a site
-/// where the agent is being cleared/replaced as part of the same operation
-/// (`/clear`·`/new`): re-reading the live agent there would persist its *cleared*
-/// context/usage onto the outgoing session, wiping it. The agent's context for
-/// the outgoing session is already current from the periodic flush.
-pub(in crate::tui::run) async fn persist_changed_app_snapshots(
+/// A session boundary must flush dirty surface and agent state together. Use a
+/// required ticket so a previously queued periodic flush cannot write cleared
+/// context over the outgoing session.
+pub(in crate::tui::run) async fn persist_before_session_rotation(
     storage: &Storage,
     session_id: SessionId,
-    app: &AppState,
+    app: &mut AppState,
+    agent: &mut Agent,
     signatures: &mut PersistedSnapshotSignatures,
-) {
+) -> Result<Option<crate::episode::Episode>> {
     let ticket = SnapshotTicket::new(storage, session_id);
-    let Some(writer) = ticket.lock_frame().await else {
-        return;
-    };
+    let outgoing = crate::persistence::AgentStateSnapshot::capture(agent);
     let transcript = app
         .transcript
         .iter()
         .map(crate::protocol::TranscriptItem::from)
         .collect::<Vec<_>>();
+    let receipts = app.pending_peer_delivery_receipts();
     let snapshot = crate::persistence::SessionSnapshotData {
         transcript: &transcript,
         plan: &app.plan,
         todos: &app.todo,
-        agent: None,
+        agent: Some(&outgoing),
         fallback_usage: None,
-        ui_peer_delivery_receipts: &[],
-        agent_peer_delivery_receipts: &[],
+        ui_peer_delivery_receipts: &receipts,
+        agent_peer_delivery_receipts: outgoing.peer_delivery_receipts(),
     };
-    match writer.persist(snapshot, *signatures).await {
-        Ok(outcome) => *signatures = outcome.signatures,
-        Err(error) => tracing::warn!(
-            session_id = %session_id,
-            error = %error,
-            "failed to persist app snapshot batch"
-        ),
+    let written = ticket
+        .lock_required()
+        .await
+        .persist(snapshot, *signatures)
+        .await?;
+    if written.changed {
+        app.clear_peer_delivery_receipts(&receipts);
+        agent.clear_peer_delivery_receipts(outgoing.peer_delivery_receipts());
     }
+    *signatures = written.signatures;
+    Ok(outgoing.into_rotation_boundary())
 }
 
 #[cfg(unix)]

@@ -307,9 +307,12 @@ Forking needs macOS or Linux, a trusted Git project and an idle session. The
 - **Titles** — the agent sets one via `set_session_title` (also an
   [episode](context.md#task-episodes) boundary hint); otherwise the first
   user prompt seeds a derived title.
-- **End** — `/quit`, `/clear`, or `/new` complete the session.
-  `/clear`/`/new` rotate to a fresh row (new cache key, cleared episodes and
-  plan canvas); crash leftovers are promoted to *interrupted* at next boot,
+- **End** — `/quit` completes the session. In the terminal, `/clear` and
+  `/new` save the current conversation and open a fresh session with its
+  own cache key, empty history and blank plan. If the save or switch
+  fails, your current chat and plan stay open. Check the files on disk
+  and run `/doctor` before trying again. Bonsai does not repeat the last
+  task. After a crash, unfinished sessions become *interrupted* at startup,
   excluding rows with a fresh heartbeat (that's what makes concurrent
   sessions safe). Terminal reasons — including typed budget exhaustion — are
   recorded on the row, not reported as generic failures.

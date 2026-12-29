@@ -19,7 +19,7 @@ pub(in crate::tui) use snapshot::apply_session_rewind;
 pub(in crate::tui::run) use snapshot::failed_persistence_flush_for_tests;
 pub(in crate::tui::run) use snapshot::{
     PersistenceFlushResult, SnapshotFlushGate, apply_persistence_flush_result,
-    persist_changed_app_snapshots, persist_changed_snapshots, plan_signature,
+    persist_before_session_rotation, persist_changed_snapshots, plan_signature,
     spawn_changed_snapshot_flush, todo_signature, transcript_signature,
 };
 

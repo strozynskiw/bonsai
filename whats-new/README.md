@@ -24,6 +24,12 @@ To test this safely, run `scripts/quick-test.sh unsaved_result_notice`.
 The tests simulate failures in isolated sessions, check the warning and
 confirm that a later success clears it.
 
+If `/new` or `/clear` fails, stay in the current session to review the
+draft. For example, an unsaved test plan stays on the canvas if Bonsai
+cannot start the next session. Run
+`scripts/quick-test.sh rejected_clear_preserves_live` to check this
+without disturbing a real session.
+
 ### Recover an unsaved plan
 
 If `/save` reports “Plan save unconfirmed”, keep the canvas open.

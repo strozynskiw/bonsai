@@ -354,7 +354,6 @@ impl Agent {
             extensions: builder.extensions,
             hooks: builder.hooks,
             verification: VerificationState::default(),
-            pending_session_rotation_snapshot: None,
             last_retryable_turn: false,
             episode_store: builder.episode_store,
         }

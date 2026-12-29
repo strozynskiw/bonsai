@@ -85,6 +85,8 @@ pub(crate) use yolo::{YoloCommandRequest, parse_yolo_command};
 /// catalog state in addition to the live agent/session pair.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CommandRuntimeContext<'a> {
+    /// A persisted TUI must reserve the next session before resetting the agent.
+    pub(crate) defer_session_reset: bool,
     pub(crate) catalog: Option<&'a crate::model_catalog::ModelCatalog>,
     pub(crate) storage: Option<&'a crate::storage::Storage>,
     /// The built-in working mode active when the command was dispatched, so

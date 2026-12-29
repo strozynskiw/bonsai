@@ -53,6 +53,22 @@ impl AgentStateSnapshot {
         }
     }
 
+    /// Prepare a boundary from the flushed snapshot. The rotation transaction
+    /// decides whether the outgoing episode actually closes.
+    pub(crate) fn into_rotation_boundary(self) -> Option<crate::episode::Episode> {
+        let mut ledger = crate::episode::EpisodeLedger::default();
+        ledger.restore(self.episodes?);
+        let seq = ledger.close_active(
+            crate::episode::EpisodeCloseReason::HardBoundary,
+            self.context.ids.last()?.clone(),
+            crate::util::time::now_ms(),
+        )?;
+        ledger
+            .into_episodes()
+            .into_iter()
+            .find(|episode| episode.seq() == seq)
+    }
+
     /// A crash between intent and settlement leaves filesystem effects unknown.
     /// Keep observations for freshness checks, but grant no edit access from
     /// those reads and never carry a passing verdict across the uncertain gap.

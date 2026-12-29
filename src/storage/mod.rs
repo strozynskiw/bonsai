@@ -394,6 +394,14 @@ impl SessionRunSelection {
     }
 }
 
+/// Outgoing state committed together with a replacement session.
+#[derive(Debug)]
+pub(crate) struct SessionExit<'a> {
+    pub(crate) status: SessionStatus,
+    pub(crate) reason: Option<crate::run_budget::RunBudgetExhaustion>,
+    pub(crate) boundary: Option<&'a crate::episode::Episode>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
     pub summary: SessionSummary,
@@ -627,52 +635,6 @@ impl Storage {
     /// open transaction and a single `now` timestamp shared by all its writes;
     /// it is responsible for its own DELETE/INSERT statements and for calling
     /// [`touch_session`] where the session's `updated_at_ms` should advance.
-    pub(crate) async fn persist_session_rotation_snapshot(
-        &self,
-        session_id: SessionId,
-        snapshot: &crate::agent::SessionRotationSnapshot,
-    ) -> Result<()> {
-        self.with_session_snapshot_tx("session rotation snapshot", async move |tx, now| {
-            self.replace_context_snapshot_in_tx(tx, session_id, &snapshot.context, now)
-                .await?;
-            self.replace_context_control_snapshot_in_tx(
-                tx,
-                session_id,
-                &snapshot.context_controls,
-                &snapshot.context_sources,
-                &snapshot.context_source_stable_ids,
-                now,
-            )
-            .await?;
-            self.replace_native_replay_in_tx(tx, session_id, &snapshot.native_replay)
-                .await?;
-            self.sync_compaction_events_ledger_in_tx(
-                tx,
-                session_id,
-                &snapshot.compaction_events,
-                now,
-            )
-            .await?;
-            self.replace_verification_runs_snapshot_in_tx(
-                tx,
-                session_id,
-                &snapshot.verification_runs,
-                now,
-            )
-            .await?;
-            self.replace_self_review_runs_snapshot_in_tx(
-                tx,
-                session_id,
-                &snapshot.self_review_runs,
-                now,
-            )
-            .await?;
-            self.replace_tool_call_identities_in_tx(tx, session_id, &snapshot.tool_call_identities)
-                .await
-        })
-        .await
-    }
-
     pub(crate) async fn with_session_snapshot_tx<F>(
         &self,
         label: &'static str,

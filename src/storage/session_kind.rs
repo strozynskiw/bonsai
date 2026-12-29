@@ -96,6 +96,13 @@ impl Storage {
     /// unused identities. Preserve crashes, legacy rows, task data, and peer /
     /// configuration audit evidence. Never sweep unrelated sessions.
     pub(crate) async fn retire_clean_lifecycle_session(&self, session_id: SessionId) -> Result<()> {
+        Self::retire_clean_lifecycle_session_on(&self.pool, session_id).await
+    }
+
+    pub(super) async fn retire_clean_lifecycle_session_on<'e>(
+        executor: impl sqlx::Executor<'e, Database = Sqlite>,
+        session_id: SessionId,
+    ) -> Result<()> {
         sqlx::query(
             r#"DELETE FROM sessions
                WHERE id = ? AND status = 'completed'
@@ -113,7 +120,7 @@ impl Storage {
                  AND prompt_token_count = 0 AND completion_token_count = 0"#,
         )
         .bind(session_id.as_i64())
-        .execute(&self.pool)
+        .execute(executor)
         .await
         .context("Failed to retire clean lifecycle session")?;
         Ok(())

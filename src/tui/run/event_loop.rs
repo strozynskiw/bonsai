@@ -1887,7 +1887,7 @@ struct SessionRotationDeps<'a> {
 /// persisted session — otherwise a `clear_transcript: true` catalog-reload
 /// outcome would strand the outgoing session's edits.
 async fn rotate_persisted_session_on_clear(
-    command: &CommandOutcomeEvent,
+    command: &mut CommandOutcomeEvent,
     tasks: &TaskController,
     rotation: SessionRotationDeps<'_>,
     app: &mut AppState,
@@ -1901,84 +1901,65 @@ async fn rotate_persisted_session_on_clear(
         plan_store,
         agent,
     } = rotation;
-    if !matches!(
-        command,
-        CommandOutcomeEvent::Applied {
-            clear_transcript: true,
-            ..
-        }
-    ) {
+    let CommandOutcomeEvent::Applied {
+        clear_transcript,
+        messages,
+        context_report,
+        provider,
+        ..
+    } = command;
+    if !*clear_transcript {
         return;
     }
+    // A failed command still needs normal generation and idle handling, but
+    // must not clear the transcript or announce success in the reducer.
+    let mut reject = |app: &mut AppState, error| {
+        *clear_transcript = false;
+        messages.clear();
+        *provider = None;
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(error))));
+    };
     if tasks.session_activity_is_active().await {
-        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(
+        reject(
+            app,
             UiError::new(
                 "Session still active",
                 "Wait for running subagents to finish or cancel them before rotating the session.",
             ),
-        ))));
+        );
         return;
     }
 
-    // Flush the outgoing session's dirty transcript/plan/todo before clearing
-    // app state and rotating. Otherwise edits made since the last periodic flush
-    // are stranded and lost when the signatures reset below — and the old row,
-    // kept for `/resume`, would be missing its final content. Signature-gated,
-    // so a near-no-op when nothing changed; runs while app.* still holds the old
-    // session (plan is cleared just below). NOTE: this is the *app-only* flush —
-    // the `/clear` handler has already called `agent.clear()`, so re-reading the
-    // live agent here would persist *cleared* context/usage onto the outgoing
-    // session, wiping it. Its agent context is already current from the periodic
-    // flush.
-    persist_changed_app_snapshots(storage, *current_session_id, &*app, persisted_signatures).await;
-    // `agent.clear_for_session_rotation()` has already closed the active
-    // episode and staged every durable ledger that would otherwise disappear
-    // with the cleared live agent. Persist those outgoing rows, then empty the
-    // shared episode store before assigning a new session id. Otherwise the old
-    // session keeps an Active row and the new session can recall archives from
-    // its predecessor.
-    let (outgoing_episodes, outgoing_session_snapshot) = {
-        let mut agent = agent.lock().await;
-        (
-            agent.episodes_snapshot(),
-            agent.take_pending_session_rotation_snapshot(),
-        )
+    let mut agent_guard = agent.lock().await;
+    let Ok(boundary) = persist_before_session_rotation(
+        storage,
+        *current_session_id,
+        app,
+        &mut agent_guard,
+        persisted_signatures,
+    )
+    .await
+    else {
+        reject(app, UiError::session_save_failed());
+        return;
     };
-    if let Some(snapshot) = outgoing_session_snapshot
-        && let Err(err) = storage
-            .persist_session_rotation_snapshot(*current_session_id, &snapshot)
-            .await
+    match rotate_persisted_session(
+        storage,
+        *current_session_id,
+        project_root,
+        app,
+        boundary.as_ref(),
+    )
+    .await
     {
-        tracing::warn!(
-            session_id = %*current_session_id,
-            error = %format!("{err:#}"),
-            "failed to persist outgoing session ledgers during session rotation"
-        );
-    }
-    if let Some(episodes) = outgoing_episodes.as_deref()
-        && let Err(err) = storage
-            .replace_episodes_snapshot(*current_session_id, episodes)
-            .await
-    {
-        tracing::warn!(
-            session_id = %*current_session_id,
-            error = %format!("{err:#}"),
-            "failed to persist outgoing episodes during session rotation"
-        );
-    }
-    agent.lock().await.clear_episodes_for_session_rotation();
-    {
-        let mut plan = plan_store.lock().await;
-        plan.edit().clear();
-        app.plan = plan.clone();
-        app.plan_run.split_goal = false;
-    }
-    app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(None)));
-    match rotate_persisted_session(storage, *current_session_id, project_root, &*app).await {
         Ok(next_id) => {
+            agent_guard.clear().await;
+            agent_guard.clear_episodes_for_session_rotation();
+            clear_canvas_plan(app, plan_store).await;
             *current_session_id = next_id;
+            // Rotation already published the heartbeat and attached recovery.
+            *active_session_id.lock().await = Some(next_id);
             let cache_key = storage.conversation_cache_key(next_id).await;
-            let mut agent_guard = agent.lock().await;
             if let Some(service) = agent_guard.interaction() {
                 service.clear_session_rules();
             }
@@ -1990,37 +1971,13 @@ async fn rotate_persisted_session_on_clear(
             if let Err(error) = agent_guard.goal.bind(storage.clone(), next_id).await {
                 tracing::error!(%error, "failed to attach new session goal");
             }
+            *context_report = Some(Box::new(agent_guard.context_report()));
             drop(agent_guard);
             if let Err(err) = cache_key {
                 tracing::warn!(
                     session_id = %next_id,
                     error = %format!("{err:#}"),
                     "failed to apply cache key for rotated session"
-                );
-            }
-            if let Err(err) = async {
-                storage
-                    .register_peer_execution_root(next_id, &app.workspace.project_root)
-                    .await?;
-                crate::storage::activate_session_heartbeat(storage, active_session_id, next_id)
-                    .await
-            }
-            .await
-            {
-                tracing::warn!(
-                    session_id = %next_id,
-                    error = %format!("{err:#}"),
-                    "failed to activate rotated session heartbeat"
-                );
-            }
-            if let Err(err) = storage
-                .attach_recovery_workspace_session(&app.workspace.project_root, next_id)
-                .await
-            {
-                tracing::warn!(
-                    session_id = %next_id,
-                    error = %format!("{err:#}"),
-                    "failed to reattach rotated recovery session"
                 );
             }
             if let Ok(Some(active_session_summary)) = storage.session_summary(next_id).await {
@@ -2042,9 +1999,7 @@ async fn rotate_persisted_session_on_clear(
                 &app.todo,
             );
         }
-        Err(_) => app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(
-            UiError::session_save_failed(),
-        )))),
+        Err(_) => reject(app, UiError::session_save_failed()),
     }
 }
 
@@ -2121,7 +2076,7 @@ async fn drain_runtime_events_for_frame(
     deps: RuntimeEventDrainDeps<'_>,
 ) -> bool {
     let mut changed = false;
-    while let Ok(event) = runtime_receiver.try_recv() {
+    while let Ok(mut event) = runtime_receiver.try_recv() {
         // Cancellation invalidates only the matching command generation. Peer,
         // background, and other runtime events remain queued and are handled.
         if runtime_event_is_stale_command(app, &event) {
@@ -2135,7 +2090,7 @@ async fn drain_runtime_events_for_frame(
         changed = true;
         // /clear and /new reset the conversation and rotate to a fresh
         // persisted session; the plan canvas belongs to it.
-        if let RuntimeEvent::Command(CommandEvent::Finished(command)) = &event {
+        if let RuntimeEvent::Command(CommandEvent::Finished(command)) = &mut event {
             rotate_persisted_session_on_clear(
                 command,
                 tasks,
@@ -2216,12 +2171,12 @@ async fn drain_runtime_events_for_frame(
                 state.model_catalog,
                 state.last_model_cache_signature,
             );
-            let event = RuntimeEvent::Command(CommandEvent::Finished(outcome));
+            let mut event = RuntimeEvent::Command(CommandEvent::Finished(outcome));
             // A catalog-reload outcome that clears the transcript must rotate
             // the persisted session on the same path as a bare
             // CommandFinished — otherwise it would clear the in-app transcript
             // without flushing/rotating and strand the outgoing edits.
-            if let RuntimeEvent::Command(CommandEvent::Finished(command)) = &event {
+            if let RuntimeEvent::Command(CommandEvent::Finished(command)) = &mut event {
                 rotate_persisted_session_on_clear(
                     command,
                     tasks,

@@ -644,30 +644,22 @@ pub(in crate::tui::run) async fn rotate_persisted_session(
     current_session_id: SessionId,
     project_root: &std::path::Path,
     app: &AppState,
+    boundary: Option<&crate::episode::Episode>,
 ) -> Result<SessionId> {
-    let reason = crate::storage::TaskTerminalReason::new(
-        crate::storage::TaskTerminalReasonCode::GoalSuperseded,
-        "A session reset superseded the active task.",
-    );
+    let selection =
+        crate::storage::SessionRunSelection::new(&app.provider, &app.model, app.reasoning);
     storage
-        .finish_active_task_run(
+        .rotate_lifecycle_session(
             current_session_id,
-            crate::storage::TaskOutcome::Superseded,
-            Some(&reason),
+            project_root,
+            &app.workspace.project_root,
+            &selection,
+            crate::storage::SessionExit {
+                status: terminal_session_status(&app.session.status),
+                reason: app.session.terminal_reason,
+                boundary,
+            },
         )
-        .await?;
-    storage
-        .mark_session_termination(
-            current_session_id,
-            terminal_session_status(&app.session.status),
-            app.session.terminal_reason,
-        )
-        .await?;
-    storage
-        .retire_clean_lifecycle_session(current_session_id)
-        .await?;
-    storage
-        .start_lifecycle_session(project_root, &app.provider, &app.model, app.reasoning)
         .await
 }
 

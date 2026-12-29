@@ -166,6 +166,7 @@ impl CommandJob {
             &self.deps.project_root,
             self.deps.registry.clone(),
             crate::commands::CommandRuntimeContext {
+                defer_session_reset: self.deps.storage.is_some(),
                 catalog: Some(&self.deps.model_catalog),
                 storage: self.deps.storage.as_ref(),
                 active_mode: self.deps.active_mode,

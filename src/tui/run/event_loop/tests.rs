@@ -926,9 +926,8 @@ async fn clear_rotation_persists_hard_boundary_and_isolates_episode_ledger() {
             .live_bindings
             .insert(id.clone(), response_id);
         agent.restore_native_replay(&old_native_replay).unwrap();
-        agent.clear_for_session_rotation().await;
     }
-    let command = CommandOutcomeEvent::Applied {
+    let mut command = CommandOutcomeEvent::Applied {
         generation: None,
         clear_transcript: true,
         messages: Vec::new(),
@@ -946,7 +945,7 @@ async fn clear_rotation_persists_hard_boundary_and_isolates_episode_ledger() {
     let tasks = TaskController::new(sender);
 
     rotate_persisted_session_on_clear(
-        &command,
+        &mut command,
         &tasks,
         SessionRotationDeps {
             storage: &storage,
@@ -974,6 +973,13 @@ async fn clear_rotation_persists_hard_boundary_and_isolates_episode_ledger() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        outgoing[0].end_stable_id(),
+        outgoing_snapshot
+            .context_message_ids
+            .last()
+            .map(String::as_str)
+    );
     assert_eq!(outgoing_snapshot.verification_runs.len(), 1);
     assert_eq!(outgoing_snapshot.self_review_runs.len(), 1);
     assert_eq!(outgoing_snapshot.compaction_events, [compaction_event]);
@@ -1060,7 +1066,7 @@ async fn failed_session_save_keeps_database_details_out_of_the_persisted_error()
     let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let tasks = TaskController::new(sender);
     let agent = test_agent(Box::new(CompleteProvider));
-    let command = CommandOutcomeEvent::Applied {
+    let mut command = CommandOutcomeEvent::Applied {
         generation: None,
         clear_transcript: true,
         messages: Vec::new(),
@@ -1070,7 +1076,7 @@ async fn failed_session_save_keeps_database_details_out_of_the_persisted_error()
         open_modal: None,
     };
     rotate_persisted_session_on_clear(
-        &command,
+        &mut command,
         &tasks,
         SessionRotationDeps {
             storage: &storage,
@@ -1085,7 +1091,7 @@ async fn failed_session_save_keeps_database_details_out_of_the_persisted_error()
     )
     .await;
     assert_eq!(active, session);
-    persist_changed_app_snapshots(&storage, session, &app, &mut signatures).await;
+    persist_changed_snapshots(&storage, session, &mut app, agent, &mut signatures).await;
     let saved = storage
         .load_session_snapshot(session)
         .await
@@ -1100,6 +1106,375 @@ async fn failed_session_save_keeps_database_details_out_of_the_persisted_error()
 }
 
 #[tokio::test]
+async fn rejected_clear_preserves_live_and_resumable_state_after_command_reduction() {
+    // A real command first runs the shared handler, then the frame handles the
+    // rotation, then the reducer applies the command. Test all three steps.
+    for (input, trigger) in [
+        (
+            "/clear",
+            "CREATE TRIGGER reject_clear BEFORE INSERT ON sessions
+             BEGIN SELECT RAISE(ABORT, 'private clear marker'); END",
+        ),
+        (
+            "/new",
+            "CREATE TRIGGER reject_clear BEFORE INSERT ON transcript_blocks
+             BEGIN SELECT RAISE(ABORT, 'private clear marker'); END",
+        ),
+        (
+            "/clear",
+            "CREATE TRIGGER reject_clear BEFORE UPDATE OF peer_execution_root ON sessions
+             BEGIN SELECT RAISE(ABORT, 'private clear marker'); END",
+        ),
+        (
+            "/new",
+            "CREATE TRIGGER reject_clear BEFORE UPDATE OF status ON episodes
+             WHEN OLD.status = 'active' AND NEW.status = 'closed'
+             BEGIN SELECT RAISE(ABORT, 'private clear marker'); END",
+        ),
+    ] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (storage, session) = storage_with_active_session(dir.path()).await;
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let mut tasks = TaskController::new(sender.clone());
+        let deps = runtime_action_deps(
+            &storage,
+            dir.path(),
+            session,
+            Arc::new(Mutex::new(authorized_codex_store())),
+            sender.clone(),
+        );
+        let mut app = app();
+        app.transcript.push(TranscriptItem::UserMessage {
+            text: "keep me".into(),
+        });
+        let plan = section_only_plan("Keep this plan");
+        *deps.plan_store.lock().await = plan.clone();
+        app.plan = plan.clone();
+        let context = {
+            let mut agent = deps.agent.lock().await;
+            agent.set_episode_store(crate::episode::SharedEpisodeStore::default());
+            agent
+                .run(
+                    "keep me",
+                    tokio_util::sync::CancellationToken::new(),
+                    Arc::new(NullSink),
+                )
+                .await
+                .unwrap();
+            agent.restore_verification_runs(vec![sample_verification_run(
+                1_700_000_000_000,
+                "cargo test",
+            )]);
+            agent.context_message_snapshot()
+        };
+        let mut active = session;
+        let mut signatures = zero_signatures();
+        persist_changed_snapshots(
+            &storage,
+            session,
+            &mut app,
+            deps.agent.clone(),
+            &mut signatures,
+        )
+        .await;
+        app.transcript.push(TranscriptItem::UserMessage {
+            text: "last dirty edit".into(),
+        });
+        let mut tx = storage.begin_write().await.unwrap();
+        sqlx::query(trigger).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        app.reduce(AppAction::Core(CoreAction::SetTaskState(
+            TaskState::Command,
+        )));
+        tasks
+            .start_command(
+                input.into(),
+                app.command_generation(),
+                CommandTaskDeps {
+                    agent: deps.agent.clone(),
+                    session_store: deps.session_store.clone(),
+                    project_root: dir.path().to_path_buf(),
+                    registry: deps.registry.clone(),
+                    model_catalog: deps.model_catalog.clone(),
+                    storage: Some(storage.clone()),
+                    credential_persistence: app.credential_persistence,
+                    active_mode: Some(AgentMode::Coding),
+                },
+            )
+            .unwrap();
+        let RuntimeEvent::Command(CommandEvent::Finished(outcome)) = events.recv().await.unwrap()
+        else {
+            panic!("expected a completed command");
+        };
+        let event = if input == "/new" {
+            CommandEvent::CatalogReloaded {
+                model_catalog: deps.model_catalog.clone(),
+                registry: deps.registry.clone(),
+                outcome,
+            }
+        } else {
+            CommandEvent::Finished(outcome)
+        };
+        sender.send(RuntimeEvent::Command(event)).unwrap();
+        let peer_bus = Arc::new(crate::peer::PeerBus::new(
+            storage.clone(),
+            deps.active_session_id.clone(),
+            dir.path().to_path_buf(),
+        ));
+        let (_ui, mut ui_receiver) = mpsc::unbounded_channel();
+        assert!(
+            drain_runtime_events_for_frame(
+                &mut events,
+                &mut app,
+                &tasks,
+                RuntimeDrainState {
+                    ui_receiver: &mut ui_receiver,
+                    deferred_ui_event: &mut None,
+                    current_session_id: &mut active,
+                    persisted_signatures: &mut signatures,
+                    model_catalog: &mut deps.model_catalog.clone(),
+                    registry: &mut deps.registry.clone(),
+                    last_model_cache_signature: &mut None,
+                    pending_peer_wake: &mut None,
+                    pending_peer_wait_recheck: &mut None,
+                    repo_map: &mut empty_repo_map_injector(),
+                    background_spawns: &mut tokio::task::JoinSet::new(),
+                },
+                RuntimeEventDrainDeps {
+                    storage: &storage,
+                    agent: &deps.agent,
+                    active_session_id: &deps.active_session_id,
+                    project_root: dir.path(),
+                    plan_store: &deps.plan_store,
+                    session_store: &deps.session_store,
+                    background_tasks: &deps.background_tasks,
+                    terminals: &deps.terminals,
+                    peer_bus: &peer_bus,
+                    memory: &None,
+                },
+            )
+            .await
+        );
+        assert_eq!(app.task_state, TaskState::Idle);
+        assert_eq!(active, session);
+        assert_eq!(*deps.active_session_id.lock().await, Some(session));
+        assert_eq!(app.plan, plan);
+        assert_eq!(*deps.plan_store.lock().await, plan);
+        assert_eq!(
+            deps.agent.lock().await.context_message_snapshot().messages,
+            context.messages
+        );
+
+        // A crash before the next flush must restore the same active span,
+        // even when the replacement failed after the boundary was written.
+        let episodes = storage.load_episodes(session).await.unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].status(), crate::episode::EpisodeStatus::Active);
+        assert_eq!(episodes[0].close_reason(), None);
+        assert_eq!(episodes[0].end_stable_id(), None);
+
+        // A later periodic or shutdown flush must not overwrite the old session
+        // with empty engine context or the success message from the rejected command.
+        let mut tx = storage.begin_write().await.unwrap();
+        sqlx::query("DROP TRIGGER reject_clear")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        persist_changed_snapshots(
+            &storage,
+            session,
+            &mut app,
+            deps.agent.clone(),
+            &mut signatures,
+        )
+        .await;
+        let saved = storage
+            .load_session_snapshot(session)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.summary.status, SessionStatus::Active);
+        assert_eq!(saved.verification_runs.len(), 1);
+        assert_eq!(
+            saved.episodes[0].status(),
+            crate::episode::EpisodeStatus::Active
+        );
+        assert_eq!(saved.plan.title, plan.title);
+        assert!(matches!(saved.transcript.as_slice(), [
+            crate::protocol::TranscriptItem::UserMessage { text: first },
+            crate::protocol::TranscriptItem::UserMessage { text: last },
+            crate::protocol::TranscriptItem::Error { error },
+        ] if first=="keep me" && last=="last dirty edit" && error.detail.contains("/doctor") && !error.detail.contains("private clear marker")));
+        let resumed = test_agent(Box::new(CompleteProvider));
+        let mut resumed = resumed.lock().await;
+        crate::persistence::restore_agent_state(&mut resumed, &saved).await;
+        assert_eq!(
+            resumed.context_message_snapshot().messages,
+            context.messages
+        );
+    }
+}
+
+#[tokio::test]
+async fn rotation_rolls_back_replacement_task_and_claims_when_termination_fails() {
+    use crate::storage::{TaskOutcome, TaskTerminalReasonCode};
+
+    // Reject only after both creation and task supersession happened. The
+    // session trigger also rejects a compensating attempt to close a stray
+    // identity. The claim trigger fails even later, after termination itself.
+    for trigger in [
+        "CREATE TRIGGER reject_switch BEFORE UPDATE OF status ON sessions
+         WHEN NEW.status='completed' AND EXISTS (SELECT 1 FROM sessions WHERE kind='lifecycle_only')
+            AND EXISTS (SELECT 1 FROM task_runs WHERE outcome='superseded')
+         BEGIN SELECT RAISE(ABORT, 'switch fixture'); END",
+        "CREATE TRIGGER reject_switch BEFORE UPDATE OF released_at_ms ON peer_claims
+         WHEN EXISTS (SELECT 1 FROM sessions WHERE kind='lifecycle_only')
+            AND EXISTS (SELECT 1 FROM task_runs WHERE outcome='superseded')
+         BEGIN SELECT RAISE(ABORT, 'switch fixture'); END",
+        "CREATE TRIGGER reject_switch BEFORE UPDATE OF last_heartbeat_ms ON sessions
+         WHEN NEW.kind='lifecycle_only'
+         BEGIN SELECT RAISE(ABORT, 'switch fixture'); END",
+        "CREATE TRIGGER reject_switch BEFORE UPDATE OF session_id ON recovery_points
+         BEGIN SELECT RAISE(ABORT, 'switch fixture'); END",
+    ] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (storage, session) = storage_with_active_session(dir.path()).await;
+        let prior = storage.start_task_run(session, None, "done").await.unwrap();
+        let prior = storage
+            .finish_task_run(prior.id, TaskOutcome::Succeeded, None)
+            .await
+            .unwrap();
+        let running = storage
+            .start_task_run(session, None, "keep running")
+            .await
+            .unwrap();
+        storage.begin_session_run(session).await.unwrap();
+        storage
+            .record_session_heartbeat(session, true)
+            .await
+            .unwrap();
+        storage
+            .add_peer_claim(dir.path(), session, "src/lib.rs")
+            .await
+            .unwrap();
+        let execution_root = dir.path().join("worktree");
+        std::fs::create_dir(&execution_root).unwrap();
+        let root = crate::storage::canonical_project_path(&execution_root);
+        let mut tx = storage.begin_write().await.unwrap();
+        sqlx::query(
+            "INSERT INTO recovery_points
+             (id, session_id, project_path, repository_path, worktree_path,
+              baseline_ref, source_index_tree, state, created_at_ms, updated_at_ms)
+             VALUES ('swap', ?, 'project', 'repo', ?, 'base', 'tree', 'active', 1, 1)",
+        )
+        .bind(session.as_i64())
+        .bind(&root)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(trigger).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut app = app();
+        app.session.status = SessionStatus::Active;
+        app.workspace.project_root = execution_root;
+
+        let error = rotate_persisted_session(&storage, session, dir.path(), &app, None)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("switch fixture"));
+        let mut tx = storage.begin_write().await.unwrap();
+        let ids = sqlx::query_scalar::<_, i64>("SELECT id FROM sessions")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            ids,
+            [session.as_i64()],
+            "a rejected switch cannot leave a replacement identity"
+        );
+        let active = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sessions WHERE status='active' AND busy=1
+             AND active_run_started_at_ms IS NOT NULL AND ended_at_ms IS NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            active, 1,
+            "failed rotation must not close the active time segment"
+        );
+        let owner = sqlx::query_scalar::<_, i64>(
+            "SELECT session_id FROM recovery_points WHERE id = 'swap'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(owner, session.as_i64());
+        sqlx::query("DROP TRIGGER reject_switch")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            storage.active_task_run(session).await.unwrap(),
+            Some(running.clone())
+        );
+        assert_eq!(
+            storage.peer_claims_for_session(session).await.unwrap(),
+            ["src/lib.rs"]
+        );
+
+        // Only a new explicit request after the fault is removed may switch.
+        let next = rotate_persisted_session(&storage, session, dir.path(), &app, None)
+            .await
+            .unwrap();
+        assert_ne!(next, session);
+        let mut tx = storage.begin_write().await.unwrap();
+        let ready = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sessions s JOIN recovery_points r ON r.session_id = s.id
+             WHERE s.id = ? AND s.peer_execution_root = ? AND s.last_heartbeat_ms IS NOT NULL
+               AND s.busy = 0 AND r.id = 'swap'",
+        )
+        .bind(next.as_i64())
+        .bind(&root)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(ready, 1, "the replacement must be ready at commit");
+        tx.commit().await.unwrap();
+        assert_eq!(
+            storage.session_summary(next).await.unwrap().unwrap().status,
+            SessionStatus::Active
+        );
+        assert_eq!(
+            storage
+                .session_summary(session)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            SessionStatus::Completed
+        );
+        let superseded = storage.task_run(running.id).await.unwrap().unwrap();
+        assert_eq!(superseded.outcome, Some(TaskOutcome::Superseded));
+        assert_eq!(
+            superseded.terminal_reason.unwrap().code,
+            TaskTerminalReasonCode::GoalSuperseded
+        );
+        assert_eq!(storage.task_run(prior.id).await.unwrap(), Some(prior));
+        assert!(
+            storage
+                .peer_claims_for_session(session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn clear_rotation_flushes_dirty_edit_made_since_the_last_periodic_flush() {
     // N2 regression: a dirty transcript edit made after the last periodic
     // flush (signatures still default, so nothing has hit storage yet) must
@@ -1108,7 +1483,7 @@ async fn clear_rotation_flushes_dirty_edit_made_since_the_last_periodic_flush() 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let (storage, old_session_id) = storage_with_active_session(temp_dir.path()).await;
     let agent = test_agent(Box::new(CompleteProvider));
-    let command = CommandOutcomeEvent::Applied {
+    let mut command = CommandOutcomeEvent::Applied {
         generation: None,
         clear_transcript: true,
         messages: Vec::new(),
@@ -1129,7 +1504,7 @@ async fn clear_rotation_flushes_dirty_edit_made_since_the_last_periodic_flush() 
     let tasks = TaskController::new(sender);
 
     rotate_persisted_session_on_clear(
-        &command,
+        &mut command,
         &tasks,
         SessionRotationDeps {
             storage: &storage,

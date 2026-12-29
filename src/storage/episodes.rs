@@ -10,7 +10,8 @@ use crate::episode::{
 };
 
 impl Storage {
-    pub async fn replace_episodes_snapshot(
+    #[cfg(test)]
+    pub(crate) async fn replace_episodes_snapshot(
         &self,
         session_id: SessionId,
         episodes: &[Episode],
@@ -123,6 +124,33 @@ impl Storage {
                 )
             })?;
         }
+        Ok(())
+    }
+
+    /// Seal only the active span that was just flushed. Earlier archives and
+    /// recall counters must not be rewritten during a session switch.
+    pub(super) async fn close_rotation_episode_in_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        session: SessionId,
+        episode: &Episode,
+    ) -> Result<()> {
+        let closed = sqlx::query(
+            "UPDATE episodes SET status = ?, close_reason = ?, end_stable_id = ?, closed_at_ms = ?
+             WHERE session_id = ? AND seq = ? AND status = ? AND start_stable_id = ? AND opened_at_ms = ?",
+        )
+        .bind(episode.status().as_db_str())
+        .bind(episode.close_reason().map(EpisodeCloseReason::as_db_str))
+        .bind(episode.end_stable_id())
+        .bind(episode.closed_at_ms())
+        .bind(session.as_i64())
+        .bind(i64::try_from(episode.seq())?)
+        .bind(EpisodeStatus::Active.as_db_str())
+        .bind(episode.start_stable_id())
+        .bind(episode.opened_at_ms())
+        .execute(&mut **tx)
+        .await
+        .context("Failed to close outgoing episode")?;
+        anyhow::ensure!(closed.rows_affected() == 1, "Outgoing episode changed");
         Ok(())
     }
 

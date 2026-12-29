@@ -465,23 +465,6 @@ pub(crate) struct BackgroundVerificationCapture {
     pub(crate) command: String,
 }
 
-/// Durable ledgers staged while `/clear` or `/new` rotates the session.
-///
-/// The live agent starts empty before the TUI assigns the next session id, so
-/// the outgoing rows must remain available for one final persistence flush.
-#[derive(Debug)]
-pub(crate) struct SessionRotationSnapshot {
-    pub(crate) context: ContextMessageSnapshot,
-    pub(crate) context_controls: HashMap<String, ContextControlState>,
-    pub(crate) context_sources: HashMap<String, Vec<ChatCompletionRequestMessage>>,
-    pub(crate) context_source_stable_ids: HashMap<String, Vec<String>>,
-    pub(crate) native_replay: NativeReplaySnapshot,
-    pub(crate) tool_call_identities: Vec<crate::provider::ToolCallIdentity>,
-    pub(crate) compaction_events: Vec<CompactionEvent>,
-    pub(crate) verification_runs: Vec<crate::verification::VerificationRunRecord>,
-    pub(crate) self_review_runs: Vec<SelfReviewRunRecord>,
-}
-
 /// Read evidence maps (inspections, mentions, delegation) populated during
 /// tool execution and cleared together in `reset_transient_state`.
 /// Four fields; grouped into a sub-struct following the `ToolRegistrySet` pattern.
@@ -711,7 +694,6 @@ pub struct Agent {
     /// in evals and most unit tests, where it never matches any hook.
     hooks: Arc<crate::hooks::HookEngine>,
     verification: VerificationState,
-    pending_session_rotation_snapshot: Option<SessionRotationSnapshot>,
     /// Whether this context contains a human-submitted turn that `/retry` may
     /// continue without replaying its prompt.
     last_retryable_turn: bool,

@@ -341,6 +341,7 @@ async fn run(
         &project_root,
         core.registry.clone(),
         CommandRuntimeContext {
+            defer_session_reset: false,
             catalog: Some(&core.model_catalog),
             storage: Some(&core.storage),
             active_mode: None,

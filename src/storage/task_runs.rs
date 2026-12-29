@@ -237,6 +237,31 @@ impl Storage {
         .await
     }
 
+    pub(super) async fn supersede_active_task_in_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        now: i64,
+        detail: &'static str,
+    ) -> Result<Option<i64>> {
+        sqlx::query_scalar(
+            r#"
+            UPDATE task_runs
+            SET outcome = ?, terminal_reason_code = ?, terminal_reason_detail = ?,
+                ended_at_ms = MAX(?, started_at_ms)
+            WHERE session_id = ? AND outcome IS NULL
+            RETURNING ended_at_ms
+            "#,
+        )
+        .bind(TaskOutcome::Superseded.as_db_str())
+        .bind(TaskTerminalReasonCode::GoalSuperseded.as_db_str())
+        .bind(detail)
+        .bind(now)
+        .bind(session_id.as_i64())
+        .fetch_optional(&mut **tx)
+        .await
+        .with_context(|| format!("Failed to supersede active task for session {session_id}"))
+    }
+
     pub(crate) async fn start_task_run_with_goal_id(
         &self,
         session_id: SessionId,
@@ -263,23 +288,13 @@ impl Storage {
 
         self.promote_task_session_in_tx(&mut tx, session_id).await?;
 
-        let superseded_at: Option<i64> = sqlx::query_scalar(
-            r#"
-            UPDATE task_runs
-            SET outcome = ?, terminal_reason_code = ?, terminal_reason_detail = ?,
-                ended_at_ms = MAX(?, started_at_ms)
-            WHERE session_id = ? AND outcome IS NULL
-            RETURNING ended_at_ms
-            "#,
+        let superseded_at = Self::supersede_active_task_in_tx(
+            &mut tx,
+            session_id,
+            now,
+            TaskTerminalReasonCode::GoalSuperseded.fallback_detail(),
         )
-        .bind(TaskOutcome::Superseded.as_db_str())
-        .bind(TaskTerminalReasonCode::GoalSuperseded.as_db_str())
-        .bind(TaskTerminalReasonCode::GoalSuperseded.fallback_detail())
-        .bind(now)
-        .bind(session_id.as_i64())
-        .fetch_optional(&mut *tx)
-        .await
-        .with_context(|| format!("Failed to supersede active task for session {session_id}"))?;
+        .await?;
 
         // Preserve task order even if the wall clock moved backwards.
         let now = superseded_at.unwrap_or(now);

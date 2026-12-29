@@ -1936,12 +1936,19 @@ impl Storage {
     /// Release every live claim held by `session_id` — called when a session
     /// reaches a terminal status (clean exit or crash-recovery promotion).
     pub async fn release_all_peer_claims(&self, session_id: SessionId) -> Result<()> {
+        Self::release_all_peer_claims_on(&self.pool, session_id).await
+    }
+
+    pub(super) async fn release_all_peer_claims_on<'e>(
+        executor: impl sqlx::Executor<'e, Database = Sqlite>,
+        session_id: SessionId,
+    ) -> Result<()> {
         sqlx::query(
             "UPDATE peer_claims SET released_at_ms = ? WHERE session_id = ? AND released_at_ms IS NULL",
         )
         .bind(now_ms())
         .bind(session_id.as_i64())
-        .execute(&self.pool)
+        .execute(executor)
         .await
         .with_context(|| format!("Failed to release claims for session {session_id}"))?;
         Ok(())

@@ -178,6 +178,7 @@ async fn handle_command(
         project_root,
         registry,
         super::CommandRuntimeContext {
+            defer_session_reset: false,
             catalog: None,
             storage: None,
             active_mode: Some(crate::agent::AgentMode::Coding),
@@ -201,6 +202,7 @@ async fn handle_command_with_model_catalog(
         project_root,
         registry,
         super::CommandRuntimeContext {
+            defer_session_reset: false,
             catalog: Some(catalog),
             storage: None,
             active_mode: Some(crate::agent::AgentMode::Coding),
