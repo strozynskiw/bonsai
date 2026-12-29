@@ -67,7 +67,7 @@ impl Combination {
         if overlaps_ignored(&ignored, &diff, fold) {
             return Ok(true);
         }
-        if !rules_changed {
+        if !rules_changed || ignored.is_empty() {
             return Ok(false);
         }
         // An ignored rule file might become active under the new rules.
@@ -163,27 +163,22 @@ async fn exposes_ignored(
         .collect();
     let mark = ["update-index", "--skip-worktree", "-z", "--stdin"].map(OsString::from);
     ensure_git_success(&git_output(root, mark, &env, Some(&rules)).await?)?;
-    // Bound each exchange so Git can echo every path while stdin is written.
+    // The Git runner drains output while writing, so even a large
+    // checkout needs only one process to evaluate the candidate rules.
     let mut input = Vec::new();
-    for (i, path) in ignored.iter().enumerate() {
+    for path in ignored {
         // A leading colon in an ignored name is data, never a pathspec.
         input.extend_from_slice(b"./");
         input.extend_from_slice(path);
         input.push(0);
-        if input.len() >= 4096 || i + 1 == ignored.len() {
-            let check = ["check-ignore", "-z", "--stdin"].map(OsString::from);
-            let output = git_output(root, check, &env, Some(&input)).await?;
-            anyhow::ensure!(
-                matches!(output.status.code(), Some(0 | 1)),
-                "Could not check the proposed ignore rules"
-            );
-            if output.stdout != input {
-                return Ok(true);
-            }
-            input.clear();
-        }
     }
-    Ok(false)
+    let check = ["check-ignore", "-z", "--stdin"].map(OsString::from);
+    let output = git_output(root, check, &env, Some(&input)).await?;
+    anyhow::ensure!(
+        matches!(output.status.code(), Some(0 | 1)),
+        "Could not check the proposed ignore rules"
+    );
+    Ok(output.stdout != input)
 }
 
 #[cfg(test)]

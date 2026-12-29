@@ -154,18 +154,32 @@ where
         command.env(key, value);
     }
     let mut child = command.spawn().context("Failed to start git")?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().context("Failed to open git stdin")?;
+    // Git can fill stdout or stderr before reading all its input. Drain
+    // both pipes concurrently and keep the whole exchange under one deadline.
+    let stdin = child.stdin.take();
+    let write = async move {
         use tokio::io::AsyncWriteExt;
+        let Some(input) = input else {
+            return Ok(());
+        };
+        let mut stdin = stdin.context("Failed to open git stdin")?;
         stdin
             .write_all(input)
             .await
-            .context("Failed to write to git")?;
-    }
-    tokio::time::timeout(deadline, child.wait_with_output())
-        .await
-        .context("Git operation timed out")?
-        .context("Failed to wait for git")
+            .context("Failed to write to git")
+    };
+    let read = async {
+        child
+            .wait_with_output()
+            .await
+            .context("Failed to wait for git")
+    };
+    tokio::time::timeout(deadline, async {
+        let ((), output) = tokio::try_join!(write, read)?;
+        Ok(output)
+    })
+    .await
+    .context("Git operation timed out")?
 }
 
 pub(crate) fn ensure_git_success(output: &Output) -> Result<()> {
@@ -279,4 +293,49 @@ pub(crate) fn setup_test_clean_filter(root: &Path) {
         "raw git status did not run the configured clean filter"
     );
     std::fs::remove_file(marker).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn git_output_drains_stdout_while_writing_stdin() {
+        let root = tempfile::tempdir().unwrap();
+        run_git_stdout(root.path(), &["init", "-q"]).await.unwrap();
+        std::fs::write(root.path().join(".gitignore"), "*.ignored\n").unwrap();
+        // Git echoes every matching path as it goes. Fill both pipes.
+        let input = b"./generated.ignored\0".repeat(65_536);
+        let args = ["check-ignore", "-z", "--stdin"].map(OsString::from);
+        let operation = git_output(root.path(), args, &[], Some(&input));
+        let output = tokio::time::timeout(Duration::from_secs(10), operation)
+            .await
+            .expect("Git blocked on a full pipe")
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), input.len());
+        assert!(output.stdout == input);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_output_deadline_covers_blocked_stdin() {
+        let root = tempfile::tempdir().unwrap();
+        // No child of the script survives cancellation.
+        write_test_script(&root.path().join("git"), "#!/bin/sh\nexec /bin/sleep 15\n");
+        let env = [("PATH", root.path().as_os_str().to_owned())];
+        let input = vec![b'x'; 2 * 1024 * 1024];
+        let operation = git_output_within(
+            Duration::from_millis(200),
+            root.path(),
+            [OsString::from("stalled")],
+            &env,
+            Some(&input),
+        );
+        let error = tokio::time::timeout(Duration::from_secs(5), operation)
+            .await
+            .expect("Git's own deadline did not interrupt the write")
+            .unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>(), "{error:#}");
+    }
 }
