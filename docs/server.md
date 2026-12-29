@@ -203,6 +203,11 @@ An unknown name returns 406 `unsupported_requirement` before dispatch,
 so a rejected mutation leaves its request ID available. Omitting the
 header keeps existing clients working. The checks grant no permissions.
 
+A browser client on an origin listed with `--allow-origin` can read
+`Bonsai-API-Version` on authenticated API responses, including the 400 and
+406 replies above. Check `response.status` and `error.code` before retrying.
+A failed fetch alone does not establish a version mismatch.
+
 Older servers may ignore the header. If the required metadata is missing,
 stop before issuing a command that depends on it. A session-scoped client
 can obtain the supported list from its operator without acquiring a

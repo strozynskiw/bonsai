@@ -3698,6 +3698,59 @@ async fn slow_sse_reader_releases_slot_and_requires_reconnect() {
 }
 
 #[tokio::test]
+async fn allowed_browser_clients_can_read_negotiation_results() {
+    let origin = "https://client.example";
+    let h = HttpFixture::with_config(Config {
+        origins: vec![origin.into()],
+        ..Config::default()
+    })
+    .await;
+    for (required, status) in [
+        ("events@0", StatusCode::OK),
+        ("events@1", StatusCode::NOT_ACCEPTABLE),
+        ("resume,,diff", StatusCode::BAD_REQUEST),
+    ] {
+        let reply = h
+            .get("/about")
+            .header("origin", origin)
+            .header("Bonsai-Require", required)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status);
+        version(&reply);
+        assert_eq!(reply.headers()["access-control-allow-origin"], origin);
+        assert_eq!(reply.headers()["vary"], "Origin");
+        assert_eq!(
+            reply.headers()["access-control-expose-headers"],
+            "Bonsai-API-Version"
+        );
+    }
+    for (request, status) in [
+        (
+            h.get("/about").header("origin", "https://other.example"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            h.client
+                .get(format!("{}/about", h.url))
+                .header("origin", origin),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (h.get("/about"), StatusCode::OK),
+    ] {
+        let reply = request.send().await.unwrap();
+        assert_eq!(reply.status(), status);
+        assert!(!reply.headers().contains_key("access-control-allow-origin"));
+        assert!(
+            !reply
+                .headers()
+                .contains_key("access-control-expose-headers")
+        );
+    }
+}
+
+#[tokio::test]
 async fn allowed_browser_preflight_is_public_but_actual_resources_require_bearer() {
     let origin = "https://client.example";
     let h = HttpFixture::with_config(Config {

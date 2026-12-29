@@ -169,6 +169,13 @@ fn response(value: Value) -> Response {
 async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response {
     let request = uuid::Uuid::now_v7().to_string();
     let result = guard_inner(&api, &mut req, &request).await;
+    // Identity is set only after Host, Origin and bearer validation. A
+    // capability mismatch is reported here, before dispatch runs.
+    let authenticated_origin = req
+        .extensions()
+        .get::<Identity>()
+        .and_then(|_| req.headers().get("origin"))
+        .cloned();
     let mut output = match result {
         Ok(permit) => {
             let permit = Arc::new(permit);
@@ -220,6 +227,15 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
         }
         Err(f) => error(f.0, f.1, &request),
     };
+    if let Some(origin) = authenticated_origin {
+        let headers = output.headers_mut();
+        headers.insert("access-control-allow-origin", origin);
+        headers.insert("vary", HeaderValue::from_static("Origin"));
+        headers.insert(
+            "access-control-expose-headers",
+            HeaderValue::from_static("Bonsai-API-Version"),
+        );
+    }
     output.headers_mut().insert(
         "bonsai-api-version",
         HeaderValue::from_static("experimental-v0"),
@@ -473,7 +489,6 @@ async fn dispatch(mut req: Request, next: Next) -> Response {
     let Some(id) = id else {
         return error(StatusCode::UNAUTHORIZED, "unauthorized", "");
     };
-    let origin = req.headers().get("origin").cloned();
     // Read bounded input before locking or detaching. The outer deadline drops
     // incomplete bodies; detached work retains its concurrency permit to settle.
     let result = if matches!(*req.method(), Method::POST | Method::DELETE) {
@@ -501,14 +516,6 @@ async fn dispatch(mut req: Request, next: Next) -> Response {
     let mut output = result;
     if let Some(failure) = output.extensions_mut().remove::<Failure>() {
         output = error(failure.0, failure.1, &id.request);
-    }
-    if let Some(origin) = origin {
-        output
-            .headers_mut()
-            .insert("access-control-allow-origin", origin);
-        output
-            .headers_mut()
-            .insert("vary", HeaderValue::from_static("Origin"));
     }
     output
 }
