@@ -341,6 +341,19 @@ fn builtins_and_custom_agents_have_distinct_budgets() {
 }
 
 #[test]
+fn batch_writer_groups_compatible_test_targets_without_chaining_checks() {
+    let batch = builtin_agent("batch").expect("batch builtin exists");
+    let prompt = batch.instructions();
+    let guidance = "Group compatible targets in one test invocation";
+    assert!(prompt.contains(guidance));
+    assert!(prompt.contains("Use separate shell calls for other checks"));
+    assert!(prompt.contains("Avoid &&"));
+    for other in builtin_agents().iter().filter(|spec| spec.id != batch.id) {
+        assert!(!other.instructions().contains(guidance), "{}", other.name);
+    }
+}
+
+#[test]
 fn batch_writer_checks_new_regressions_before_the_fix() {
     let batch = builtin_agent("batch").expect("batch builtin exists");
     let prompt = batch.instructions();

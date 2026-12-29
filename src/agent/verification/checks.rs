@@ -1611,6 +1611,46 @@ mod tests {
     }
 
     #[test]
+    fn grouped_test_targets_have_one_attributable_summary() {
+        use VerificationCheckStatus::{Passed, Pending};
+
+        for (runner, left, right, stdout, stderr) in [
+            (
+                "python3 -B -m unittest",
+                "tests.test_parse",
+                "tests.test_report",
+                "",
+                "Ran 2 tests in 0.001s\nOK\n",
+            ),
+            (
+                "node --test",
+                "tests/parse.test.mjs",
+                "tests/report.test.mjs",
+                "# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n",
+                "",
+            ),
+        ] {
+            let grouped = format!("{runner} {left} {right}");
+            assert_eq!(
+                observed_check_output(&grouped, stdout, stderr),
+                Passed,
+                "{grouped}"
+            );
+
+            // One surviving summary cannot cover both invocations. Two
+            // summaries in shared output still lack command boundaries.
+            let chained = format!("{runner} {left} && {runner} {right}");
+            for count in [1, 2] {
+                assert_eq!(
+                    observed_check_output(&chained, &stdout.repeat(count), &stderr.repeat(count)),
+                    Pending,
+                    "{chained} with {count} summaries"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn empty_suites_require_python_test_execution() {
         use VerificationCheckStatus::{Failed, Passed, Pending};
 
