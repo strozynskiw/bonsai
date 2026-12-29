@@ -205,7 +205,8 @@ console.log('palette checks passed');
     scrollIntoView() {}
     focus() { document.activeElement = this; }
   }
-  globalThis.document = { createElement: () => new Element() };
+  let created = 0;
+  globalThis.document = { createElement() { created++; return new Element(); } };
   const input = new Element();
   const popup = new Element();
   const list = new Element();
@@ -244,7 +245,11 @@ console.log('palette checks passed');
       ({ id: 'm' + i, label: 'item ' + i, group: 'Model', run: () => chosen.push(i) }));
     const key = (key, flags = {}) => search.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key, ...flags }));
     const selected = () => search.getAttribute('aria-activedescendant');
+    created = 0;
     palette.open(many);
+    const mounted = () => results.children.reduce((sum, row) => sum + 1 + row.children.length, 0);
+    assert.equal(created, mounted(), 'ordinary commands should not allocate unused model cells');
+    assert.deepEqual(results.children[0].children.map(c => c.className), ['marker', 'group', 'label', 'detail']);
     assert.equal(results.children.length, 12);
     assert.equal(controls.output.textContent, '1–12 of 73');
     assert.equal(controls['.previous'].disabled, true);
@@ -284,6 +289,15 @@ console.log('palette checks passed');
     assert.equal(controls.output.textContent, '0 results');
     key('Enter');
     assert.deepEqual(chosen, [72]);
+    palette.close();
+    created = 0;
+    palette.open([{ ...many[0], size: '32k' }, many[1]], 'Switch model', true);
+    assert.equal(created, mounted());
+    const [first, next] = results.children;
+    assert.deepEqual(first.children.map(c => c.className), ['group', 'marker', 'label', 'size', 'detail']);
+    assert.equal(first.children[3].textContent, '32k');
+    assert.equal(next.children[0].className, 'visually-hidden');
+    assert.equal(next.children[3].textContent, '');
     palette.close();
   }
   type('/p');

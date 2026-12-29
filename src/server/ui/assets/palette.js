@@ -2,6 +2,8 @@
 // row is marked with a leading `>` (no background highlight, per the picker
 // rule) and details sit in their own right-aligned column.
 
+import { el } from './dom.js';
+
 /**
  * @typedef {{ id: string, group: string, label: string, sessionId?: number, detail?: string, keywords?: string, run: () => void }} Command
  */
@@ -313,40 +315,25 @@ class CommandList {
     const end = this.onPage ? Math.min(start + PAGE_SIZE, total) : total;
     const rows = this.#shown.slice(start, end).map((command, offset) => {
       const index = start + offset;
-      const row = document.createElement('li');
+      const row = el('li');
       row.id = `${this.list.id}-${index}`;
       row.setAttribute('role', 'option');
       row.setAttribute('aria-posinset', String(index + 1));
       row.setAttribute('aria-setsize', String(total));
       row.dataset.index = String(index);
       row.title = [command.label, command.detail].filter(Boolean).join(' · ');
-      const marker = document.createElement('span');
-      marker.className = 'marker';
+      const marker = el('span', 'marker');
       marker.setAttribute('aria-hidden', 'true');
-      const group = document.createElement('span');
-      group.className = this.grouped && offset && this.#shown[index - 1].group === command.group
-        ? 'visually-hidden' : 'group';
-      group.textContent = command.group;
-      const label = document.createElement('span');
-      label.className = 'label';
-      label.textContent = command.label;
-      const detail = document.createElement('span');
-      detail.className = 'detail';
-      detail.textContent = command.detail ?? '';
+      const repeat = this.grouped && offset && this.#shown[index - 1].group === command.group;
+      const group = el('span', repeat ? 'visually-hidden' : 'group', command.group);
+      const label = el('span', 'label', command.label);
+      const detail = el('span', 'detail', command.detail ?? '');
       detail.classList.toggle('warn', !!command.tight);
-      const size = document.createElement('span');
-      size.className = 'size';
-      size.textContent = command.size ?? '';
-      if (this.grouped) row.append(group, marker, label, size, detail);
+      if (this.grouped) row.append(group, marker, label, el('span', 'size', command.size ?? ''), detail);
       else row.append(marker, group, label, detail);
       return row;
     });
-    if (!rows.length) {
-      const empty = document.createElement('li');
-      empty.className = 'empty';
-      empty.textContent = message;
-      rows.push(empty);
-    }
+    if (!rows.length) rows.push(el('li', 'empty', message));
     this.list.replaceChildren(...rows);
     this.list.scrollTop = 0;
     this.onPage?.(start, end, total);
