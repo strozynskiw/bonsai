@@ -994,6 +994,7 @@ async fn approved_batch_keeps_results_separate_between_repositories() {
         for writer in ["server", "page"] {
             assert!(!requests[writer].contains("the results are combined afterwards"));
             assert!(requests[writer].contains("reviewed separately"));
+            assert!(!requests[writer].contains("combined run"));
         }
     }
     let results = project.script.results("server");
@@ -1135,7 +1136,11 @@ async fn batch_writer_uses_its_checkout_cwd_without_repeating_the_path_or_sessio
             assert!(assignment.contains(&format!("Inspect {}", path.display())));
             assert_eq!(assignment.matches(cwd).count(), 1);
             assert!(!system.contains("- local data:"));
+            assert!(system.contains("edit or write for code and tests"));
+            assert!(system.contains("select all independent cases by name"));
+            assert!(system.contains("enabled for the combined run"));
         } else {
+            assert!(!system.contains("select all independent cases by name"));
             assert!(assignment.contains(cwd));
             assert!(system.contains("- local data:"));
         }

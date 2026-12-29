@@ -232,7 +232,8 @@ opened repository set `folder` and use paths relative to it. Review repositories
 - For a routine split, aim for a one-sentence overview, 2–3 short bullets in `Implementation details` \
 and about 25 words per task. Expand as needed for decisions, risks, assumptions or verification.
 - Put the common contract, shared discoveries and combined check in those bullets. Use `text` for \
-the action and each task's own constraints and targeted checks. Avoid repeating file lists in prose.
+the action and each task's own constraints and targeted checks. Say how to select \
+independent cases in mixed suites. Avoid repeating file lists in prose.
 - Every agent gets the goal. Package and repository tasks get no other plan sections. Include the \
 relevant contract in each such task. Name shared Cargo files explicitly. Package-only workers have \
 file tools and Bonsai attempts targeted tests.
@@ -466,6 +467,7 @@ mod tests {
         let prompt = split_goal_prompt("Implement the missing modules and run the smoke test");
         assert!(prompt.contains("inspect a few files yourself"));
         assert!(prompt.contains("targeted checks"));
+        assert!(prompt.contains("select independent cases in mixed suites"));
         assert!(prompt.contains("combined result"));
         assert!(prompt.contains("temporary implementations"));
         assert!(!prompt.contains("Every task leaves the project building and its tests passing"));

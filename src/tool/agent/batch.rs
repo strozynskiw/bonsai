@@ -849,6 +849,15 @@ your changes are reviewed and applied later"
     // Built-in writers already receive the checkout path in their system
     // context. Explicit paths in assignments still need relocation.
     let location = if spec.is_batch_writer() {
+        // Only the initial checkout lacks concurrent changes. A repair runs
+        // in the combined tree and must address the failing integration check.
+        if results == Results::Combined && spec.registry.get("bash").is_some() {
+            spec.instructions.push_str(
+                " Defer only checks requiring unfinished work from other tasks. In mixed \
+suites, select all independent cases by name up front when possible. Keep deferred tests \
+enabled for the combined run and report them.",
+            );
+        }
         "the cwd shown in Project context".into()
     } else {
         root.to_string_lossy()

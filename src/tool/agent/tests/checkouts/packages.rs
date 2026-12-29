@@ -59,6 +59,8 @@ async fn package_batch_isolates_each_trusted_workspace_and_its_recovery() {
     for (id, root, peer) in [("server", &api, "page"), ("page", &project.root, "server")] {
         let request = project.script.requests.lock().unwrap()[id].clone();
         assert!(request.contains(&format!("{id}-only")), "{request}");
+        assert!(request.contains("Shell and Git are unavailable"));
+        assert!(!request.contains("combined run"));
         let seen = project.script.results(id);
         assert!(seen[1].contains(&format!("group-{id}-only")), "{seen:#?}");
         assert!(seen[1].contains("crates/api/missing"), "{seen:#?}");
