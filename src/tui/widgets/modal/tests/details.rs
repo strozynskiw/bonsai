@@ -1201,6 +1201,96 @@ fn tool_detail_scroll_changes_visible_result_rows() {
 }
 
 #[test]
+fn permission_prompt_pages_follow_the_visible_body_on_resize() {
+    use crate::tui::event::{
+        AppAction, PendingConfirmation, PromptDecision, PromptFamily, ScrollAction,
+    };
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = app_with_modal(ModalKind::Detail(DetailModal::PermissionPrompt {
+        request_id: 7,
+        origin: None,
+        scope: crate::interaction::ApprovalScope::ExactCommand,
+        command: (0..100)
+            .map(|row| format!("row-{row:03}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }));
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    for (width, height) in [(120, 65), (40, 10), (80, 24)] {
+        let area = Rect::new(0, 0, width, height);
+        let first = buffer_text(&render_full_modal(area, &app));
+        let body = app.modal_ui.modal_body_rect.get().unwrap();
+        let stride = body.height.saturating_sub(1).max(1);
+        assert!(
+            first.contains("row-000") && first.contains("D/Esc deny"),
+            "{first}"
+        );
+        for (code, expected) in [(KeyCode::PageDown, stride), (KeyCode::PageUp, 0)] {
+            let KeyIntent::Action(action @ AppAction::Scroll(ScrollAction::ScrollModal(_))) =
+                map_key(key(code), &app)
+            else {
+                panic!("expected scroll for {code:?}");
+            };
+            app.reduce(action);
+            assert_eq!(app.modal_ui.modal_scroll, expected, "{width}x{height}");
+            let page = buffer_text(&render_full_modal(area, &app));
+            assert!(page.contains(&format!("row-{expected:03}")), "{page}");
+            assert!(page.contains("D/Esc deny"), "{page}");
+        }
+    }
+
+    app.modal_ui.confirmation = Some(PendingConfirmation::Project {
+        family: PromptFamily::Permission,
+        decision: PromptDecision::AllowProject,
+        request: 7,
+    });
+    let text = buffer_text(&render_full_modal(Rect::new(0, 0, 120, 65), &app));
+    let height = app.modal_ui.modal_body_rect.get().unwrap().height;
+    assert!(text.contains("Y save project allow rule") && text.contains("Esc back"));
+    assert!(matches!(
+        map_key(key(KeyCode::PageDown), &app),
+        KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(n))) if n == height as i16 - 1
+    ));
+    for code in [KeyCode::Enter, KeyCode::Home, KeyCode::End] {
+        assert!(matches!(map_key(key(code), &app), KeyIntent::Noop));
+    }
+}
+
+#[test]
+fn permission_prompt_pages_hint_uses_only_spare_footer_space() {
+    let long = "command ".repeat(1200);
+    for (width, command, show) in [
+        (120, long.as_str(), true),
+        (120, "pwd", false),
+        (40, long.as_str(), false),
+    ] {
+        let area = Rect::new(0, 0, width, 16);
+        let mut app = app_with_modal(ModalKind::Detail(DetailModal::PermissionPrompt {
+            request_id: 7,
+            origin: None,
+            scope: crate::interaction::ApprovalScope::Once,
+            command: command.into(),
+        }));
+        let limit = max_modal_scroll(&app, area).unwrap();
+        assert_eq!(limit > 0, command == long);
+        for offset in [0, limit] {
+            app.modal_ui.modal_scroll = offset;
+            let frame = render_full_modal(area, &app);
+            let text = buffer_text(&frame);
+            let footer = text
+                .lines()
+                .find(|line| line.contains("A/Enter once"))
+                .unwrap();
+            assert!(footer.contains("D/Esc deny"), "{text}");
+            assert_eq!(text.contains("PgUp/PgDn"), show, "{text}");
+            assert_eq!(footer.contains("PgUp/PgDn scroll"), show, "{text}");
+        }
+    }
+}
+
+#[test]
 fn permission_prompt_scrolls_long_command() {
     let area = Rect::new(0, 0, 60, 12);
     let long_command = "echo ".to_string() + &"abcdefghij ".repeat(40);

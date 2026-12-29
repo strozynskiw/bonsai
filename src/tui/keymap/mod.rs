@@ -67,6 +67,30 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         return KeyIntent::Noop;
     }
 
+    // Approvals (including the project rule review) dispatch before other
+    // modals. Page through the body that was actually shown in each case.
+    if let Some(modal) = app.modal.as_ref()
+        && let Some(body) = app.modal_ui.modal_body_rect.get()
+        && (modal.is_confirmation()
+            || crate::tui::event::PromptFamily::of_modal(modal).is_some()
+            || matches!(modal, ModalKind::Picker(PickerModal::Finish(form)) if form.reviewing_push()))
+    {
+        // Keep one line of context when paging through a decision.
+        let page = i16::try_from(body.height.saturating_sub(1).max(1)).unwrap_or(i16::MAX);
+        let delta = match key.code {
+            KeyCode::Up => Some(-1),
+            KeyCode::Down => Some(1),
+            KeyCode::PageUp => Some(-page),
+            KeyCode::PageDown => Some(page),
+            KeyCode::Home if app.modal_ui.confirmation.is_none() => Some(i16::MIN),
+            KeyCode::End if app.modal_ui.confirmation.is_none() => Some(i16::MAX),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            return KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(delta)));
+        }
+    }
+
     if app.modal_ui.confirmation.is_some() && app.modal.is_some() {
         use crate::tui::event::EffectAction::AnswerConfirmation;
         return match key.code {
@@ -178,26 +202,6 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 /// matched exhaustively so a new variant must choose its bindings; detail and
 /// wizard modals without dedicated keys use [`map_generic_modal_key`].
 fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent {
-    let reviewing_push =
-        matches!(modal, ModalKind::Picker(PickerModal::Finish(form)) if form.reviewing_push());
-    if (modal.is_confirmation() || reviewing_push)
-        && let Some(body) = app.modal_ui.modal_body_rect.get()
-    {
-        // Keep one line of context when paging through a decision.
-        let page = i16::try_from(body.height.saturating_sub(1).max(1)).unwrap_or(i16::MAX);
-        let delta = match key.code {
-            KeyCode::Up => Some(-1),
-            KeyCode::Down => Some(1),
-            KeyCode::PageUp => Some(-page),
-            KeyCode::PageDown => Some(page),
-            KeyCode::Home => Some(i16::MIN),
-            KeyCode::End => Some(i16::MAX),
-            _ => None,
-        };
-        if let Some(delta) = delta {
-            return KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(delta)));
-        }
-    }
     if let ModalKind::Wizard(wizard) = modal
         && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
     {

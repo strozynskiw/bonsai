@@ -122,7 +122,21 @@ pub(super) fn render_confirm_prompt(
     prompt: &ConfirmPrompt,
     modal_scroll: u16,
 ) {
-    let view = decision_view(area, app, prompt);
+    let mut view = decision_view(area, app, prompt);
+    // Keep decision keys pinned. A paging hint may use spare columns on
+    // an existing row, never another row at the expense of the evidence.
+    let body = split_scrollable_modal_lines(area, &view.header, &view.footer).body;
+    let hint = footer_hint_line(&[("PgUp/PgDn", "scroll")]);
+    if let Some(row) = view
+        .footer
+        .iter_mut()
+        .find(|line| line.width() + 2 + hint.width() <= usize::from(body.width))
+        && (view.body.len() > usize::from(body.height)
+            || scroll_text_area(body, &view.body).width < body.width)
+    {
+        row.spans.push(Span::raw("  "));
+        row.spans.extend(hint.spans);
+    }
     render_scrollable_modal(
         f,
         area,

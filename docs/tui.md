@@ -438,6 +438,10 @@ views and the review pages of the agent, memory and local model wizards.
 The usage dashboard remembers each tab’s position while open. A priced
 subtotal may be available even when the total cost is unknown.
 
+In a long approval prompt, use `PgUp` and `PgDn` to review the command or
+diff before deciding. Each page keeps one line in view when space allows,
+even after a resize. Use `↑` and `↓` for one line at a time.
+
 For a file change, `A` or `Enter` allows once and `D` or `Esc` denies.
 Where available, `S` grants session access. `P` and `N` open a second
 decision to save a project allow or deny rule. Press `Y` to save the rule
