@@ -233,8 +233,6 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
   .two { grid-template-columns:minmax(0,1fr); }
   .facts { grid-template-columns:minmax(0,1fr); gap:2px; }
   .facts dd { margin-bottom:8px; }
-}
-@media (max-width:760px) {
   .settings-library { display:flex; flex-direction:column; }
   .settings-nav { display:none; }
   .settings-mobile { display:flex; align-items:center; justify-content:space-between; padding:8px 14px; border-bottom:1px solid var(--hairline); }
@@ -246,7 +244,6 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
   .pref-line strong { grid-column:1/-1; }
   .pref-line .pref-field > :first-child { display:block; }
   .pref-heading { display:none; }
-  .settings-mobile .settings-select select { padding-right:26px; }
   .pref-line .pref-field select { min-width:0; }
 }
 @media (pointer:coarse) {
@@ -1648,6 +1645,8 @@ p.verification { margin: 0; font-size: var(--type-meta); }
 /* Phone supervision (SPEC §5.5, mockup e): one scroll surface, approvals
    first, and a steering composer that stays within reach. */
 @media (max-width: 600px) {
+  .settings-section-head { margin-bottom: 8px; }
+  .pref-line { padding: 0 0 8px; row-gap: 4px; }
   .shell { grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { display: none; }
   .shell .topbar { gap: 0 2px; padding: 4px 10px 6px; }
@@ -1764,7 +1763,7 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .permission-choices .button { flex: 1 1 100%; }
   .prompt .option-text { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .prompt .option { min-height: 44px; }
-  .shell button, .shell select, input:not([type="checkbox"]):not([type="radio"]), summary, .palette li[role="option"] { min-width: 44px; min-height: 44px; }
+  .pref-field :is(.button,select), .shell button, .shell select, input:not([type="checkbox"]):not([type="radio"]), summary, .palette li[role="option"] { min-width: 44px; min-height: 44px; }
   input, textarea, select, .mode select, .spawn textarea { font-size: 1rem; }
   .mode select { padding-top: 8px; padding-bottom: 8px; }
   summary { align-content: center; }

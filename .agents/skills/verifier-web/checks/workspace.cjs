@@ -567,6 +567,17 @@ async function check() {
     const reset = page.getByRole('button', {name:'Use default for Model'});
     await reset.waitFor();
     await model.waitFor();
+    // Stacked phone labels should not inherit the desktop row padding.
+    const spacing = await model.evaluate(button => {
+      const row = button.closest('.pref-line');
+      const heading = row.closest('.settings-section').querySelector('.settings-section-head');
+      return row.querySelector('strong').getBoundingClientRect().top - heading.getBoundingClientRect().bottom;
+    });
+    assert.ok(spacing <= 16, 'Keep the first setting near its heading');
+    assert.ok(await page.locator('#settings [data-field]').evaluateAll(fields => fields.every(field => {
+      const { width, height } = field.getBoundingClientRect();
+      return width >= 44 && height >= 44;
+    })), 'Give both project and app defaults full touch targets');
     const bounds = await model.boundingBox();
     assert.ok(bounds.y + bounds.height <= (await reset.boundingBox()).y);
     assert.ok(await model.evaluate(node => node.scrollHeight <= node.clientHeight + 1));
