@@ -366,6 +366,12 @@ a session to keep it. Project files and saved plans are never touched.
   identities and `legacy_unclassified` rows whose history cannot prove task work.
   An explicit session id remains available for inspecting or resuming retained
   diagnostic history.
+- If the last attempt failed while saving its result, the previous saved
+  answer can still be the last one in the transcript. The terminal shows
+  “Last result unsaved. Check files.” on resume. Reopening the chat after
+  a server restart shows a separate warning. Inspect your working tree
+  before sending a new request. An edit may already be on disk. Bonsai
+  does not repeat the failed attempt or retry the previous answer.
 - A resumed session **pins** its stored provider, model, and reasoning
   (headless ignores `BONSAI_PROVIDER` on resume; `--model` can still
   override for that run), and restores its conversation cache key so the

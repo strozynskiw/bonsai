@@ -79,6 +79,9 @@ export function applySnapshot(session, snap) {
   next.attemptStart = Number.isSafeInteger(snap.attempt_start) && snap.attempt_start >= 0 ? snap.attempt_start : null;
   next.historySettled = snap.state != null && !isRunning(next);
   indexEntries(next, snap.transcript ?? [], next.offset, next.attemptStart);
+  // This tail row has no durable transcript entry. Keep it independent
+  // of earlier status messages, even after prepending older pages.
+  if (snap.unsaved_result) next.unsaved = next.items.at(-1);
   if (next.historySettled) settleTools(next);
   if (Array.isArray(snap.queued_followups)) next.queuedFollowups = new Set(snap.queued_followups.map(request => followupKey(next.runId, request)));
   if (typeof snap.draft === 'string' && isRunning(next)) addDraft(next, snap.draft);
@@ -102,14 +105,14 @@ function addDraft(session, text) {
   else touch(session, session.draft);
 }
 
-/** The engine kept this answer back, or the run ended before it was final. */
-function dropDraft(session) {
-  const draft = session.draft;
-  if (!draft) return;
-  session.draft = null;
-  session.items = session.items.filter(item => item !== draft);
-  session.open = session.open.filter(item => item !== draft);
-  session.attemptItems.delete(draft);
+/** Withdraw a provisional answer or an expired restore notice. */
+function dropTransient(session, key = 'draft') {
+  const row = session[key];
+  if (!row) return;
+  session[key] = null;
+  session.items = session.items.filter(item => item !== row);
+  session.open = session.open.filter(item => item !== row);
+  session.attemptItems.delete(row);
   session.historyVersion++;
 }
 
@@ -224,8 +227,7 @@ function fromTranscript(session, entry) {
         push(session, 'error', { code: 'execution_failed', text: data.text });
         break;
       }
-      push(session, 'notice', { text: data.text });
-      break;
+      // falls through
     case 'edit':
     case 'todo_update':
     case 'work_log':
@@ -355,7 +357,7 @@ export function applyEvent(session, ev) {
       addDraft(session, ev.text ?? '');
       break;
     case 'assistant_draft_withdrawn':
-      dropDraft(session);
+      dropTransient(session);
       break;
     case 'assistant_delta':
       if (session.draft) {
@@ -510,11 +512,14 @@ export function applyEvent(session, ev) {
       if (ev.run_id) session.runId = ev.run_id;
       // A new run drafts afresh: an earlier change (a task toggle, the last
       // run's edits) is not what the agent is writing now.
-      if (ev.state === 'running' && session.state !== 'running') session.drafting = null;
+      if (ev.state === 'running' && session.state !== 'running') {
+        dropTransient(session, 'unsaved');
+        session.drafting = null;
+      }
       session.state = ev.state;
       if (ev.state === 'failed') ensureExecutionError(session);
       if (ev.state !== 'running') {
-        dropDraft(session);
+        dropTransient(session);
         closeHistory(session);
         session.status = '';
         for (const key of session.queuedFollowups) {

@@ -17,6 +17,16 @@ const rows = inboxRows([waiting, {id:2, completion_status:'interrupted', task_en
   {id:3, completion_status:'failed'}, {id:4, working:true, completion_status:'completed'}], peers, [{id:3}]);
 assert.deepEqual(rows.map(r => r.label), ['1 approval · 1 question','1 approval · 1 question','Interrupted','Failed','Completed','Working']);
 assert.equal(new Set(rows.map(r => r.key)).size, rows.length);
+// A later unsaved attempt has no replayable prompt. Keep active work
+// visible without offering an old result as this attempt's recovery.
+for (const status of ['interrupted', 'failed', 'completed']) {
+  const prior = {id: 5, completion_status: status};
+  const stale = {...prior, unsaved_result: true};
+  assert.equal(inboxRows([stale], [], []).length, 0, 'older saved report is not the latest attempt');
+  assert.equal(inboxRows([{...stale,working:true}], [], [])[0].label, 'Working');
+  assert.equal(inboxRows([{...stale,...waiting}], [], [])[0].label, '1 approval · 1 question');
+  assert.equal(inboxRows([{...prior,unsaved_result:false}], [], [])[0].row.completion_status, status);
+}
 assert.equal(activityText(waiting), 'Waiting for 2 requests');
 assert.equal(activityText({progress_done:1,progress_total:3}), '1/3 · Working');
 const calling = open => activityText({}, {pending:[], status:'Calling model', open});

@@ -348,18 +348,23 @@ impl PreparedResume {
             }
         }
         app.notices.session_hint = None;
-        app.set_session_toast(match summary.forked_from {
-            Some(parent) => {
-                format!("Fork of session #{parent}. /resume {parent} goes back.")
-            }
-            None => format!("Resumed session #{session_id}."),
-        });
+        app.set_session_toast(resume_notice(summary));
         *state.current_session_id = session_id;
         // The switch stamped the heartbeat and attached recovery in its transaction.
         *deps.active_session_id.lock().await = Some(session_id);
         log_resume(summary, &selection, context_window);
         refresh_session_completion_choices(app, deps.storage, deps.project_root, session_id).await;
         state.signatures.reset();
+    }
+}
+
+fn resume_notice(summary: &crate::storage::SessionSummary) -> String {
+    if summary.has_unsaved_result() {
+        return "Last result unsaved. Check files.".to_owned();
+    }
+    match summary.forked_from {
+        Some(parent) => format!("Fork of session #{parent}. /resume {parent} goes back."),
+        None => format!("Resumed session #{}.", summary.id),
     }
 }
 
@@ -787,6 +792,43 @@ mod tests {
         catalog.replace_models_dev_metadata(Default::default());
 
         assert_ne!(cached_model_signature(&session, &catalog), before);
+    }
+
+    #[tokio::test]
+    async fn unsaved_result_notice_on_terminal_resume_tracks_only_the_latest_attempt() {
+        use crate::storage::{TaskOutcome, TaskTerminalReason, TaskTerminalReasonCode};
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let id = db.start_session().await;
+        let summary = async || db.storage.session_summary(id).await.unwrap().unwrap();
+        let normal = resume_notice(&summary().await);
+        let task = db
+            .storage
+            .start_task_run(id, None, "Private prompt")
+            .await
+            .unwrap();
+        let reason = TaskTerminalReason::new(
+            TaskTerminalReasonCode::ExecutionFailure,
+            TaskTerminalReason::RESULT_NOT_SAVED,
+        );
+        db.storage
+            .finish_task_run(task.id, TaskOutcome::Failed, Some(&reason))
+            .await
+            .unwrap();
+        let restored = summary().await;
+        assert_eq!(
+            resume_notice(&restored),
+            "Last result unsaved. Check files."
+        );
+        let task = db
+            .storage
+            .start_task_run(id, None, "Next request")
+            .await
+            .unwrap();
+        db.storage
+            .finish_task_run(task.id, TaskOutcome::Succeeded, None)
+            .await
+            .unwrap();
+        assert_eq!(resume_notice(&summary().await), normal);
     }
 
     #[test]

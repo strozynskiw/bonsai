@@ -117,3 +117,33 @@ assert.equal(retryTarget(reportOnly), null);
   assert.equal(retryTarget({...session,todos:[{status:'pending',content:'Check types'}]}).generic,false);
   assert.equal(retryTarget({...session,items:[request,{kind:'error',key:'rate',text:'429'},report]}).generic,false);
 }
+
+// A later attempt failed before its transcript could be saved. Retry or
+// Resume would send the older request, and the notice expires on admission.
+for (const state of ['unloaded', 'idle']) {
+  for (const status of ['failed', 'interrupted', 'completed']) {
+    const saved = [...transcript.slice(0, 2), { type: 'completion_report', data: { status } }];
+    const notice = { type: 'command_output', data: { kind: 'status', text: 'Unsaved result' } };
+    const restored = applySnapshot(emptySession(4), { state, unsaved_result: true, transcript: [...saved, notice] });
+    assert.equal(retryTarget(restored), null, 'the last saved request predates the unsaved attempt');
+    assert.equal(restored.items.at(-1).text, notice.data.text);
+    applyEvent(restored, { kind: 'user_message', text: 'Next task' });
+    applyEvent(restored, { kind: 'lifecycle', state: 'running', run_id: 'next' });
+    applyEvent(restored, { kind: 'completion', report: { status: 'completed' } });
+    applyEvent(restored, { kind: 'lifecycle', state: 'idle', run_id: 'next' });
+    assert.deepEqual(restored.items.map(i => i.kind), ['user', 'error', 'completion', 'user', 'completion']);
+    assert.equal(restored.items[2].report.status, status);
+    assert.equal(restored.items[3].text, 'Next task');
+    const ordinary = applySnapshot(emptySession(4), { state, transcript: [...saved, notice] });
+    assert.equal(!!retryTarget(ordinary), status !== 'completed', 'ordinary notices leave recovery alone');
+    applyEvent(ordinary, { kind: 'lifecycle', state: 'running', run_id: 'next' });
+    assert.equal(ordinary.items.at(-1).text, notice.data.text);
+  }
+}
+
+// An ordinary completed request may contain a very large paste. It
+// doesn't need a recovery token, even when the session is refreshed.
+assert.equal(retryTarget({items: [
+  {kind: 'user', get text() { throw new Error('unexpected recovery token'); }},
+  {kind: 'completion', report: {status: 'completed'}},
+]}), null);

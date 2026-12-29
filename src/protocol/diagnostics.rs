@@ -5,6 +5,10 @@ use std::borrow::Cow;
 pub(crate) const EXECUTION_FAILED_CODE: &str = "execution_failed";
 pub(crate) const EXECUTION_FAILED_MESSAGE: &str = "Execution failed; inspect local diagnostics";
 
+/// Display only. Never copy a failed task's prompt or local diagnostics.
+pub(crate) const UNSAVED_RESULT_NOTICE: &str =
+    "Run failed before its result was saved. Check the workspace before trying again.";
+
 /// Keep internal diagnostics out of public transcript projections.
 /// Other entries stay borrowed so exports retain their inspection evidence.
 pub(crate) fn without_error_diagnostics(item: &TranscriptItem) -> Cow<'_, TranscriptItem> {

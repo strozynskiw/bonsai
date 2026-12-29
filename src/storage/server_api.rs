@@ -39,6 +39,8 @@ pub(crate) struct ApiSessionSummary {
     pub reasoning: crate::provider::ReasoningSelection,
     /// Latest persisted completion report's status, if present.
     pub completion_status: Option<String>,
+    /// The latest attempt failed to save a result, superseding any saved report.
+    pub unsaved_result: bool,
     pub approval_level: Option<crate::tool::ApprovalLevel>,
 }
 
@@ -299,6 +301,9 @@ impl Storage {
                          THEN MIN(sessions.active_run_started_at_ms, COALESCE(task.started_at_ms, sessions.active_run_started_at_ms))
                          ELSE sessions.active_run_started_at_ms END AS run_start,
                     task.started_at_ms AS task_start, task.ended_at_ms AS task_end,
+                    task.outcome AS latest_task_outcome,
+                    task.terminal_reason_code AS latest_task_terminal_reason_code,
+                    task.terminal_reason_detail AS latest_task_terminal_reason_detail,
                     CASE WHEN json_valid(goal.record_json) THEN json_extract(goal.record_json, '$.state') END AS goal_state,
                     CASE WHEN json_valid(goal.record_json) THEN substr(json_extract(goal.record_json, '$.objective'), 1, 512) END AS goal_objective,
                     COALESCE(todo_counts.total, 0) AS todos_total,
@@ -335,6 +340,7 @@ impl Storage {
     }
     fn decode_api_summary(row: sqlx::sqlite::SqliteRow) -> Result<(i64, ApiSessionSummary)> {
         let live: bool = row.try_get("live")?;
+        let (outcome, reason) = super::task_runs::latest_task_result_from_session_row(&row)?;
         let summary = ApiSessionSummary {
             title: row.try_get("summary")?,
             forked_from: row.try_get("forked_from")?,
@@ -381,6 +387,7 @@ impl Storage {
             changed_files: row.try_get("changed_files")?,
             caveats: row.try_get("caveats")?,
             completion_status: row.try_get("completion_status")?,
+            unsaved_result: super::task_runs::is_unsaved_result(outcome, reason.as_ref()),
             approval_level: row
                 .try_get::<Option<String>, _>("server_approval_level")?
                 .map(|value| {

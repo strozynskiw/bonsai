@@ -11,7 +11,8 @@ use crate::interaction::{
     PermissionDecision as P,
 };
 #[cfg(test)]
-use crate::protocol::{CommandOutputKind, TranscriptError, TranscriptItem};
+use crate::protocol::TranscriptError;
+use crate::protocol::{CommandOutputKind, TranscriptItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -307,10 +308,21 @@ pub(crate) fn snapshot(
     offset: usize,
     limit: usize,
 ) -> Value {
-    json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),"supports_images":s.control.supports_images,
+    let includes_notice = s.unsaved_result
+        && (offset..offset.saturating_add(limit)).contains(&s.transcript_total.saturating_sub(1));
+    json!({"session_id":s.control.session_id.as_i64(),"unsaved_result":includes_notice,"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),"supports_images":s.control.supports_images,
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
         "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset.saturating_sub(s.transcript_offset)).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript_total,"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"draft":s.draft,"queued_followups":s.queued_followups,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2,"context_tokens":s.context.used,"context_limit":s.context.limit}})
+}
+
+/// A restore notice is separate from the previous answer. An error item
+/// would attach the failure to that answer and suggest retrying it.
+pub(crate) fn unsaved_result_notice() -> TranscriptItem {
+    TranscriptItem::CommandOutput {
+        kind: CommandOutputKind::Status,
+        text: crate::protocol::diagnostics::UNSAVED_RESULT_NOTICE.to_owned(),
+    }
 }
 
 /// Inspection sections are fetched separately, keeping snapshots and SSE small.

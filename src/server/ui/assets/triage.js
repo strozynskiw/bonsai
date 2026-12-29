@@ -15,7 +15,8 @@ export function inboxRows(sessions, peers, queue) {
   const queued = new Set(queue.map(q => q.id));
   function add(row, peer) {
     const waiting = !peer?.saved && row.pending_interactions;
-    const status = row.completion_status;
+    // A previous report cannot offer recovery for a later unsaved attempt.
+    const status = !row.unsaved_result && row.completion_status;
     const working = row.working && !peer?.saved;
     if (!waiting && ((peer ? row.queued : queued.has(row.id)) || (!working && !Object.hasOwn(outcomes, status)) || (peer?.saved && row.working))) return;
     const time = working ? row.run_started_at_ms : row.task_ended_at_ms || row.updated_at_ms || 0;

@@ -112,6 +112,10 @@ pub struct TaskTerminalReason {
 }
 
 impl TaskTerminalReason {
+    // Persisted by the completion snapshot failure path. Keep this value
+    // stable so prior sessions can be recognized independently of UI copy.
+    pub(crate) const RESULT_NOT_SAVED: &str = "Could not save the task result.";
+
     pub fn new(code: TaskTerminalReasonCode, detail: &str) -> Self {
         let detail = bounded_redacted_text(detail, MAX_REASON_DETAIL_CHARS);
         Self {
@@ -137,6 +141,28 @@ pub struct TaskRun {
     pub terminal_reason: Option<TaskTerminalReason>,
     pub started_at_ms: i64,
     pub ended_at_ms: Option<i64>,
+}
+
+impl SessionSummary {
+    /// A failed snapshot has no completion in the saved transcript. Only
+    /// the latest task can contribute a restore notice, never a generic
+    /// execution failure or a session lifecycle status.
+    pub(crate) fn has_unsaved_result(&self) -> bool {
+        self.latest_task
+            .as_deref()
+            .is_some_and(|task| is_unsaved_result(task.outcome, task.terminal_reason.as_ref()))
+    }
+}
+
+pub(super) fn is_unsaved_result(
+    outcome: Option<TaskOutcome>,
+    reason: Option<&TaskTerminalReason>,
+) -> bool {
+    outcome == Some(TaskOutcome::Failed)
+        && reason.is_some_and(|reason| {
+            reason.code == TaskTerminalReasonCode::ExecutionFailure
+                && reason.detail == TaskTerminalReason::RESULT_NOT_SAVED
+        })
 }
 
 impl TaskRun {
@@ -531,18 +557,9 @@ fn task_run_from_row(row: sqlx::sqlite::SqliteRow) -> Result<TaskRun> {
     })
 }
 
-pub(super) fn latest_task_run_from_session_row(
+pub(super) fn latest_task_result_from_session_row(
     row: &sqlx::sqlite::SqliteRow,
-    session_id: SessionId,
-) -> Result<Option<TaskRun>> {
-    let Some(id) = row.try_get::<Option<i64>, _>("latest_task_id")? else {
-        return Ok(None);
-    };
-    let episode_seq = row
-        .try_get::<Option<i64>, _>("latest_task_episode_seq")?
-        .map(usize::try_from)
-        .transpose()
-        .context("Persisted latest-task episode sequence is invalid")?;
+) -> Result<(Option<TaskOutcome>, Option<TaskTerminalReason>)> {
     let outcome = row
         .try_get::<Option<String>, _>("latest_task_outcome")?
         .map(|value| TaskOutcome::from_db_str(&value));
@@ -555,6 +572,22 @@ pub(super) fn latest_task_run_from_session_row(
         (None, None) => None,
         _ => anyhow::bail!("Persisted latest task has an incomplete terminal reason"),
     };
+    Ok((outcome, terminal_reason))
+}
+
+pub(super) fn latest_task_run_from_session_row(
+    row: &sqlx::sqlite::SqliteRow,
+    session_id: SessionId,
+) -> Result<Option<TaskRun>> {
+    let Some(id) = row.try_get::<Option<i64>, _>("latest_task_id")? else {
+        return Ok(None);
+    };
+    let episode_seq = row
+        .try_get::<Option<i64>, _>("latest_task_episode_seq")?
+        .map(usize::try_from)
+        .transpose()
+        .context("Persisted latest-task episode sequence is invalid")?;
+    let (outcome, terminal_reason) = latest_task_result_from_session_row(row)?;
     Ok(Some(TaskRun {
         id: TaskRunId::from_raw(id),
         session_id,

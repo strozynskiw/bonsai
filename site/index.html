@@ -1779,15 +1779,18 @@ test = ["npm test"]</pre>
 <span class="prompt">$</span> <span class="cmd">bonsai recovery diff</span> 1783857600123-4821-0-a1b2c3d4 <span class="flag">--path</span> src/lib.rs
 <span class="prompt">$</span> <span class="cmd">bonsai recovery merge</span> 1783857600123-4821-0-a1b2c3d4</pre>
 
-      <pre class="example-code reveal" id="example-resume" role="tabpanel" aria-labelledby="example-tab-resume" hidden><button class="copy" type="button" data-copy="bonsai -c">copy</button><span class="comment"># every session persists locally — pick up where you left off</span>
-<span class="prompt">$</span> <span class="cmd">bonsai -c</span>                <span class="comment"># resume the most recent session for this project</span>
-<span class="prompt">$</span> <span class="cmd">bonsai -c 52</span>             <span class="comment"># resume a specific session by id</span>
+      <pre class="example-code reveal" id="example-resume" role="tabpanel" aria-labelledby="example-tab-resume" hidden><button class="copy" type="button" data-copy="bonsai -c">copy</button><span class="comment"># Latest project session</span>
+<span class="prompt">$</span> <span class="cmd">bonsai -c</span>
 
-<span class="comment"># resume headlessly: same session, one more turn, then exit</span>
-<span class="prompt">$</span> <span class="cmd">bonsai -c -p</span> <span class="str">"What did we decide about the retry backoff?"</span>
+<span class="comment"># Resume by session ID</span>
+<span class="prompt">$</span> <span class="cmd">bonsai -c 52</span>
 
-<span class="comment"># on exit, bonsai prints the session id and the exact
-# command to bring it back</span></pre>
+<span class="comment"># Ask once and exit</span>
+<span class="prompt">$</span> <span class="cmd">bonsai -c -p</span> <span class="str">"Why retry twice?"</span>
+
+<span class="comment"># Bonsai prints the resume command
+# on exit. If a save failed, check
+# your files before repeating work.</span></pre>
     </section>
 
     <section class="provider-band">

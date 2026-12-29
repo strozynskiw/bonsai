@@ -422,6 +422,8 @@ pub(crate) struct SessionSnapshot {
     pub(crate) transcript: Vec<crate::protocol::TranscriptItem>,
     pub(crate) transcript_total: usize,
     pub(crate) transcript_offset: usize,
+    /// The last entry on this page is an unsaved attempt notice.
+    pub(crate) unsaved_result: bool,
     /// Absolute transcript entry where the current provider attempt began.
     pub(crate) attempt_start: Option<usize>,
     pub(crate) status: Option<String>,
@@ -463,6 +465,7 @@ fn live_goal_runtime(clock: &SharedGoalClock) -> Option<(crate::storage::TaskRun
 
 struct Loaded {
     id: SessionId,
+    unsaved_result: bool,
     core: Arc<Mutex<RuntimeCore>>,
     autonomy: crate::yolo::YoloMode,
     sink: Arc<SessionSink>,
@@ -732,6 +735,7 @@ impl Controller {
         let goal_clock = Arc::new(std::sync::Mutex::new(None));
         Ok(Loaded {
             id,
+            unsaved_result: snapshot.summary.has_unsaved_result(),
             core: Arc::new(Mutex::new(core)),
             autonomy,
             sink,
@@ -1165,7 +1169,12 @@ impl Controller {
                 _ => None,
             })
             .unwrap_or(false);
-        anyhow::ensure!(recoverable, "The latest run cannot be continued");
+        // The saved transcript can end with an older recoverable request.
+        // An unsaved attempt supersedes it and has no prompt to replay.
+        anyhow::ensure!(
+            !loaded.unsaved_result && recoverable,
+            "The latest run cannot be continued"
+        );
         // After a restart only the transcript survives. A matching prefix
         // can only narrow a retry's tools, never grant new capabilities.
         if let Some(text) = transcript.iter().rev().find_map(|item| match item {
@@ -1749,6 +1758,7 @@ impl Controller {
         loaded
             .busy
             .store(true, std::sync::atomic::Ordering::Release);
+        loaded.unsaved_result = false;
         control.run_id = Some(run.clone());
         control.state = "running".into();
         drop(control);
@@ -1869,7 +1879,8 @@ impl Controller {
         SessionSnapshot,
         tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
     )> {
-        let (snapshot, receiver, _) = self.subscribe_stream().await?;
+        // Exports and internal consumers need the actual transcript.
+        let (snapshot, receiver, _) = self.subscribe_window(|total| 0..total, false).await?;
         Ok((snapshot, receiver))
     }
 
@@ -1881,19 +1892,20 @@ impl Controller {
         tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
         Arc<SessionSink>,
     )> {
-        self.subscribe_window(|total| 0..total).await
+        self.subscribe_window(|total| 0..total, true).await
     }
 
     pub(crate) async fn page(
         &self,
         select: impl FnOnce(usize) -> std::ops::Range<usize>,
     ) -> Result<SessionSnapshot> {
-        Ok(self.subscribe_window(select).await?.0)
+        Ok(self.subscribe_window(select, true).await?.0)
     }
 
     async fn subscribe_window(
         &self,
         select: impl FnOnce(usize) -> std::ops::Range<usize>,
+        display: bool,
     ) -> Result<(
         SessionSnapshot,
         tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
@@ -1907,12 +1919,26 @@ impl Controller {
         let plan = loaded.plan_store.lock().await;
         let todos = loaded.todo_store.lock().await;
         loaded.sink.domain_updated(&plan, todos.todos());
-        let (goal, subscription) = loaded
+        let (goal, subscription, unsaved_result) = loaded
             .goal
             .with_snapshot(|goal| {
                 let goal = goal.cloned();
                 loaded.sink.goal_updated(goal.clone());
-                (goal, loaded.sink.subscribe_window(select))
+                // Count a display-only final row before selecting the page.
+                // Keep it out of the recorder, replay log and agent history.
+                let notice = display && loaded.unsaved_result && control.failure.is_none();
+                let mut include = false;
+                let mut view = loaded.sink.subscribe_window(|total| {
+                    let range = select(total + usize::from(notice));
+                    include = notice && range.contains(&total);
+                    range
+                });
+                view.total += usize::from(notice);
+                if include {
+                    view.transcript
+                        .push(super::contract::unsaved_result_notice());
+                }
+                (goal, view, include)
             })
             .await;
         let live = live_goal_runtime(&loaded.goal_clock);
@@ -1928,6 +1954,7 @@ impl Controller {
             transcript: subscription.transcript,
             transcript_total: subscription.total,
             transcript_offset: subscription.offset,
+            unsaved_result,
             attempt_start: subscription.attempt_start,
             status: (control.state == "running")
                 .then_some(subscription.status)

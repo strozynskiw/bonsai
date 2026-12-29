@@ -11,6 +11,18 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Resume after a save failure (unreleased)
+
+Open the session again with `bonsai -c` or reopen its chat after restarting
+the server. If the last attempt failed while saving its result, check the
+files before you repeat any work. For example, an edit to `calc.py` may
+already appear in `git diff -- calc.py` even though the last saved answer
+describes an earlier task.
+
+To test this safely, run `scripts/quick-test.sh unsaved_result_notice`.
+The tests simulate failures in isolated sessions, check the warning and
+confirm that a later success clears it.
+
 ## Compare files in one turn (unreleased)
 
 With Codex Responses Lite and the default coding agent, ask “Use

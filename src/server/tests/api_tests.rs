@@ -197,6 +197,12 @@ async fn failed_completion_snapshot_finishes_the_task_before_reporting_failure()
         serde_json::to_value(&restored.transcript).unwrap(),
         serde_json::to_value(&previous.transcript).unwrap()
     );
+    let (view, _, _) = controller.subscribe_stream().await.unwrap();
+    assert!(view.control.failure.is_none());
+    assert_eq!(view.transcript_total, restored.transcript.len() + 1);
+    assert!(
+        matches!(view.transcript.last(), Some(crate::protocol::TranscriptItem::CommandOutput { text, .. }) if text.contains("failed before"))
+    );
     let replay = controller.message(id, "save-fails", prompt).await.unwrap();
     assert_eq!(replay.run_id, receipt.run_id);
     assert_eq!(replay.state, "interrupted");

@@ -48,14 +48,20 @@ pub(super) async fn snapshot(context: SessionRequest, req: Request) -> Result<Re
             limit,
         )));
     }
-    let saved = api
+    let mut saved = api
         .0
         .storage
         .load_session_page(sid)
         .await
         .map_err(|_| Failure::internal())?
         .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+    let unsaved = saved.summary.has_unsaved_result();
+    let total = saved.transcript.len();
+    if unsaved {
+        saved.transcript.push(contract::unsaved_result_notice());
+    }
     let start = page.start(saved.transcript.len(), limit);
+    let includes_notice = unsaved && (start..start.saturating_add(limit)).contains(&total);
     let goal = api
         .0
         .storage
@@ -80,7 +86,7 @@ pub(super) async fn snapshot(context: SessionRequest, req: Request) -> Result<Re
         .map_err(|_| Failure::internal())?
         .unwrap_or_else(|| "coding".into());
     Ok(response(
-        json!({"session_id":session,"state":"unloaded","mode":mode,"pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).map(contract::transcript_item).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
+        json!({"session_id":session,"unsaved_result":includes_notice,"state":"unloaded","mode":mode,"pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).map(contract::transcript_item).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
     ))
 }
 

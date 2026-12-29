@@ -764,7 +764,9 @@ For alerts, take the first list as a baseline. Compare the session and run
 IDs on later reads, using the same IDs to deduplicate live events. Only the
 latest finish per session is available between polls. Older servers may
 omit the field. The independent `completion_status` field still describes
-the latest saved report and can outlive the controller.
+the latest saved report and can outlive the controller. A session list row
+with `unsaved_result: true` has a newer attempt that failed to save its result.
+Skip recovery actions for the older report. Open the chat for the warning.
 
 Each `GET /models` group maps model IDs to available catalog facts in
 `capabilities`. Entries have `context` and `output` token limits (nullable),
@@ -826,6 +828,10 @@ may omit the field; never assume missing metadata makes all saved text disposabl
 The optional `status` field restores the current sanitized progress line for a
 running session; it is null when idle and never becomes a transcript entry.
 Durable notices use the `notice` event and `command_output` transcript entries.
+If `unsaved_result` is true on a restored page, its final status entry warns
+that a later attempt failed before saving its result. This entry counts toward
+page offsets and is omitted from exports. Hide Retry and Resume for the older
+report. Remove the notice when a new run starts. Older servers omit this field.
 Older recorded internal retry/review/verification progress is excluded on load;
 intentional notices, tool output, errors and completion reports remain available.
 Page older entries with `GET /sessions/{id}?offset=&limit=`, or the newest with

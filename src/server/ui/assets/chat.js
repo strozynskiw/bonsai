@@ -14,30 +14,29 @@ export function pendingFollowups(session) {
 
 /** Only the newest failed or interrupted turn can offer recovery. */
 export function retryTarget(session) {
-  if (!session || session.state === 'running' || session.state === 'failed') return null;
-  const start = session.items.findLastIndex(item => item.kind === 'user');
-  if (start < 0 || (session.items[start].queued && session.items[start].queued !== 'delivered')) return null;
-  const tail = session.items.slice(start + 1);
+  if (!session || session.unsaved || session.state === 'running' || session.state === 'failed') return null;
+  const {items, todos, runId = null} = session;
+  const start = items.findLastIndex(item => item.kind === 'user');
+  const user = items[start];
+  if (!user || (user.queued && user.queued !== 'delivered')) return null;
+  const tail = items.slice(start + 1);
   const report = tail.findLast(item => item.kind === 'completion')?.report;
-  const request = session.items[start].text ?? '';
-  const next = session.todos?.find(t => t.status === 'in_progress') ?? session.todos?.find(t => t.status === 'pending');
+  const interrupted = report?.status === 'interrupted';
+  if (!interrupted && report?.status !== 'failed') return null;
+  const request = user.text ?? '';
+  const token = JSON.stringify([runId, request, interrupted]);
+  const next = todos?.find(t => t.status === 'in_progress') ?? todos?.find(t => t.status === 'pending');
   // Keep 100 characters, marking longer summaries without splitting a surrogate pair.
   const excerpt = text => text.trim().replace(/\s+/g, ' ').replace(/^(.{99})..+$/u, '$1…');
   const remaining = next?.content && 'Next · ' + excerpt(next.content.replaceAll('`',''));
-  if (report?.status === 'interrupted') {
-    const runId = session.runId ?? null;
-    // The completion links to the files and the session shows progress.
-    // Lead with the next step, which can get lost after a long request.
-    const summary = remaining || excerpt(request) || 'Attached image';
-    return { interrupted: true, runId, summary, token: JSON.stringify([runId, request, 'interrupted']) };
+  if (interrupted) {
+    return { interrupted, summary: remaining || excerpt(request) || 'Attached image', runId, token };
   }
-  if (report?.status !== 'failed') return null;
   const error = tail.findLast(item => item.kind === 'error');
-  // The run itself worked. Its result offers Fix and Run again instead.
+  // A verification failure already offers Fix and Run again.
   if (!error && report.verification?.status === 'failed') return null;
-  const runId = session.runId ?? null;
   const summary = [failureHint(error?.text) || 'Retry continues from the current workspace', remaining].filter(Boolean).join(' · ');
-  return { interrupted: false, key: error?.key, generic: !error && !remaining, summary, runId, token: JSON.stringify([runId, request]) };
+  return { interrupted, key: error?.key, generic: !error && !remaining, summary, runId, token };
 }
 
 export function failureHint(message) {

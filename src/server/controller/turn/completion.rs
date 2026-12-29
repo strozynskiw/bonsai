@@ -82,7 +82,7 @@ impl TurnExecution<'_> {
                 // Children have drained, but there is no durable report.
                 // The task table may still be writable. Keep the original
                 // failure and leave command recovery to the controller.
-                let failed = TaskConclusion::failed(None, "Could not save the task result.");
+                let failed = TaskConclusion::failed(None, TaskTerminalReason::RESULT_NOT_SAVED);
                 if self.finish_task(admission.task, failed).await.is_err() {
                     tracing::warn!(
                         task_run_id = %admission.task,
