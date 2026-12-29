@@ -118,10 +118,22 @@ assert.match(finishError({ code: 'changes_moved', detail: 'x' }), /changed since
   const first = form();
   assert.match(first.text(), /Selected files · checks unverified/);
   assert.ok(!first.text().includes(fresh));
-  const other = first.field('finish:file:yours.py');
-  other.checked = true;
-  other.dispatchEvent(new Event('change'));
-  assert.ok(first.text().includes('Current files · ' + fresh));
+  const status = first.all().find(n => n.attributes.role === 'status');
+  const toggle = name => {
+    const file = first.field('finish:file:' + name);
+    file.checked = !file.checked;
+    file.dispatchEvent(new Event('change'));
+  };
+  toggle('mine.py');
+  assert.equal(status.textContent, '', 'no verdict without a selection');
+  assert.equal(status.hidden, true, 'no empty row');
+  assert.match(first.text(), /Choose a file/);
+  assert.equal(first.field('finish:commit').disabled, true);
+  toggle('mine.py');
+  assert.equal(status.hidden, false);
+  assert.equal(status.textContent, 'Selected files · checks unverified');
+  toggle('yours.py');
+  assert.equal(status.textContent, 'Current files · ' + fresh);
   assert.ok(!panel.render(9, { idle:false }).text().includes(fresh));
   const previous = JSON.stringify(panel.key(9));
   check_summary = '<b>outdated</b>';
@@ -173,7 +185,7 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   const destinations = [() => to, () => { throw { code: 'publish_unavailable', detail: 'Offline' }; },
     () => { throw { code: 'changes_moved' }; }, () => ({ ...to, commit: 'another' }), () => ({ ...to, branch: 'other' })];
   const panel = new FinishPanel({
-    load: async id => ({ ...preview, files: id === 1 ? [file('calc.py', false)] : [], last_commit: id === 3 ? undefined : last_commit }),
+    load: async id => ({ ...preview, check_summary: 'checks unverified', files: id === 1 ? [file('calc.py', false)] : [], last_commit: id === 3 ? undefined : last_commit }),
     pullRequests: { get: id => id === 3 ? { state: 'open', checks: { failures: [] } } : null },
     commit: async () => calls.push('commit'),
     publish: async () => calls.push('publish'),
@@ -195,6 +207,7 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   assert.match(form().text(), /feat\/x/);
   assert.match(form().text(), /01234567/);
   assert.equal(form().field('finish:file:calc.py').checked, false);
+  assert.doesNotMatch(form().text(), /checks unverified/, 'only unselected edits remain after save');
   assert.equal(form().field('finish:commit').disabled, true);
   assert.equal(form().field('finish:ask').disabled, false);
   assert.equal(panel.render(1, { idle: false }).field('finish:ask').disabled, true);

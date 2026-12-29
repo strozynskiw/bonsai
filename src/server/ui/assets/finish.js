@@ -430,8 +430,11 @@ export class FinishPanel {
     const update = () => {
       const request = commitRequest(preview, draft);
       const why = commitBlocked(preview, request, { idle, busy });
-      if (current) current.textContent = request.files.length === preview.files.length
-        ? 'Current files · ' + preview.check_summary : 'Selected files · checks unverified';
+      if (current) {
+        current.textContent = !request.files.length ? '' : request.files.length === preview.files.length
+          ? 'Current files · ' + preview.check_summary : 'Selected files · checks unverified';
+        current.hidden = !current.textContent;
+      }
       commit.title = why;
       commit.disabled = !!why;
       if (both) both.disabled = !!why;
