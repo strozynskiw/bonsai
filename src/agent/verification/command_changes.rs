@@ -514,12 +514,15 @@ mod tests {
         let cache = FileTextCache::default();
         for (old, new) in [("one\n", "two\n"), ("six\n", "ten\n")] {
             write(old);
-            // Only a file left alone for a second is remembered.
+            // Reuse needs a trusted change time old enough to have settled.
             tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
             let before = CommandBaseline::capture(root, WorkspaceCapture::FilesOnly, &cache)
                 .await
                 .expect("baseline");
-            assert_eq!(cache.0.lock().expect("cache").len(), 1);
+            assert_eq!(
+                cache.0.lock().expect("cache").len(),
+                usize::from(cfg!(unix))
+            );
             write(new);
             let changes = before.changes(root).await;
             assert_eq!(
@@ -529,7 +532,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_file_with_a_restored_date_is_not_remembered() {
         let root = tempfile::tempdir().expect("temp project");

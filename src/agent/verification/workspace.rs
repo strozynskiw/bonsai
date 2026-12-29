@@ -1236,7 +1236,7 @@ pub(crate) fn open_project_file(root: &Path, path: &Path) -> std::io::Result<std
     }
 }
 
-/// Changes whenever a file is written, moved or replaced.
+/// A metadata hint. Cache it only if [`settled`] can verify change time.
 pub(super) fn change_stamp(metadata: &std::fs::Metadata) -> String {
     format!("{}:{}", metadata.len(), executable_change_stamp(metadata))
 }
@@ -1261,8 +1261,10 @@ fn last_change(metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
 }
 
 #[cfg(not(unix))]
-fn last_change(metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
-    metadata.modified().ok()
+fn last_change(_metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    // An overwrite can restore the old mtime. Without a separate change
+    // clock, never reuse cached project bytes or verification hashes.
+    None
 }
 
 /// Content hash of a regular file, reused while its change stamp stays the
@@ -1354,7 +1356,7 @@ async fn fingerprint_executable(path: &Path) -> String {
     > = std::sync::OnceLock::new();
 
     let metadata = match tokio::fs::metadata(path).await {
-        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(metadata) if metadata.is_file() && settled(&metadata) => metadata,
         _ => return fingerprint_path(path).await,
     };
     let key = (
@@ -1985,6 +1987,28 @@ mod tests {
             missed.is_empty(),
             "unchanged binding after adding {missed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn verification_fingerprints_detect_equal_length_edits_with_restored_mtime() {
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("check.py");
+        let restore = |bytes: &[u8]| {
+            let mut file = std::fs::File::create(&path).unwrap();
+            file.write_all(bytes).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        };
+        let project_hash =
+            || fingerprint_known_file(&root, &path, &path.metadata().unwrap(), false).unwrap();
+        restore(b"exit(0)");
+        let source = project_hash();
+        let executable = fingerprint_executable(&path).await;
+        restore(b"exit(1)");
+        assert_ne!(source, project_hash());
+        assert_ne!(executable, fingerprint_executable(&path).await);
     }
 
     #[tokio::test]
