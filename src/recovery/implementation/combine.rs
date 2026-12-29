@@ -2,6 +2,8 @@
 //! worktree of their own. The project and the results themselves stay as they
 //! are until everything that fits is in.
 
+mod ignored;
+
 use super::checkout::{Checkout, StartingPoint, commit_without, merge_results};
 use super::finish::{show_in_worktree, tree_of};
 use super::*;

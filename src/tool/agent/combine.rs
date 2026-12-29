@@ -309,12 +309,23 @@ impl<'a> Combiner<'a> {
             now.0.extend(own.iter().cloned());
         }
         let wanted = merged(targets, &own);
+        let blocked = self.blocked_replay(&wanted, &now);
+        if blocked.is_none() && combination.displaces_ignored(workspace.checkout()?).await? {
+            combination.step_back(workspace.checkout()?).await?;
+            return Ok(Some(
+                "was kept separate to protect ignored files in the combined checkout".to_owned(),
+            ));
+        }
         let mut fit = if !added.conflicts.is_empty() {
             Fit::Repair(Problem::Conflicts(added.conflicts.clone()))
         } else if wanted.iter().all(|check| now.0.contains(check)) {
             // Acceptance already installs the result. Avoid a full snapshot
             // and reset just to display files that no check needs to inspect.
             Fit::Ready
+        } else if let Some(blocked) = blocked {
+            // Installing even briefly can overwrite ignored setup files.
+            // Nothing will inspect this candidate.
+            blocked
         } else {
             combination.tidy(workspace.checkout()?).await?;
             self.first_failure(workspace, &wanted, &mut now).await?
@@ -576,16 +587,14 @@ impl<'a> Combiner<'a> {
     }
 
     /// Run the checks in `wanted` that are not `known` to pass yet, until one
-    /// fails.
+    /// fails. Both callers rule out blocked replays before installing
+    /// the candidate for checks or repairs.
     async fn first_failure(
         &mut self,
         workspace: &Workspace,
         wanted: &[PassedCheck],
         known: &mut Known,
     ) -> Result<Fit> {
-        if let Some(blocked) = self.blocked_replay(wanted, known) {
-            return Ok(blocked);
-        }
         let shell = self.shell(workspace)?;
         for check in wanted {
             if known.0.contains(check) {

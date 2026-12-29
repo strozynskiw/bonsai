@@ -103,6 +103,72 @@ async fn denied_replay_keeps_the_workers_without_repairs_or_repeated_prompts() {
     assert_eq!(project.settled(3).await.len(), 3);
 }
 
+async fn combined_root(project: &Project, count: usize) -> std::path::PathBuf {
+    let combined = project
+        .settled(count)
+        .await
+        .into_iter()
+        .find(|checkout| checkout.task_id == "combined")
+        .unwrap();
+    let point = project
+        .db
+        .storage
+        .recovery_point(&combined.recovery_id)
+        .await
+        .unwrap();
+    point.worktree_path.unwrap()
+}
+
+#[tokio::test]
+async fn denied_replay_never_installs_a_candidate_that_cannot_be_checked() {
+    let settings = format!("{PROFILE}\n[worktree]\nsetup = ['echo installed > installed.txt']\n");
+    let tasks = vec![
+        task(
+            "first",
+            "writer",
+            &[],
+            vec![write("first.txt", "1\n"), bash(CHECK)],
+        ),
+        task("second", "writer", &[], vec![write("second.txt", "2\n")]),
+        // The third result would bring the ignored setup file under version
+        // control. Installing and then undoing it would delete the file.
+        task(
+            "third",
+            "writer",
+            &[],
+            vec![
+                read(".gitignore"),
+                write(".gitignore", "# keep installed.txt\n"),
+            ],
+        ),
+    ];
+    let (project, report, refused) = refuse(&settings, tasks, |project| {
+        std::fs::write(project.root.join(".gitignore"), "installed.txt\n").unwrap();
+    })
+    .await;
+    assert_eq!(refused, [CHECK], "{}", report.text);
+    for id in ["second", "third"] {
+        let reason = format!("'{id}' was kept separate because `printf ok` was blocked");
+        assert!(report.text.contains(&reason), "{}", report.text);
+    }
+    assert!(
+        report.section("third").contains("installed.txt"),
+        "{}",
+        report.text
+    );
+    let root = combined_root(&project, 3).await;
+    assert_eq!(
+        std::fs::read_to_string(root.join(".gitignore")).unwrap(),
+        "installed.txt\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("installed.txt"))
+            .unwrap()
+            .trim(),
+        "installed"
+    );
+}
+
 #[tokio::test]
 async fn denied_replay_avoids_an_earlier_prompt_on_an_unverifiable_candidate() {
     const EARLIER: &str = "printf earlier";
@@ -170,6 +236,127 @@ async fn denied_replay_avoids_a_conflict_repair_that_cannot_be_accepted() {
             .contains("'third' was kept separate because `printf ok` was blocked")
     );
     assert_eq!(project.settled(3).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_required_replay_does_not_replace_ignored_setup_files() {
+    const ORIGINAL: &str = "installed.txt\naside.txt\n";
+    let settings = format!("{PROFILE}\n[worktree]\nsetup = ['echo installed > installed.txt']\n");
+    for (incoming, moved) in [
+        ("aside.txt\n", false),
+        ("aside.txt\n", true),
+        ("installed.txt\naside.txt\ncache/\n", false),
+    ] {
+        let mut steps = Vec::new();
+        if moved {
+            // The worker has no installed.txt in its result. The combined
+            // checkout still has one that a rollback must not capture.
+            steps.push(bash("mv installed.txt aside.txt"));
+        }
+        steps.extend([read(".gitignore"), write(".gitignore", incoming)]);
+        let tasks = vec![
+            task(
+                "first",
+                "writer",
+                &[],
+                vec![write("first.txt", "1\n"), bash(CHECK)],
+            ),
+            task("second", "writer", &[], steps),
+        ];
+        let (project, report, prompted) = refuse(&settings, tasks, |project| {
+            std::fs::write(project.root.join(".gitignore"), ORIGINAL).unwrap();
+        })
+        .await;
+        let root = combined_root(&project, 2).await;
+        assert_eq!(
+            std::fs::read_to_string(root.join("installed.txt"))
+                .unwrap()
+                .trim(),
+            "installed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(".gitignore")).unwrap(),
+            ORIGINAL
+        );
+        if incoming.starts_with(ORIGINAL) {
+            // Harmless additions still need their normal approval.
+            assert_eq!(prompted, [CHECK], "{}", report.text);
+        } else {
+            assert_eq!(
+                report.section("second").contains("installed.txt"),
+                !moved,
+                "{}",
+                report.text
+            );
+            assert!(prompted.is_empty(), "{prompted:?}");
+            assert!(
+                report
+                    .text
+                    .contains("'second' was kept separate to protect ignored files"),
+                "{}",
+                report.text
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_directory_listing_does_not_decide_which_children_stay_ignored() {
+    let settings = format!(
+        "{PROFILE}\n[worktree]\nsetup = ['mkdir -p cache && echo installed > cache/entry.log']\n"
+    );
+    for (original, steps, protected) in [
+        (
+            "cache/\naside.txt\n",
+            vec![
+                bash("mv cache/entry.log aside.txt"),
+                read(".gitignore"),
+                write(".gitignore", "cache/*\n!cache/entry.log\naside.txt\n"),
+            ],
+            true,
+        ),
+        ("*.log\n", vec![write("cache/index.js", "ok\n")], false),
+        (
+            "*.log\n",
+            vec![read(".gitignore"), write(".gitignore", "*.log\n*.tmp\n")],
+            false,
+        ),
+    ] {
+        let tasks = vec![
+            task(
+                "first",
+                "writer",
+                &[],
+                vec![write("first.txt", "1\n"), bash(CHECK)],
+            ),
+            task("second", "writer", &[], steps),
+        ];
+        let (project, report, prompted) = refuse(&settings, tasks, |project| {
+            std::fs::write(project.root.join(".gitignore"), original).unwrap();
+        })
+        .await;
+        let root = combined_root(&project, 2).await;
+        assert_eq!(
+            std::fs::read_to_string(root.join("cache/entry.log"))
+                .unwrap()
+                .trim(),
+            "installed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(".gitignore")).unwrap(),
+            original
+        );
+        if protected {
+            assert!(prompted.is_empty(), "{}", report.text);
+            assert!(
+                report.text.contains("to protect ignored files"),
+                "{}",
+                report.text
+            );
+        } else {
+            assert_eq!(prompted, [CHECK], "{}", report.text);
+        }
+    }
 }
 
 #[tokio::test]

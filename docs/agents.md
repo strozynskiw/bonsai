@@ -307,6 +307,11 @@ edit in its own checkout.
   repair or ask again for that command in the same directory during the
   combination. A blocked final check leaves the combined work available
   for review without marking verification successful.
+- **Ignored setup files stay local.** Before installing a worker’s changes,
+  Bonsai checks for ignored files in the combined checkout. If the change
+  would overwrite one or remove its ignore rule, the result stays separate
+  for review. This includes changes that would turn an ignored file into a
+  directory or replace an ignored directory with a file.
 - **What doesn't fit goes back.** When a result conflicts with the others or
   breaks a check, the agent that wrote it gets two attempts to fix that.
   A repair needing wider package access stays separate for review.

@@ -11,6 +11,14 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Protect setup files during a batch (unreleased)
+
+Use `/batch` in a disposable project where worktree setup creates an
+ignored `installed.txt`. Ask one task to change the CLI and another to
+remove the ignore rule. Review the split before starting. The change to
+the rule should stay separate, and the combined checkout should still
+contain the setup file. Adding an unrelated rule should still work.
+
 ## Resume after a save failure (unreleased)
 
 Open the session again with `bonsai -c` or reopen its chat after restarting
