@@ -435,6 +435,15 @@ impl Agent {
         success: bool,
         model_content: String,
     ) -> String {
+        // Todo arguments are preserved in full in the assistant message.
+        // Keep the original receipt for tool details and all user surfaces.
+        if success
+            && tool_call.name == "todowrite"
+            && matches!(result, ToolOutput::Text(_))
+            && crate::tool::todo_write::echoes_request(&tool_call.arguments, &model_content)
+        {
+            return "Todo list updated.".into();
+        }
         // Repeat-recall dedup (anti-cascade): an identical recall page whose
         // prior copy is still live collapses to a pointer instead of doubling
         // the archived bytes in context. A first recall is never blocked.

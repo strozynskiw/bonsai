@@ -4,19 +4,13 @@ use serde::Deserialize;
 
 use crate::todo::{SharedTodoStore, TodoItem, TodoStatus};
 use crate::tool::schema::{
-    array_property, object, parse_args, string_enum_property, string_property,
+    array_property, object, parse_args_with_schema, string_enum_property, string_property,
 };
 use crate::tool::{Tool, ToolOutput};
 
 #[derive(Deserialize)]
 struct TodoWriteArgs {
-    todos: Vec<TodoItemInput>,
-}
-
-#[derive(Deserialize)]
-struct TodoItemInput {
-    content: String,
-    status: TodoStatus,
+    todos: Vec<TodoItem>,
 }
 
 pub struct TodoWriteTool {
@@ -40,7 +34,7 @@ impl Tool for TodoWriteTool {
     }
 
     fn description(&self) -> &str {
-        "Create or update the agent's task list. The todos array replaces the entire list — carry unfinished and completed items across calls, changing only their statuses. Use this for anything larger than a single trivial answer or one tiny edit, and keep progress inline."
+        "Track nontrivial work. Replace the whole list alongside the work, only when it changes. Keep unfinished and completed tasks."
     }
 
     fn parallel_policy(&self) -> crate::tool::ParallelPolicy {
@@ -52,14 +46,14 @@ impl Tool for TodoWriteTool {
             [(
                 "todos",
                 array_property(
-                    "The full todo list to persist, replacing any previous list",
+                    "All tasks, at most one in_progress",
                     object(
                         [
-                            ("content", string_property("Todo content")),
+                            ("content", string_property("Short, stable task name")),
                             (
                                 "status",
                                 string_enum_property(
-                                    "pending | in_progress | completed | cancelled",
+                                    "Task status",
                                     &["pending", "in_progress", "completed", "cancelled"],
                                 ),
                             ),
@@ -73,7 +67,8 @@ impl Tool for TodoWriteTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
-        let args: TodoWriteArgs = parse_args("todowrite", args)?;
+        let args: TodoWriteArgs =
+            parse_args_with_schema("todowrite", args, Some(&self.parameters_schema()))?;
         let mut items = Vec::with_capacity(args.todos.len());
         let mut in_progress_count = 0;
         for item in &args.todos {
@@ -141,20 +136,85 @@ impl Tool for TodoWriteTool {
         if store.todos().is_empty() {
             result.push_str("Todo list cleared.");
         } else {
-            result.push_str("Todo list updated:\n");
-            for todo in store.todos() {
-                result.push_str(&format!("- [{:?}] {}\n", todo.status, todo.content));
-            }
+            append_updated_list(&mut result, store.todos());
         }
 
-        Ok(ToolOutput::Text(result.trim_end().to_string()))
+        Ok(ToolOutput::Text(result))
     }
+}
+
+fn append_updated_list(text: &mut String, items: &[TodoItem]) {
+    text.push_str("Todo list updated:");
+    for todo in items {
+        text.push_str(&format!("\n- [{:?}] {}", todo.status, todo.content));
+    }
+}
+
+/// Confirm the receipt repeats the exact tasks already present in the
+/// assistant's tool arguments. Any warning or transformed task must survive.
+pub(crate) fn echoes_request(arguments: &str, text: &str) -> bool {
+    if !text.starts_with("Todo list updated:\n") || !arguments.trim_start().starts_with('{') {
+        return false;
+    }
+    let Ok(args) = serde_json::from_str::<TodoWriteArgs>(arguments) else {
+        return false;
+    };
+    // Embedded row separators could mimic a different set of tasks.
+    if args
+        .todos
+        .iter()
+        .any(|task| task.content.contains(['\n', '\r']))
+    {
+        return false;
+    }
+    let mut expected = String::new();
+    append_updated_list(&mut expected, &args.todos);
+    expected == text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::sync::Mutex;
+
+    #[tokio::test]
+    async fn malformed_todowrite_item_keeps_the_whole_list_and_names_required_fields() {
+        let store = std::sync::Arc::new(Mutex::new(crate::todo::TodoStore::new()));
+        let tool = TodoWriteTool::new(store.clone());
+        tool.execute(serde_json::json!({"todos": [
+            {"content":"Read", "status":"in_progress"},
+            {"content":"Edit", "status":"pending"},
+            {"content":"Test", "status":"pending"}
+        ]}))
+        .await
+        .unwrap();
+        let before = store.lock().await.todos().to_vec();
+        let error = tool
+            .execute(serde_json::json!({"todos": [
+                {"content":"Read", "status":"completed"},
+                {"},{":"Edit"}
+            ]}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(store.lock().await.todos(), before);
+        for detail in [
+            "todowrite",
+            "content (required",
+            "status (required",
+            "},{",
+            "missing field",
+        ] {
+            assert!(error.contains(detail), "{error}");
+        }
+        let schema = tool.parameters_schema();
+        assert!(
+            schema["properties"]["todos"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("one in_progress")
+        );
+    }
 
     #[tokio::test]
     async fn updates_todo_store() {

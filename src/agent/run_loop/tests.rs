@@ -1777,6 +1777,77 @@ fn bash_keeps_inspection_output_but_compacts_builds() {
     }
 }
 
+#[tokio::test]
+async fn todowrite_only_compacts_receipts_that_echo_the_model_request() {
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+    let fixture = crate::tool::test_utils::TestFixture::new();
+    let registry = Arc::new(ToolRegistry::new());
+    let mut agent = Agent::new(
+        Box::new(SchemaRecordingProvider {
+            tools: Default::default(),
+            failure: None,
+        }),
+        registry.clone(),
+        registry,
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let sink: SharedSink = Arc::new(SilentSink);
+    let args = r#"{"todos":[{"content":"Read","status":"completed"},{"content":"Edit","status":"in_progress"}]}"#;
+    let receipt = "Todo list updated:\n- [Completed] Read\n- [InProgress] Edit";
+    let annotated = format!("{receipt}\nHook warning");
+    let changed = receipt.replace("Edit", "Different task");
+    let removed = format!("Removed 1 open task\nTest\n\n{receipt}");
+    for (index, (status, body, expected)) in [
+        (Succeeded, receipt, "Todo list updated."),
+        (Failed, receipt, receipt),
+        (Succeeded, annotated.as_str(), annotated.as_str()),
+        (Succeeded, changed.as_str(), changed.as_str()),
+        (Succeeded, removed.as_str(), removed.as_str()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut update = call("todowrite", args);
+        update.id = format!("tasks-{index}");
+        let assistant = build_assistant_message(&StreamedResponse {
+            tool_calls: vec![update.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+        let request = serde_json::to_value(&assistant).unwrap();
+        assert_eq!(request["tool_calls"][0]["function"]["arguments"], args);
+        agent.push_message(assistant);
+        agent
+            .apply_tool_result(
+                ToolCallResult {
+                    call: update.clone(),
+                    output: ToolOutput::Text(body.to_owned()),
+                    status,
+                    targets: MutationTargets::default(),
+                    changes: None,
+                },
+                &sink,
+                ToolResultBatchContext {
+                    deferred: &mut DeferredTurnMessages::default(),
+                    successful_rust_edits: &mut Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            try_message_content_string(agent.messages.last().unwrap()).as_deref(),
+            Some(expected)
+        );
+        assert!(matches!(
+            &agent.tool_context_details[&update.id].result,
+            ToolContextResult::Text { rendered } if rendered == body
+        ));
+    }
+}
+
 fn command_output(truncation: Option<crate::tool::OutputTruncationContext>) -> ToolOutput {
     ToolOutput::Command {
         rendered: String::new(),
