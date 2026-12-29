@@ -59,6 +59,8 @@ detect_target() {
   case "$os" in
     Linux)  os_part="unknown-linux-gnu" ;;
     Darwin) os_part="apple-darwin" ;;
+    # Git Bash, MSYS2 and Cygwin report their own prefix before _NT.
+    Windows|*_NT|*_NT-*) die "Native Windows is unsupported. Run Bonsai on macOS or Linux." ;;
     *) die "unsupported operating system: $os (build from source: $source_install)" ;;
   esac
   case "$arch" in
@@ -251,13 +253,14 @@ configure_path() {
 # --------------------------------------------------------------- main flow ---
 
 main() {
+  need uname
+  target="$(detect_target)"
   need tar
   need sed
   need awk
 
   TMPDIR_BONSAI="$(mktemp -d 2>/dev/null || mktemp -d -t bonsai)"
 
-  target="$(detect_target)"
   tag="$(resolve_version)"
   log "installing $tag ($target)"
 

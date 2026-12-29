@@ -68,12 +68,10 @@ class DesktopInstallTests(unittest.TestCase):
         self.agent.chmod(0o755)
         self.private = self.bin.parent / "lib/bonsai-desktop/bonsai-agent"
 
-    def test_unsupported_platform_suggests_locked_source_install_without_fetching(self):
+    def test_unsupported_platform_explains_install_options_without_fetching(self):
         tools = self.root / "tools"
         tools.mkdir()
-        # Expose only installer prerequisites and local probes.
-        for name in ("tar", "sed", "awk", "mktemp", "rm"):
-            (tools / name).symlink_to(shutil.which(name, path=os.defpath))
+        # Unsupported hosts should not have to install tar or stage a download.
         for name, script in {
             "uname": 'case "$1" in -s) echo "$TEST_OS";; -m) echo "$TEST_ARCH";; *) exit 1;; esac',
             "curl": '> "$HOME/fetched"; exit 1',
@@ -82,9 +80,15 @@ class DesktopInstallTests(unittest.TestCase):
             tool.write_text("#!/bin/sh\n" + script + "\n")
             tool.chmod(0o755)
         hint = "cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai"
+        windows = "Native Windows is unsupported"
         for system, arch, reason in [
             ("FreeBSD", "x86_64", "unsupported operating system"),
             ("Linux", "riscv64", "unsupported architecture"),
+            ("MINGW64_NT-10.0-22631", "x86_64", windows),
+            ("MSYS_NT-10.0", "x86_64", windows),
+            ("CYGWIN_NT-10.0", "x86_64", windows),
+            ("Windows_NT", "ARM64", windows),
+            ("UCRT64_NT-10.0-22631", "x86_64", windows),
         ]:
             with self.subTest(system=system, arch=arch):
                 env = dict(self.env, PATH=str(tools), TMPDIR=str(self.root), TEST_OS=system, TEST_ARCH=arch)
@@ -93,7 +97,11 @@ class DesktopInstallTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(reason, result.stderr)
-                self.assertIn(hint, result.stderr)
+                if reason == windows:
+                    self.assertIn("macOS or Linux", result.stderr)
+                    self.assertNotIn("cargo install", result.stderr)
+                else:
+                    self.assertIn(hint, result.stderr)
                 self.assertFalse((Path(env["HOME"]) / "fetched").exists())
                 self.assertFalse(self.bin.exists())
 
