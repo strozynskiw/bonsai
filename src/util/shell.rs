@@ -71,9 +71,16 @@ pub(crate) fn shell_name(shell: &str) -> &str {
 /// Configure the spawned shell without changing the displayed or authorized
 /// command. A fallback sh may lack pipefail, depending on its implementation.
 pub(crate) fn model_shell_script<'a>(shell: &str, command: &'a str) -> Cow<'a, str> {
-    match shell_name(shell) {
-        "bash" | "bash.exe" | "zsh" | "ksh" => Cow::Owned(format!("set -o pipefail\n{command}")),
-        "sh" | "sh.exe" => Cow::Owned(format!(
+    // Keep POSIX executable names case-sensitive. Windows launchers
+    // can vary the case of both the interpreter and its extension.
+    let name = shell_name(shell);
+    let executable = name
+        .rsplit_once('.')
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("exe"))
+        .map(|(stem, _)| stem.to_ascii_lowercase());
+    match executable.as_deref().unwrap_or(name) {
+        "bash" | "zsh" | "ksh" => Cow::Owned(format!("set -o pipefail\n{command}")),
+        "sh" => Cow::Owned(format!(
             "if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi\n{command}"
         )),
         _ => Cow::Borrowed(command),
@@ -105,6 +112,36 @@ pub(crate) fn shell_error_line<'a>(shell: &str, stderr: &'a str) -> Option<&'a s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_shell_names_choose_the_same_pipeline_policy_in_any_case() {
+        let pipeline = "cat missing.txt | wc -l";
+        for shell in [
+            r"C:\Program Files\Git\bin\BASH.EXE",
+            "Bash.Exe",
+            "zsh.exe",
+            "KSH.exe",
+        ] {
+            assert_eq!(
+                model_shell_script(shell, pipeline),
+                model_shell_script("/bin/bash", pipeline),
+                "{shell}"
+            );
+        }
+        assert_eq!(
+            model_shell_script(r"C:\bin\Sh.Exe", pipeline),
+            model_shell_script("/bin/sh", pipeline)
+        );
+        for custom in [
+            "pwsh.exe",
+            "custom-bash.EXE",
+            "bash.exe.cmd",
+            "BASH",
+            "cmd.exe",
+        ] {
+            assert_eq!(model_shell_script(custom, pipeline), pipeline);
+        }
+    }
 
     #[test]
     fn user_shell_ignores_the_developers_shell_under_test() {
