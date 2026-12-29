@@ -2236,18 +2236,34 @@ mod tests {
         fixture.read_tracker.mark_read(&canonical_path).await;
 
         let tool = EditTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
-        let err = tool
-            .execute(json!({
+        let compact = crate::context_view::compact_tool_arguments_for_context(
+            "edit",
+            &json!({
                 "path": "test.rs",
                 "old_string": "fn real() {}",
-                "new_string": "<omitted: 9053 bytes, 296 lines>"
-            }))
-            .await
-            .expect_err("a replayed elision marker must be refused");
-        assert!(
-            err.to_string().contains("context-elision placeholder"),
-            "{err:#}"
+                "new_string": "x".repeat(2_001)
+            })
+            .to_string(),
         );
+        let args: serde_json::Value = serde_json::from_str(&compact).unwrap();
+        for marker in [
+            args["new_string"].as_str().unwrap(),
+            "<omitted: 9053 bytes, 296 lines>",
+            "<content elided: your edit SUCCEEDED and this 9053-char text was applied>",
+        ] {
+            let err = tool
+                .execute(json!({
+                    "path": "test.rs",
+                    "old_string": "fn real() {}",
+                    "new_string": marker
+                }))
+                .await
+                .expect_err("a replayed elision marker must be refused");
+            let message = err.to_string();
+            assert!(message.contains("context-elision placeholder"), "{err:#}");
+            assert!(!message.contains("SUCCEEDED"), "{err:#}");
+            assert!(!message.contains("lives in the file"), "{err:#}");
+        }
         assert_eq!(
             std::fs::read_to_string(file_path).unwrap(),
             "fn real() {}\n",

@@ -3085,12 +3085,12 @@ fn context_tool_arguments_compact_write_and_multi_edit_payloads() {
     assert!(compact_write.contains("src/main.rs"));
     assert!(compact_write.contains("<content elided:"));
     assert!(compact_write.contains("500 lines"));
-    // The reassurance must lead so the model doesn't misread its own elided
-    // write as a mistake and rewrite the file (session 169).
-    assert!(
-        compact_write.contains("SUCCEEDED"),
-        "elided write must affirm the write succeeded: {compact_write}"
-    );
+    // Session 169 rewrote a successful write when shown a bare marker. Lead
+    // with conditional reassurance: we don't have a result at this point.
+    assert!(compact_write.contains("<content elided: Do not repeat a successful write"));
+    assert!(compact_write.contains("matching tool result"));
+    assert!(!compact_write.contains("SUCCEEDED"));
+    assert!(!compact_write.contains("on disk"));
     assert!(
         !compact_write.contains("secret payload line"),
         "write content should be omitted: {compact_write}"
@@ -3130,6 +3130,9 @@ fn context_tool_arguments_compact_write_and_multi_edit_payloads() {
     assert!(compact_huge.contains("old_string"), "{compact_huge}");
     assert!(compact_huge.contains("new_string"), "{compact_huge}");
     assert!(compact_huge.contains("<content elided:"), "{compact_huge}");
+    assert!(compact_huge.contains("matching tool result"));
+    assert!(!compact_huge.contains("SUCCEEDED"));
+    assert!(!compact_huge.contains("was applied"));
     assert!(compact_huge.contains("tiny"), "small side stays verbatim");
     assert!(
         !compact_huge.contains("very old code line"),
@@ -3145,18 +3148,20 @@ fn context_tool_arguments_compact_write_and_multi_edit_payloads() {
 async fn followup_context_uses_compact_write_arguments() {
     let fixture = TestFixture::new();
     let content = "secret payload line\n".repeat(500);
-    let raw_arguments = serde_json::json!({
-        "path": "src/main.rs",
-        "content": content
-    })
-    .to_string();
+    let protected = fixture.create_file("protected.txt", "original\n");
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(crate::tool::WriteTool::new(
+        fixture.project_root.clone(),
+        fixture.read_tracker.clone(),
+    )));
+    let write = |path: &str| crate::provider::ToolCall {
+        id: path.into(),
+        name: "write".into(),
+        arguments: serde_json::json!({"path": path, "content": content}).to_string(),
+    };
     let provider = MockProvider::new(vec![
         Ok(StreamedResponse {
-            tool_calls: vec![crate::provider::ToolCall {
-                id: "call-1".to_string(),
-                name: "write".to_string(),
-                arguments: raw_arguments,
-            }],
+            tool_calls: vec![write("report.txt"), write("protected.txt")],
             ..StreamedResponse::default()
         }),
         Ok(StreamedResponse {
@@ -3167,7 +3172,7 @@ async fn followup_context_uses_compact_write_arguments() {
     let requests = provider.requests();
     let mut agent = Agent::new(
         Box::new(provider),
-        mock_registry(&["write"]),
+        Arc::new(tools),
         empty_registry(),
         fixture.read_tracker.clone(),
         String::new(),
@@ -3185,25 +3190,41 @@ async fn followup_context_uses_compact_write_arguments() {
         .unwrap();
 
     let requests = requests.lock().await.clone();
-    assert!(
-        requests.len() >= 2,
-        "tool result should trigger a follow-up request"
-    );
-    let assistant = requests[1]
+    assert_eq!(requests.len(), 2, "one tool turn and no retry");
+    let messages = serde_json::to_value(&requests[1]).unwrap();
+    let messages = messages.as_array().unwrap();
+    let calls = messages
         .iter()
-        .find(|message| matches!(message, ChatCompletionRequestMessage::Assistant(_)))
-        .expect("follow-up request should include assistant tool call");
-    let value = serde_json::to_value(assistant).expect("assistant message should serialize");
-    let arguments = value
-        .pointer("/tool_calls/0/function/arguments")
-        .and_then(serde_json::Value::as_str)
-        .expect("tool call arguments should be present");
-
-    assert!(arguments.contains("<content elided:"));
-    assert!(arguments.contains("500 lines"));
-    assert!(
-        !arguments.contains("secret payload line"),
-        "follow-up context should not keep raw write content: {arguments}"
+        .find_map(|message| message["tool_calls"].as_array())
+        .unwrap();
+    assert_eq!(calls.len(), 2);
+    for (path, expected) in [
+        ("report.txt", "File successfully written: report.txt"),
+        ("protected.txt", "must be read before overwriting"),
+    ] {
+        let call = calls.iter().find(|call| call["id"] == path).unwrap();
+        let arguments = call["function"]["arguments"].as_str().unwrap();
+        assert!(arguments.contains("<content elided:"));
+        assert!(arguments.contains("500 lines"));
+        assert!(!arguments.contains("secret payload line"), "{arguments}");
+        assert!(!arguments.contains("SUCCEEDED"), "{arguments}");
+        assert!(
+            !agent.tool_context_details[path]
+                .arguments
+                .contains("SUCCEEDED")
+        );
+        let result = messages
+            .iter()
+            .find(|message| message["tool_call_id"] == path)
+            .unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(result.contains(expected), "{result}");
+    }
+    assert_eq!(std::fs::read_to_string(protected).unwrap(), "original\n");
+    assert_eq!(
+        std::fs::read_to_string(fixture.project_root.join("report.txt")).unwrap(),
+        content
     );
 }
 

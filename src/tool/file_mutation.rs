@@ -1048,11 +1048,11 @@ pub(crate) fn reject_replayed_elision_marker(content: &str, args_path: &str) -> 
         && trimmed.ends_with('>')
         && (trimmed.starts_with("<omitted:") || trimmed.starts_with("<content elided:"));
     if looks_like_marker {
+        // Older markers assert success even for failed calls. Don't echo them.
         anyhow::bail!(
-            "The content for '{args_path}' is a context-elision placeholder ({trimmed}), not real \
-             file content. Your earlier call's body was elided from the conversation to save \
-             context; the actual text lives in the file on disk. Read the file to get the current \
-             content, or provide the full new content you intend to write."
+            "The content for '{args_path}' is a context-elision placeholder. Check the earlier \
+             tool result. Read the file for its current content or provide the full new content \
+             you intend to write."
         );
     }
     // Episode/recall markers replayed as file content. An episode marker body

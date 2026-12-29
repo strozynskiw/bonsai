@@ -9,7 +9,7 @@
 /// tools refuse to apply (`reject_replayed_elision_marker`). Deliberate, don't
 /// simplify back to a lossy preview DSL.
 const EDIT_ARGUMENT_VERBATIM_MAX_CHARS: usize = 2_000;
-/// Successful write bodies through this size stay visible in canonical tool
+/// Write bodies through this size stay visible in canonical tool
 /// arguments. Keeping normal new-file writes in context lets the model reuse
 /// what it just authored without an immediate verification read; only large
 /// bodies pay the cache-preserving elision tradeoff.
@@ -94,9 +94,9 @@ fn elide_oversized_edit_string(slot: &mut serde_json::Value) -> bool {
         return false;
     }
     *slot = serde_json::Value::String(format!(
-        "<content elided: your edit SUCCEEDED and this {chars}-char text was applied; this is only \
-         a context-saving placeholder — never emit it in a call; read the file for its current \
-         content.>"
+        "<content elided: Do not repeat a successful edit. Check the matching tool result. \
+         This argument ({chars} chars) is shortened only in history. Never resend this marker. \
+         Read the file if needed.>"
     ));
     true
 }
@@ -107,15 +107,13 @@ fn elide_oversized_edit_string(slot: &mut serde_json::Value) -> bool {
 /// worse, misread as *the model's own mistake* — prompting redundant rewrites of
 /// an already-correct file (observed live: the same report written three times).
 ///
-/// So the reassurance leads, right after the guard-required `<content elided:`
-/// prefix: the model reads left-to-right and latches onto the first words, so
-/// "your write SUCCEEDED" must come before the byte/line counts. The write/edit
-/// tools additionally refuse marker-shaped content outright.
+/// Lead with conditional reassurance. We record requests before dispatch,
+/// even for skipped calls. Only the matching result can confirm success.
 fn omitted_text_summary(text: &str) -> String {
     format!(
-        "<content elided: your write SUCCEEDED and the real body ({} bytes, {}) is on disk, not \
-         lost — this is only a context-saving view of what you sent. Do not resend this or rewrite \
-         the file; re-read it if you need the content.>",
+        "<content elided: Do not repeat a successful write. Check the matching tool result. \
+         This body ({} bytes, {}) is shortened only in history. Never resend this marker. \
+         Read the file if needed.>",
         text.len(),
         plural_count(text.lines().count(), "line")
     )

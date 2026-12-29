@@ -302,15 +302,21 @@ mod tests {
         fixture.read_tracker.mark_read(&canonical_path).await;
 
         let tool = WriteTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let compact = crate::context_view::compact_tool_arguments_for_context(
+            "write",
+            &json!({"path": "kept.rs", "content": "x".repeat(8_001)}).to_string(),
+        );
+        let args: serde_json::Value = serde_json::from_str(&compact).unwrap();
         // Both the legacy and current marker spellings must be refused.
         for marker in [
+            args["content"].as_str().unwrap(),
             // Legacy short form.
             "<omitted: 9053 bytes, 296 lines>",
             // Prior verbose form (may still appear in old sessions' history).
             "<content elided: 9053 bytes, 296 lines — full text lives in the file on disk; re-read it if needed>",
             // Shortened form a model reconstructed and replayed.
             "<content elided: 31310 bytes, 572 lines>",
-            // Current self-describing form (~230 bytes — must still be caught).
+            // Previous self-describing form (~230 bytes — must still be caught).
             "<content elided: your write SUCCEEDED and the real body (9053 bytes, 296 lines) is on disk, not lost — this is only a context-saving view of what you sent. Do not resend this or rewrite the file; re-read it if you need the content.>",
         ] {
             let err = tool
@@ -321,6 +327,8 @@ mod tests {
                 err.to_string().contains("context-elision placeholder"),
                 "{err:#}"
             );
+            assert!(!err.to_string().contains("SUCCEEDED"), "{err:#}");
+            assert!(!err.to_string().contains("lives in the file"), "{err:#}");
         }
         assert_eq!(
             std::fs::read_to_string(file_path).unwrap(),
