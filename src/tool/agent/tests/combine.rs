@@ -925,6 +925,10 @@ async fn an_approved_plan_runs_without_a_model_turn_and_marks_what_is_done() {
         crate::agent::CompletionFailureOutcome::Failed
     );
     assert!(
+        text.starts_with("Only some changes were combined."),
+        "{text}"
+    );
+    assert!(
         text.contains("Combined the results of 'base', 'next'.") && text.contains("- 'clash'"),
         "{text}"
     );

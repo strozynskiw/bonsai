@@ -1250,7 +1250,14 @@ async fn run_tasks(
     let (heading, tasks, mut status) = report(&labels, &outcomes, &work);
     // Task success does not imply the combined checkout passed.
     let batch_warning = combined.as_ref().and_then(|result| result.warning);
-    let mut text = batch_warning.map_or(heading, |warning| warning.summary().to_owned());
+    let mut text = match batch_warning {
+        Some(warning) => warning.summary().to_owned(),
+        // All workers can finish even when only a subset fits together.
+        None if status.is_success() && combined.as_ref().is_some_and(|result| !result.complete) => {
+            "Only some changes were combined.".to_owned()
+        }
+        None => heading,
+    };
     if results != Results::Separate {
         if batch_warning.is_none() {
             note_task_checks(&mut text, &outcomes, &work);

@@ -807,7 +807,7 @@ fn describe_left_out(text: &mut String, left_out: &[LeftOut]) {
     if left_out.is_empty() {
         return;
     }
-    text.push_str("\n\nLeft out, each waiting by itself:");
+    text.push_str("\n\nReview separately");
     for LeftOut {
         id,
         recovery,

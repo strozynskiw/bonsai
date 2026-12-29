@@ -278,10 +278,25 @@ async fn a_required_replay_does_not_replace_ignored_setup_files() {
             std::fs::read_to_string(root.join(".gitignore")).unwrap(),
             ORIGINAL
         );
+        let summary = crate::tool::batch_summary(&report.text);
         if incoming.starts_with(ORIGINAL) {
             // Harmless additions still need their normal approval.
             assert_eq!(prompted, [CHECK], "{}", report.text);
+            assert!(
+                summary.starts_with("Combined verification was blocked."),
+                "{summary}"
+            );
         } else {
+            assert!(
+                summary.starts_with("Only some changes were combined."),
+                "{summary}"
+            );
+            assert!(
+                summary.contains("Combined the results of 'first'. Checks: `printf ok` passed."),
+                "{summary}"
+            );
+            assert!(summary.contains("Review separately"), "{summary}");
+            assert!(summary.contains("Recovery `"), "{summary}");
             assert_eq!(
                 report.section("second").contains("installed.txt"),
                 !moved,
