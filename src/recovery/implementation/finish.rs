@@ -364,6 +364,7 @@ pub(crate) async fn commit_worktree(
                         "merge",
                         "--quiet",
                         "--ff-only",
+                        "--no-overwrite-ignore",
                         &commit,
                     ],
                 )

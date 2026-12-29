@@ -76,6 +76,14 @@ merging. Custom project scripts still report their own exit status.
 Run `scripts/quick-test.sh batch_check_replay_and_final_suite` to check a
 repeated worker command, a final project check and a custom script together.
 
+## Keep ignored files when finishing a worktree (unreleased)
+
+In a disposable project, have a worktree add `generated.txt`. Ignore the
+same path in your original checkout and create a local copy there.
+Use `/finish` to commit to the current branch. Git should refuse the
+collision and keep your local copy. Choose a new branch to save the
+agent’s version separately, then check it with `git show BRANCH:generated.txt`.
+
 ## Check new text inputs (unreleased)
 
 In a Python project where a test reads a new `cli.txt`, ask Bonsai to run

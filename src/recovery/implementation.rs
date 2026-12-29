@@ -2272,8 +2272,10 @@ pub(crate) mod tests {
         .expect("recovery should prepare")
         .expect("worktree should be enabled");
         for (path, content) in edits {
-            std::fs::write(workspace.execution_path().join(path), content)
-                .expect("isolated file should be written");
+            let file = workspace.execution_path().join(path);
+            std::fs::create_dir_all(file.parent().expect("worktree folder"))
+                .expect("isolated folder should be created");
+            std::fs::write(file, content).expect("isolated file should be written");
         }
         workspace.finalize().await.expect("result should capture");
         workspace.id().clone()

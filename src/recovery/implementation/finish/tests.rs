@@ -139,9 +139,12 @@ async fn the_current_branch_moves_forward_and_keeps_uncommitted_edits() {
     let staged = git(&repository, &["diff", "--cached"]).await;
     let shown = preview(&storage, &id).await;
 
+    std::fs::write(repository.join(".gitignore"), "cache.txt\n").unwrap();
+    std::fs::write(repository.join("cache.txt"), "cached\n").unwrap();
     let receipt = commit_removing(&storage, &id, &request(&shown, Destination::Current))
         .await
         .expect("worktree should commit");
+    assert_eq!(read(&repository, "cache.txt"), "cached\n");
 
     assert_eq!(receipt.branch, "main");
     assert_eq!(
@@ -275,6 +278,50 @@ async fn a_checkout_that_cannot_take_the_commit_changes_nothing() {
     commit_removing(&storage, &id, &request(&shown, new_branch("agent/feature")))
         .await
         .expect("a new branch should still work");
+}
+
+#[tokio::test]
+async fn finishing_on_the_current_branch_preserves_ignored_local_files() {
+    for (incoming, pattern, local) in [
+        ("generated.txt", "generated.txt", "generated.txt"),
+        ("build/output.txt", "build/", "build/output.txt"),
+        ("output", "output/", "output/local.txt"),
+        ("output/new.txt", "output", "output"),
+    ] {
+        let (_root, storage, repository) = fixture().await;
+        let id = isolated_run(&storage, &repository, &[(incoming, "agent\n")]).await;
+        let shown = preview(&storage, &id).await;
+        // A build can create an ignored file even after the user previews.
+        std::fs::write(repository.join(".gitignore"), format!("{pattern}\n")).unwrap();
+        let file = repository.join(local);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "local\n").unwrap();
+        assert_eq!(git(&repository, &["check-ignore", local]).await, local);
+        let before = checkout_state(&repository).await;
+        let staged = git(&repository, &["diff", "--cached"]).await;
+
+        let result = commit_removing(&storage, &id, &request(&shown, Destination::Current)).await;
+        assert_eq!(
+            read(&repository, local),
+            "local\n",
+            "{incoming} over {local}"
+        );
+        assert!(matches!(result, Err(FinishError::Git(_))), "{result:?}");
+        assert_eq!(checkout_state(&repository).await, before);
+        assert_eq!(git(&repository, &["diff", "--cached"]).await, staged);
+
+        let shown = preview(&storage, &id).await;
+        commit_removing(
+            &storage,
+            &id,
+            &request(&shown, new_branch("agent/generated")),
+        )
+        .await
+        .expect("the agent's result must still be recoverable");
+        let saved = format!("agent/generated:{incoming}");
+        assert_eq!(git(&repository, &["show", &saved]).await, "agent");
+        assert_eq!(read(&repository, local), "local\n");
+    }
 }
 
 #[cfg(unix)]
