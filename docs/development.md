@@ -36,7 +36,12 @@ migrations.
 `dbg!` is a hard clippy error.
 
 The desktop app is a separate crate in `desktop/` with its own lockfile;
-`rust.yml` lints and tests it on Linux. `cargo run -- ui` builds it and runs
+`rust.yml` lints, tests and builds it on Linux and macOS. Pull requests skip
+packaging. On master and manual runs, one macOS runner checks the app and
+then tests the installer. Linux packaging waits for that job to finish and
+requires both native apps to pass.
+
+`cargo run -- ui` builds the desktop app and runs
 it on the current folder in one step, and `cargo run -- web` opens the same UI
 in a browser ([desktop.md](desktop.md#develop)).
 
