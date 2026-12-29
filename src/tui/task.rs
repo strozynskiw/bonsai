@@ -1395,20 +1395,10 @@ fn tui_task_conclusion(
 
 fn incomplete_task_conclusion(failure: &crate::agent::CompletionGuardFailure) -> TaskConclusion {
     let (outcome, code) = match failure.outcome {
-        crate::agent::CompletionFailureOutcome::Unverified => (
+        crate::agent::CompletionFailureOutcome::Unverified
+        | crate::agent::CompletionFailureOutcome::Blocked => (
             TaskOutcome::Blocked,
-            TaskTerminalReasonCode::VerificationFailure,
-        ),
-        crate::agent::CompletionFailureOutcome::Blocked => (
-            TaskOutcome::Blocked,
-            if failure.gaps.iter().any(|gap| {
-                matches!(
-                    gap,
-                    crate::agent::CompletionGap::VerificationMissing
-                        | crate::agent::CompletionGap::VerificationStale
-                        | crate::agent::CompletionGap::VerificationBlocked(_)
-                )
-            }) {
+            if failure.blocked_by_verification() {
                 TaskTerminalReasonCode::VerificationFailure
             } else {
                 TaskTerminalReasonCode::ExecutionFailure

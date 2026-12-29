@@ -570,6 +570,23 @@ impl CompletionGuardFailure {
         }
     }
 
+    /// Classify the task blocker from the guard, even when a combined check
+    /// was denied before it could produce a verification run.
+    pub(crate) fn blocked_by_verification(&self) -> bool {
+        match self.outcome {
+            CompletionFailureOutcome::Unverified => true,
+            CompletionFailureOutcome::Blocked => self.gaps.iter().any(|gap| {
+                matches!(
+                    gap,
+                    CompletionGap::VerificationMissing
+                        | CompletionGap::VerificationStale
+                        | CompletionGap::VerificationBlocked(_)
+                )
+            }),
+            CompletionFailureOutcome::Cancelled | CompletionFailureOutcome::Failed => false,
+        }
+    }
+
     pub(crate) fn compact_detail(&self) -> &str {
         &self.detail
     }

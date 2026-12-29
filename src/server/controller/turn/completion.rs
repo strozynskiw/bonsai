@@ -142,35 +142,10 @@ impl TurnExecution<'_> {
     ) -> Result<TaskOutcome> {
         let storage = self.storage;
         let id = self.id;
-        let status = report.status;
-        let result = &settled.result;
         let exhaustion = settled.exhaustion;
-        let outcome = match status {
-            crate::completion_report::CompletionStatus::Completed => TaskOutcome::Succeeded,
-            crate::completion_report::CompletionStatus::Interrupted => TaskOutcome::Cancelled,
-            crate::completion_report::CompletionStatus::Blocked
-            | crate::completion_report::CompletionStatus::BudgetExhausted => TaskOutcome::Blocked,
-            _ => TaskOutcome::Failed,
-        };
-        let reason = outcome.requires_reason().then(|| {
-            TaskTerminalReason::new(
-                if exhaustion.is_some() {
-                    TaskTerminalReasonCode::BudgetExhausted
-                } else if outcome == TaskOutcome::Cancelled {
-                    TaskTerminalReasonCode::UserCancelled
-                } else {
-                    TaskTerminalReasonCode::ExecutionFailure
-                },
-                result
-                    .as_ref()
-                    .err()
-                    .map(|e| e.to_string())
-                    .as_deref()
-                    .unwrap_or("Task did not satisfy its completion contract"),
-            )
-        });
-        self.finish_task(admission.task, TaskConclusion { outcome, reason })
-            .await?;
+        let conclusion = task_conclusion(report.status, &settled.result, exhaustion);
+        let outcome = conclusion.outcome;
+        self.finish_task(admission.task, conclusion).await?;
         storage
             .mark_session_termination(id, report.status.session_status(), exhaustion)
             .await?;
@@ -225,6 +200,44 @@ impl TurnExecution<'_> {
     }
 }
 
+fn task_conclusion(
+    status: CompletionStatus,
+    result: &Result<AgentRunResult>,
+    exhaustion: Option<RunBudgetExhaustion>,
+) -> TaskConclusion {
+    let outcome = match status {
+        CompletionStatus::Completed => TaskOutcome::Succeeded,
+        CompletionStatus::Interrupted => TaskOutcome::Cancelled,
+        CompletionStatus::Unverified
+        | CompletionStatus::Blocked
+        | CompletionStatus::BudgetExhausted => TaskOutcome::Blocked,
+        CompletionStatus::Failed => TaskOutcome::Failed,
+    };
+    let reason = outcome.requires_reason().then(|| {
+        TaskTerminalReason::new(
+            if exhaustion.is_some() {
+                TaskTerminalReasonCode::BudgetExhausted
+            } else if outcome == TaskOutcome::Cancelled {
+                TaskTerminalReasonCode::UserCancelled
+            } else if outcome == TaskOutcome::Blocked
+                && let Ok(AgentRunResult::Incomplete { failure, .. }) = result
+                && failure.blocked_by_verification()
+            {
+                TaskTerminalReasonCode::VerificationFailure
+            } else {
+                TaskTerminalReasonCode::ExecutionFailure
+            },
+            result
+                .as_ref()
+                .err()
+                .map(|e| e.to_string())
+                .as_deref()
+                .unwrap_or("Task did not satisfy its completion contract"),
+        )
+    });
+    TaskConclusion { outcome, reason }
+}
+
 pub(super) fn execution_status(
     result: &Result<AgentRunResult>,
     cancel: &CancellationToken,
@@ -255,6 +268,88 @@ pub(super) fn execution_status(
             },
             Ok(AgentRunResult::Waiting(_)) => crate::completion_report::CompletionStatus::Blocked,
             _ => crate::completion_report::CompletionStatus::Failed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{
+        CompletionFailureOutcome as Failure, CompletionGap as Gap, CompletionGuardFailure,
+    };
+    use crate::storage::TaskTerminalReasonCode as Code;
+
+    fn incomplete(outcome: Failure, gap: Gap) -> AgentRunResult {
+        AgentRunResult::Incomplete {
+            output: "private answer".into(),
+            failure: CompletionGuardFailure {
+                outcome,
+                gaps: vec![gap],
+                detail: "private detail".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn server_records_guarded_verification_as_blocked() {
+        for (outcome, gap) in [
+            (
+                Failure::Blocked,
+                Gap::VerificationBlocked("private command".into()),
+            ),
+            (
+                Failure::Blocked,
+                Gap::VerificationBlocked("inconclusive_replay".into()),
+            ),
+            (Failure::Unverified, Gap::VerificationMissing),
+            (Failure::Unverified, Gap::VerificationStale),
+            (Failure::Unverified, Gap::TestPassUnconfirmed),
+        ] {
+            let result = Ok(incomplete(outcome, gap));
+            let status = execution_status(&result, &CancellationToken::new(), None);
+            let task = task_conclusion(status, &result, None);
+            assert_eq!(task.outcome, TaskOutcome::Blocked);
+            let reason = task.reason.unwrap();
+            assert_eq!(reason.code, Code::VerificationFailure);
+            assert!(!reason.detail.contains("private"));
+        }
+    }
+
+    #[test]
+    fn server_preserves_other_blocks_and_final_report_overrides() {
+        let denied = Ok(incomplete(
+            Failure::Blocked,
+            Gap::PermissionDenied("write".into()),
+        ));
+        let task = task_conclusion(CompletionStatus::Blocked, &denied, None);
+        assert_eq!(task.outcome, TaskOutcome::Blocked);
+        assert_eq!(task.reason.unwrap().code, Code::ExecutionFailure);
+
+        let result = Ok(incomplete(Failure::Unverified, Gap::VerificationMissing));
+        for (status, exhaustion, outcome, code) in [
+            (
+                CompletionStatus::Failed,
+                None,
+                TaskOutcome::Failed,
+                Code::ExecutionFailure,
+            ),
+            (
+                CompletionStatus::Interrupted,
+                None,
+                TaskOutcome::Cancelled,
+                Code::UserCancelled,
+            ),
+            (
+                CompletionStatus::BudgetExhausted,
+                Some(RunBudgetExhaustion::MaxTurns { limit: 1 }),
+                TaskOutcome::Blocked,
+                Code::BudgetExhausted,
+            ),
+        ] {
+            let task = task_conclusion(status, &result, exhaustion);
+            assert_eq!(task.outcome, outcome);
+            assert_eq!(task.reason.unwrap().code, code);
         }
     }
 }
