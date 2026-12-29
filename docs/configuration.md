@@ -227,6 +227,14 @@ the filter selected no tests. A filename alone leaves the result
 unconfirmed. Other package scripts may use a different runner and still
 rely on its exit status.
 
+Bonsai can record one Ruby Minitest or Perl test file after you approve
+the command. For example, run `ruby -Ilib test/test_pages.rb` or
+`prove -l t/export.t`. Keep the runner’s summary visible. Minitest needs
+a run that wasn’t skipped and at least one assertion. For Perl, check that
+`prove` names the file, reports tests and prints `Result: PASS`. Its
+default summary can hide skipped assertions. A file check covers that
+command alone. Set `[verification]` to choose the suite for `/test`.
+
 For a Python project with a small, flat `tests/` directory, Bonsai can
 recognize `unittest.TestCase` modules and select
 `python3 -m unittest discover -s tests -v` (on Windows, `python -m unittest

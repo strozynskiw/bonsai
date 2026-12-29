@@ -65,6 +65,16 @@ two files from your project. Check that the transcript shows a separate
 read for each. Repeat with a missing path and a real one. Only the real
 file should supply content. Each path keeps its own permission checks.
 
+## Check a Ruby or Perl test file (unreleased)
+
+After an edit, ask “Run the test with `ruby -Ilib test/test_pages.rb`”
+or “Run the test with `prove -l t/export.t`.” Use a test file from your
+project. Approve the command once and open `/finish` to see the result.
+
+Try a failing assertion, then fix it and rerun the test. Check that the
+failure and the new pass match the runner’s output. A single file does
+not cover a different test command configured for the whole project.
+
 ## Check each part of a shell sequence (unreleased)
 
 In a disposable Go project with a failing package `a` and a passing

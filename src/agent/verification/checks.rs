@@ -816,12 +816,154 @@ impl VerificationOutput {
     }
 }
 
+/// Observe only a named test file. Project scripts and whole-suite commands
+/// keep their configured meaning. Never infer a pass from a compound script.
+enum FileTest {
+    Minitest,
+    Prove(String),
+    Masked,
+}
+
+fn file_test(command: &str) -> Option<FileTest> {
+    if !matches!(
+        command.split_ascii_whitespace().next(),
+        Some("ruby" | "prove")
+    ) {
+        return None;
+    }
+    let script = crate::tool::shell_script(command)?;
+    let (first, rest) = script.commands.split_first()?;
+    let mut args = first.words.iter().map(String::as_str);
+    let runner = args.next()?;
+    let file = match (runner, args.next()?) {
+        ("ruby", "-Ilib" | "-Itest") | ("prove", "-l") => args.next()?,
+        (_, file) => file,
+    };
+    if args.next().is_some()
+        || file.starts_with('-')
+        || !file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+        || !Path::new(file.strip_prefix("./").unwrap_or(file))
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let name = file.rsplit('/').next()?;
+    let test = match runner {
+        "ruby"
+            if name.ends_with("_test.rb") || name.starts_with("test_") && name.ends_with(".rb") =>
+        {
+            FileTest::Minitest
+        }
+        "prove" if name.ends_with(".t") => FileTest::Prove(file.to_owned()),
+        _ => return None,
+    };
+    if rest.is_empty() {
+        return Some(test);
+    }
+    // A configured && chain defines its own check. Other links can mask
+    // the file's status even when a plausible summary survives.
+    rest.iter()
+        .any(|next| next.link != ScriptLink::And)
+        .then_some(FileTest::Masked)
+}
+
+// Minitest prints the timing line just before successful counts. Failure
+// details may intervene, so read failures independently of that line.
+fn minitest_summary(stdout: &str, stderr: &str) -> VerificationCheckStatus {
+    use VerificationCheckStatus::{Failed, Passed, Pending};
+
+    let mut result = None;
+    for stream in [stdout, stderr] {
+        let mut timed = false;
+        for line in stream
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            if line.ends_with(" skips") {
+                let mut fields = line.split(", ");
+                let mut count =
+                    |label: &str| fields.next()?.strip_suffix(label)?.parse::<u64>().ok();
+                let counts = (
+                    count(" runs"),
+                    count(" assertions"),
+                    count(" failures"),
+                    count(" errors"),
+                    count(" skips"),
+                );
+                let passed = match counts {
+                    (_, _, Some(n), _, _) | (_, _, _, Some(n), _) if n > 0 => return Failed,
+                    (Some(runs), Some(assertions), Some(0), Some(0), Some(skips)) => {
+                        timed && runs > skips && assertions > 0 && fields.next().is_none()
+                    }
+                    _ => false,
+                };
+                result = Some(if passed && result.is_none() {
+                    Passed
+                } else {
+                    Pending
+                });
+            }
+            timed = line.starts_with("Finished in ")
+                && line.contains(" runs/s, ")
+                && line.ends_with(" assertions/s.");
+        }
+    }
+    result.unwrap_or(Pending)
+}
+
+// A headline alone says nothing about which test ran or whether it had cases.
+fn prove_summary(file: &str, stdout: &str, stderr: &str) -> VerificationCheckStatus {
+    use VerificationCheckStatus::{Failed, Passed, Pending};
+
+    let mut result = None;
+    for stream in [stdout, stderr] {
+        let mut lines = stream
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        if lines.clone().any(|line| line == "Result: FAIL") {
+            return Failed;
+        }
+        if !lines
+            .clone()
+            .any(|line| line.starts_with("Result: ") || line.starts_with("Files="))
+        {
+            continue;
+        }
+        let passed = lines.next().and_then(|line| line.strip_prefix(file)) == Some(" .. ok")
+            && lines.next() == Some("All tests successful.")
+            && lines
+                .next()
+                .and_then(|line| line.strip_prefix("Files=1, Tests="))
+                .and_then(|rest| rest.split_once(','))
+                .and_then(|(count, _)| count.parse::<u64>().ok())
+                .is_some_and(|count| count > 0)
+            && lines.next() == Some("Result: PASS")
+            && lines.next().is_none();
+        result = Some(if passed && result.is_none() {
+            Passed
+        } else {
+            Pending
+        });
+    }
+    result.unwrap_or(Pending)
+}
+
 const MAKE_TEST: &str = "make test";
 
 pub(super) fn observed_verification_kind(command: &str) -> Option<VerificationKind> {
     // Match before shell normalization. Even an assignment such as
     // MAKEFLAGS=-n could turn the same goal into a dry run.
-    if command == MAKE_TEST {
+    if command == MAKE_TEST
+        || matches!(
+            file_test(command),
+            Some(FileTest::Minitest | FileTest::Prove(_))
+        )
+    {
         return Some(VerificationKind::Test);
     }
     let mut result = None;
@@ -1029,6 +1171,13 @@ pub(crate) fn observed_check_output(
     stderr: &str,
 ) -> VerificationCheckStatus {
     use VerificationCheckStatus::{Failed, Passed, Pending};
+
+    match file_test(command) {
+        Some(FileTest::Minitest) => return minitest_summary(stdout, stderr),
+        Some(FileTest::Prove(file)) => return prove_summary(&file, stdout, stderr),
+        Some(FileTest::Masked) => return Pending,
+        None => {}
+    }
 
     // Make can exit zero without running a recipe, or after ignoring a
     // failure. A silent result cannot distinguish a check from a no-op.
@@ -1323,6 +1472,121 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_tests_need_a_single_named_test_and_an_unmasked_exit() {
+        use VerificationCheckStatus::{Passed, Pending};
+
+        for (command, project) in [
+            ("ruby -Ilib test/test_pages.rb", "ruby test/all_test.rb"),
+            ("ruby test/pages_test.rb", "rake test"),
+            ("prove -l t/export.t", "prove -l"),
+            ("prove t/export.t", "prove -r t"),
+        ] {
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test)
+            );
+            assert!(is_pass_of(command, command, DefaultMembers::Some));
+            assert!(!is_pass_of(command, project, DefaultMembers::Some));
+            for suffix in ["; true", " || true", " | tail -4"] {
+                let masked = format!("{command}{suffix}");
+                assert_eq!(observed_verification_kind(&masked), None, "{masked}");
+                assert_eq!(observed_check_output(&masked, "", ""), Pending, "{masked}");
+            }
+        }
+        for command in [
+            "ruby -c test/test_pages.rb",
+            "ruby -e 'puts 1' test/test_pages.rb",
+            "ruby -Ilib test/test_pages.rb --help",
+            "ruby -Ilib script.rb",
+            "prove --dry t/export.t",
+            "prove -l t/export.t --version",
+            "prove -l t/*.t",
+            "echo 'prove -l t/export.t'",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
+        }
+        // Other explicit project commands keep their own exit-status contract.
+        for command in [
+            "ruby smoke.rb",
+            "prove -l",
+            "prove -l t/export.t && ruby smoke.rb",
+        ] {
+            assert_eq!(observed_verification_kind(command), None);
+            assert_eq!(observed_check_output(command, "", ""), Passed);
+        }
+    }
+
+    #[test]
+    fn file_tests_require_minitest_execution_and_assertions() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        let command = "ruby -Ilib test/test_pages.rb";
+        let time = "Finished in 0.000258s, 7751.9384 runs/s, 11627.9076 assertions/s.";
+        let counts = "2 runs, 3 assertions, 0 failures, 0 errors, 0 skips";
+        let output = format!("# Running:\n\n..\n\n{time}\n\n{counts}\n");
+        let check = |out: &str, err: &str| observed_check_output(command, out, err);
+        assert_eq!(check(&output, ""), Passed);
+        assert_eq!(
+            observed_check_output(&format!("{command} || true"), &output, ""),
+            Pending
+        );
+        assert_eq!(check(&output.replace("0 skips", "1 skips"), ""), Passed);
+        assert_eq!(
+            check(&output.replace("0 failures", "1 failures"), ""),
+            Failed
+        );
+        assert_eq!(
+            check(
+                &output,
+                "1 runs, 0 assertions, 0 failures, 1 errors, 0 skips"
+            ),
+            Failed
+        );
+        assert_eq!(check(time, counts), Pending);
+        assert_eq!(check(&output, &output), Pending);
+        for inconclusive in [
+            "",
+            counts,
+            "Result: PASS",
+            &output.replace("0 skips", "2 skips"),
+            &output.replace("3 assertions", "0 assertions"),
+            &format!("{time}\n0 runs, 0 assertions, 0 failures, 0 errors, 0 skips"),
+        ] {
+            assert_eq!(check(inconclusive, ""), Pending, "{inconclusive}");
+        }
+    }
+
+    #[test]
+    fn file_tests_require_prove_to_report_the_named_file_and_a_positive_count() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        let command = "prove -l t/export.t";
+        let counts = "Files=1, Tests=3,  0 wallclock secs ( 0.02 CPU)";
+        let output = format!("t/export.t .. ok\nAll tests successful.\n{counts}\nResult: PASS\n");
+        let check = |out: &str, err: &str| observed_check_output(command, out, err);
+        assert_eq!(check(&output, ""), Passed);
+        assert_eq!(
+            observed_check_output(&format!("{command} || true"), &output, ""),
+            Pending
+        );
+        assert_eq!(check(&output, "Result: FAIL"), Failed);
+        assert_eq!(check(&output.replace("PASS", "FAIL"), ""), Failed);
+        assert_eq!(check(counts, "Result: PASS"), Pending);
+        assert_eq!(check(&output, &output), Pending);
+        for inconclusive in [
+            "",
+            "All tests successful.\nResult: PASS",
+            "t/export.t .. skipped: no database\nFiles=1, Tests=0\nResult: NOTESTS",
+            &output.replace("export.t", "other.t"),
+            &output.replace("Tests=3", "Tests=0"),
+            &output.replace("Files=1", "Files=2"),
+            &output.replace("Result: PASS", ""),
+        ] {
+            assert_eq!(check(inconclusive, ""), Pending, "{inconclusive}");
+        }
+    }
 
     #[test]
     fn empty_suites_require_python_test_execution() {

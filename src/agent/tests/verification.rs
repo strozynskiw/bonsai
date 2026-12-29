@@ -63,6 +63,52 @@ fn renderer_agent(fixture: &TestFixture, check: &str) -> Agent {
 }
 
 #[tokio::test]
+async fn file_tests_record_scoped_passes_without_replacing_configured_checks() {
+    use crate::agent::completion::CompletionCheckEvidence;
+    use crate::output::ToolExecutionStatus::Succeeded;
+
+    let fixture = TestFixture::new();
+    for (file, summary, suite) in [
+        (
+            "ruby -Ilib test/test_pages.rb",
+            "# Running:\n..\nFinished in 0.001s, 2000 runs/s, 3000 assertions/s.\n\n2 runs, 3 assertions, 0 failures, 0 errors, 0 skips",
+            "ruby smoke.rb",
+        ),
+        (
+            "prove -l t/export.t",
+            "t/export.t .. ok\nAll tests successful.\nFiles=1, Tests=3,  0 wallclock secs ( 0.02 CPU)\nResult: PASS",
+            "prove -l",
+        ),
+    ] {
+        let mut agent = renderer_agent(&fixture, suite);
+        for (command, output) in [(file, summary), (suite, "")] {
+            let args = serde_json::json!({"command": command});
+            let id = if command == file { "file" } else { "suite" };
+            let call = test_tool_call(id, "bash", &args.to_string());
+            agent
+                .capture_pending_verification_bindings(std::slice::from_ref(&call))
+                .await;
+            let mut result = command_result(0);
+            if let ToolOutput::Command { stdout, .. } = &mut result {
+                *stdout = output.into();
+            }
+            agent
+                .record_verification_tool_result(&call, &result, Succeeded)
+                .await;
+            agent.revalidate_verification_for_delivery(0).await;
+            let run = agent.verification_runs().last().unwrap();
+            assert_eq!(run.status, VerificationRunStatus::Passed, "{command}");
+            assert_eq!(run.checks[0].command, command);
+            assert_eq!(
+                agent.issue_verification_evidence() == CompletionCheckEvidence::Satisfied,
+                command == suite,
+                "{command}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_masked_earlier_check_cannot_pass_or_be_replayed_as_a_whole_sequence() {
     use crate::output::ToolExecutionStatus::Succeeded;
     use VerificationCheckStatus::{Failed, Passed, Pending};
