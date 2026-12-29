@@ -391,6 +391,8 @@ pub(super) struct Shell {
 pub(super) enum ShellError {
     #[error("{0}")]
     Blocked(String),
+    #[error("The command ran without a conclusive check result.")]
+    Inconclusive,
     #[error("{0}")]
     Failed(String),
 }
@@ -428,7 +430,7 @@ impl Shell {
         }
         let result = match self.run(&command, Path::new("")).await {
             Ok(_) => FinalResult::Passed,
-            Err(ShellError::Blocked(_)) => FinalResult::Blocked,
+            Err(ShellError::Blocked(_) | ShellError::Inconclusive) => FinalResult::Blocked,
             Err(ShellError::Failed(error)) => {
                 if error.contains("failed to load manifest")
                     || error.contains("failed to read") && error.contains("Cargo.toml")
@@ -461,9 +463,7 @@ impl Shell {
         let command = rewritten.as_deref().unwrap_or(&check.command);
         match crate::agent::observed_check_output(command, stdout, stderr) {
             VerificationCheckStatus::Passed => Ok(()),
-            VerificationCheckStatus::Pending => Err(ShellError::Blocked(
-                "The check did not confirm a result.".into(),
-            )),
+            VerificationCheckStatus::Pending => Err(ShellError::Inconclusive),
             VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut => Err(
                 ShellError::Failed(tail(&crate::redact::redact(output.rendered_summary()))),
             ),

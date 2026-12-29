@@ -1075,6 +1075,62 @@ async fn batch_check_replay_needs_its_own_summary_when_the_shell_masks_failure()
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn batch_check_replay_distinguishes_inconclusive_output_from_a_refusal() {
+    use crate::agent::{AgentRunResult, CompletionFailureOutcome, CompletionGap};
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new("").await;
+    let runner = project.root.join("python3");
+    std::fs::write(
+        &runner,
+        "#!/bin/sh\nif test -f later; then echo private-output; exit 1; fi\nprintf 'Ran 1 test in 0.001s\\nOK\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    project.git(&["add", "--chmod=+x", "python3"]);
+    let plan = crate::plan::PlanDoc {
+        tasks: vec![
+            planned("base", &[], vec![write("base", "base\n")]),
+            planned(
+                "inspect",
+                &["base"],
+                vec![bash("./python3 -m unittest; true")],
+            ),
+            planned("later", &[], vec![write("later", "later\n")]),
+        ],
+        ..Default::default()
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(plan.clone()));
+    let result = plan_agent(&project)
+        .run_plan_in_parallel(
+            &plan,
+            &store,
+            CancellationToken::new(),
+            Arc::new(crate::output::StdoutSink),
+        )
+        .await
+        .unwrap();
+    let AgentRunResult::Incomplete { output, failure } = result else {
+        panic!("missing check output must block completion: {result:?}");
+    };
+    assert_eq!(failure.outcome, CompletionFailureOutcome::Blocked);
+    assert_eq!(
+        CompletionGap::blocker_message(&failure.gaps),
+        Some("A command ran, but its output did not confirm the check passed.")
+    );
+    assert!(
+        output.contains("`./python3 -m unittest; true` ran without a clear result"),
+        "{output}"
+    );
+    assert!(!output.contains("private-output"));
+    assert!(output.contains("/finish"));
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.outcome, Some(CheckoutOutcome::Failed));
+    assert_eq!(combined.checks[0].result, FinalResult::Blocked);
+}
+
 #[tokio::test]
 async fn batch_checks_from_a_clean_worker_still_cover_the_combined_files() {
     const COMMAND: &str = "test ! -e blocked";

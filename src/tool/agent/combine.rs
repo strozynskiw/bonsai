@@ -8,7 +8,7 @@
 //! A task that builds on results in conflict cannot start before they are
 //! combined, so results come in rounds.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,8 +62,8 @@ pub(super) struct Combiner<'a> {
     observer: Option<&'a SharedSink>,
     /// `None` until the first results come, and after combining failed.
     assembly: Option<Assembly>,
-    /// A refusal on this combined checkout also applies to later parts.
-    blocked: HashSet<PassedCheck>,
+    /// Later parts must respect refusals and retain why a replay was inconclusive.
+    blocked: HashMap<PassedCheck, CheckBlock>,
     left_out: Vec<LeftOut>,
     left_behind: BTreeSet<String>,
     /// What the repairs cost.
@@ -87,6 +87,7 @@ pub enum BatchWarning {
     NothingCombined,
     ChecksSkipped,
     ChecksBlocked,
+    ChecksInconclusive,
     ChecksFailed,
     ChecksStale,
 }
@@ -97,6 +98,7 @@ impl BatchWarning {
             Self::NothingCombined => "Nothing could be combined.",
             Self::ChecksSkipped => "Combined checks were skipped.",
             Self::ChecksBlocked => "Combined verification was blocked.",
+            Self::ChecksInconclusive => "Combined verification is incomplete.",
             Self::ChecksFailed => "Combined checks failed.",
             Self::ChecksStale => "The combined checks are out of date.",
         }
@@ -118,7 +120,15 @@ pub(super) struct Combined {
 enum Fit {
     Ready,
     Repair(Problem),
-    Blocked(String),
+    Blocked(String, CheckBlock),
+}
+
+/// The stored result is blocked in both cases. Avoid describing a replay
+/// with missing evidence as a command that never ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckBlock {
+    NotRun,
+    Inconclusive,
 }
 
 /// Why a result does not fit yet.
@@ -199,7 +209,7 @@ impl<'a> Combiner<'a> {
             stop,
             observer,
             assembly: None,
-            blocked: HashSet::new(),
+            blocked: HashMap::new(),
             left_out: Vec::new(),
             left_behind: BTreeSet::new(),
             spent: Vec::new(),
@@ -372,7 +382,12 @@ impl<'a> Combiner<'a> {
                 *targets = wanted;
                 return Ok(None);
             }
-            Fit::Blocked(command) => format!("was kept separate because `{command}` was blocked"),
+            Fit::Blocked(command, CheckBlock::NotRun) => {
+                format!("was kept separate because `{command}` was blocked")
+            }
+            Fit::Blocked(command, CheckBlock::Inconclusive) => {
+                format!("was kept separate because `{command}` ran without a clear result")
+            }
             Fit::Repair(problem) => {
                 let why = match gave_up {
                     Some(error) => format!(", and its agent did not finish: {error}"),
@@ -421,7 +436,8 @@ impl<'a> Combiner<'a> {
                 complete: false,
             }));
         }
-        let (mut checks, mut note) = self.check_all(&workspace, &known, &targets).await?;
+        let (mut checks, mut note, inconclusive) =
+            self.check_all(&workspace, &known, &targets).await?;
         let checkout = workspace.checkout()?;
         if let (Some(note), [check]) = (&mut note, checks.as_mut_slice())
             && check.result == FinalResult::Passed
@@ -453,6 +469,12 @@ impl<'a> Combiner<'a> {
         let any = |result| work.checks.iter().any(|check| check.result == result);
         let warning = if any(FinalResult::Failed) {
             Some(BatchWarning::ChecksFailed)
+        } else if self
+            .blocked
+            .values()
+            .any(|reason| *reason == CheckBlock::Inconclusive)
+        {
+            Some(BatchWarning::ChecksInconclusive)
         } else if any(FinalResult::Blocked) || !self.blocked.is_empty() {
             Some(BatchWarning::ChecksBlocked)
         } else if passed {
@@ -462,7 +484,7 @@ impl<'a> Combiner<'a> {
         } else {
             Some(BatchWarning::ChecksStale)
         };
-        text.push_str(&work.check_summary("No combined checks recorded."));
+        text.push_str(&work.check_summary("No combined checks recorded.", &inconclusive));
         if let Some(note) = note {
             let _ = write!(text, " {note}");
         }
@@ -543,13 +565,14 @@ impl<'a> Combiner<'a> {
         if self.blocked.is_empty() {
             return None;
         }
-        let check = wanted
+        wanted
             .iter()
-            .find(|check| self.blocked.contains(*check) && !known.0.contains(*check))?;
-        Some(Fit::Blocked(super::checkouts::check_label(
-            &check.command,
-            Some(&check.folder),
-        )))
+            .filter(|check| !known.0.contains(*check))
+            .find_map(|check| {
+                let reason = *self.blocked.get(check)?;
+                let label = super::checkouts::check_label(&check.command, Some(&check.folder));
+                Some(Fit::Blocked(label, reason))
+            })
     }
 
     /// Run the checks in `wanted` that are not `known` to pass yet, until one
@@ -574,8 +597,12 @@ impl<'a> Combiner<'a> {
             match result {
                 Ok(()) => known.0.insert(check.clone()),
                 Err(ShellError::Blocked(_)) => {
-                    self.blocked.insert(check.clone());
-                    return Ok(Fit::Blocked(label()));
+                    self.blocked.insert(check.clone(), CheckBlock::NotRun);
+                    return Ok(Fit::Blocked(label(), CheckBlock::NotRun));
+                }
+                Err(ShellError::Inconclusive) => {
+                    self.blocked.insert(check.clone(), CheckBlock::Inconclusive);
+                    return Ok(Fit::Blocked(label(), CheckBlock::Inconclusive));
                 }
                 Err(ShellError::Failed(output)) => {
                     return Ok(Fit::Repair(Problem::Check {
@@ -594,7 +621,7 @@ impl<'a> Combiner<'a> {
         workspace: &Workspace,
         known: &Known,
         targets: &[PassedCheck],
-    ) -> Result<(Vec<CheckoutCheck>, Option<String>)> {
+    ) -> Result<(Vec<CheckoutCheck>, Option<String>, Vec<usize>)> {
         let profile =
             VerificationProfile::resolve(workspace.root(), self.grounds.host.verification());
         if let Some(scope) = &self.grounds.base.packages.combined {
@@ -606,7 +633,7 @@ impl<'a> Combiner<'a> {
                 .shell(workspace)?
                 .check_packages(scope, workspace.root(), &profile)
                 .await;
-            return Ok((checks, Some(note)));
+            return Ok((checks, Some(note), Vec::new()));
         }
         let mut wanted = profile.checks(VerificationKind::Test);
         if wanted.is_empty() {
@@ -629,12 +656,21 @@ impl<'a> Combiner<'a> {
         }
         let shell = self.shell(workspace)?;
         let mut checks = Vec::with_capacity(final_checks.len());
+        // Keep only the positions of inconclusive commands for display.
+        // Redacted command labels need not be unique.
+        let mut inconclusive = Vec::new();
         for check in final_checks {
             let shown = super::checkouts::check_label(&check.command, Some(&check.folder));
+            let mut blocked_result = |reason| {
+                if reason == CheckBlock::Inconclusive {
+                    inconclusive.push(checks.len());
+                }
+                FinalResult::Blocked
+            };
             let result = if known.0.contains(&check) {
                 FinalResult::Passed
-            } else if self.blocked.contains(&check) {
-                FinalResult::Blocked
+            } else if let Some(reason) = self.blocked.get(&check) {
+                blocked_result(*reason)
             } else {
                 self.say(&format!("Checking the combined result: {shown}"));
                 let result = if targets.contains(&check) {
@@ -645,8 +681,12 @@ impl<'a> Combiner<'a> {
                 match result {
                     Ok(()) => FinalResult::Passed,
                     Err(ShellError::Blocked(_)) => {
-                        self.blocked.insert(check);
-                        FinalResult::Blocked
+                        self.blocked.insert(check, CheckBlock::NotRun);
+                        blocked_result(CheckBlock::NotRun)
+                    }
+                    Err(ShellError::Inconclusive) => {
+                        self.blocked.insert(check, CheckBlock::Inconclusive);
+                        blocked_result(CheckBlock::Inconclusive)
                     }
                     Err(ShellError::Failed(_)) => FinalResult::Failed,
                 }
@@ -656,7 +696,7 @@ impl<'a> Combiner<'a> {
                 result,
             });
         }
-        Ok((checks, None))
+        Ok((checks, None, inconclusive))
     }
 
     fn shell(&self, workspace: &Workspace) -> Result<Shell> {

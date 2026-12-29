@@ -383,6 +383,9 @@ impl CompletionGap {
             Self::PermissionDenied(_) => {
                 Some("An action was denied. Check whether the task is complete.")
             }
+            Self::VerificationBlocked(reason) if reason == "inconclusive_replay" => {
+                Some("A command ran, but its output did not confirm the check passed.")
+            }
             Self::VerificationBlocked(reason) if reason == "failed" => {
                 Some("A required check failed.")
             }

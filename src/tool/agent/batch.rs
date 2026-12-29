@@ -1565,7 +1565,7 @@ impl TaskWork {
             Some(id) => format!("Recovery {id}: {}", self.change_summary()),
             None => "It changed no files.".to_owned(),
         };
-        text.push_str(&self.check_summary("No checks recorded."));
+        text.push_str(&self.check_summary("No checks recorded.", &[]));
         text
     }
 
@@ -1602,7 +1602,7 @@ impl TaskWork {
     }
 
     /// Verification shown with the result as well as each task.
-    pub(super) fn check_summary(&self, empty: &str) -> String {
+    pub(super) fn check_summary(&self, empty: &str, inconclusive: &[usize]) -> String {
         let mut text = String::new();
         if self.checks.is_empty() {
             let _ = write!(text, " {empty}");
@@ -1610,7 +1610,15 @@ impl TaskWork {
             let checks: Vec<String> = self
                 .checks
                 .iter()
-                .map(|check| format!("`{}` {}", check.command, check.result.phrase()))
+                .enumerate()
+                .map(|(index, check)| {
+                    let phrase = if inconclusive.contains(&index) {
+                        "ran without a clear result"
+                    } else {
+                        check.result.phrase()
+                    };
+                    format!("`{}` {phrase}", check.command)
+                })
                 .collect();
             let _ = write!(text, " Checks: {}.", checks.join("; "));
         }
