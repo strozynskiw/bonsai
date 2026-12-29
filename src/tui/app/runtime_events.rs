@@ -82,13 +82,20 @@ pub(in crate::tui) async fn checks_label(
     }
 
     let total = latest.len();
-    // Each comparison may inspect the Git index. Overlap independent
-    // checks without launching one process per configured command at once.
+    let preview = crate::agent::VerificationPreview::new(
+        &root,
+        latest
+            .values()
+            .flatten()
+            .map(|(_, _, check)| check.command.as_str())
+            .collect(),
+    );
+    // Bound the command-specific work even when their file inputs differ.
     use futures::StreamExt;
     let mut pending = futures::stream::FuturesUnordered::new();
     let mut results = Vec::with_capacity(total);
-    for (_, run, check) in latest.into_values().flatten() {
-        pending.push(current_check(&root, run, check));
+    for &(_, run, check) in latest.values().flatten() {
+        pending.push(current_check(&preview, run, check));
         if pending.len() == 2 {
             results.extend(pending.next().await);
         }
@@ -121,10 +128,10 @@ pub(in crate::tui) async fn checks_label(
 
 /// A delivery match alone says nothing about edits made since the run.
 /// Recompute just the recorded inputs, never the command itself.
-async fn current_check(
-    root: &std::path::Path,
+async fn current_check<'a>(
+    preview: &crate::agent::VerificationPreview<'a>,
     run: &crate::verification::VerificationRunRecord,
-    check: &crate::verification::VerificationCheckRecord,
+    check: &'a crate::verification::VerificationCheckRecord,
 ) -> crate::verification::VerificationRunStatus {
     use crate::verification::{VerificationCheckStatus, VerificationRunStatus as Status};
     if check.status.is_failure() {
@@ -155,14 +162,7 @@ async fn current_check(
     else {
         return Status::Stale;
     };
-    match crate::agent::capture_verification_workspace_identity(
-        root,
-        root,
-        &check.command,
-        crate::agent::WorkspaceCapture::Git,
-    )
-    .await
-    {
+    match preview.identity(&check.command).await {
         Ok(current) if &current == saved => Status::Passed,
         Ok(_) => Status::Stale,
         Err(_) => Status::Blocked,
@@ -767,6 +767,86 @@ mod tests {
             assert_eq!(label, "no checks recorded");
         }
         assert_eq!(super::combined_checks_label(&[]), "no checks recorded");
+    }
+
+    #[tokio::test]
+    async fn finish_coverage_shares_git_work_but_respects_command_specific_inputs() {
+        use crate::agent::{
+            GIT_INPUT_CAPTURES, WorkspaceCapture, capture_verification_workspace_identity,
+        };
+        use crate::verification::{VerificationBinding, VerificationProfile};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        let config = crate::config::VerificationConfig {
+            test: Some(vec![
+                "check-a".into(),
+                "check-b --doc=guide.md".into(),
+                "check-c ./new.data".into(),
+                "check-d".into(),
+            ]),
+            ..Default::default()
+        };
+        let profile = VerificationProfile::resolve(root, &config);
+        let mut run = VerificationRunRecord::running(VerificationKind::Test, &profile.tests);
+        run.status = Status::Passed;
+        run.observed_final_workspace = Some(true);
+        for check in &mut run.checks {
+            let identity = capture_verification_workspace_identity(
+                root,
+                root,
+                &check.command,
+                WorkspaceCapture::Git,
+            )
+            .await
+            .unwrap();
+            let binding = VerificationBinding::Bound {
+                digest: identity.digest().unwrap(),
+                identity: Box::new(identity),
+            };
+            check.binding = Some(binding.clone());
+            check.delivered_binding = Some(binding);
+            check.record_attempt(
+                "call",
+                VerificationCheckStatus::Passed,
+                Some(0),
+                run.started_at_ms,
+            );
+        }
+        let runs = &[run];
+        GIT_INPUT_CAPTURES.set(0);
+        assert_eq!(checks_label(root, &config, runs).await, "4/4 checks passed");
+        assert_eq!(
+            GIT_INPUT_CAPTURES.take(),
+            1,
+            "one Git snapshot per input set"
+        );
+
+        // Neither the saved identities nor the commands alone tell which
+        // new inputs matter. Re-evaluate the current path filters each time.
+        std::fs::write(root.join("guide.md"), "changed").unwrap();
+        git(&["add", "guide.md"]);
+        std::fs::write(root.join("new.data"), "data").unwrap();
+        assert_eq!(
+            checks_label(root, &config, runs).await,
+            "2/4 passed · outdated"
+        );
+        std::fs::write(root.join("common.py"), "x = 0").unwrap();
+        assert_eq!(
+            checks_label(root, &config, runs).await,
+            "0/4 passed · outdated"
+        );
     }
 
     #[tokio::test]

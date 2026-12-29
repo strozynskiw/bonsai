@@ -2235,9 +2235,11 @@ mod run_loop_executor;
 pub(crate) use messages::incomplete_assistant_text_message as test_incomplete_assistant_message;
 #[cfg(test)]
 pub(crate) use run_loop_executor::image_user_message as test_tool_image_message;
+#[cfg(test)]
+pub(crate) use verification::workspace::GIT_INPUT_CAPTURES;
 pub(crate) use verification::workspace::{
-    WorkspaceCapture, capture_verification_workspace_identity, is_potential_verification_input,
-    open_project_file,
+    VerificationPreview, WorkspaceCapture, capture_verification_workspace_identity,
+    is_potential_verification_input, open_project_file,
 };
 mod self_review;
 mod text;

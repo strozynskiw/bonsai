@@ -259,6 +259,93 @@ pub(crate) async fn capture_verification_workspace_identity(
     let project_root = tokio::fs::canonicalize(root).await?;
     let command_cwd = tokio::fs::canonicalize(command_cwd).await?;
     require_project_path(&project_root, &command_cwd)?;
+    let mut group = InputGroup {
+        command,
+        peers: Vec::new(),
+    };
+    let inputs = workspace_inputs(root, &project_root, &mut group, capture).await?;
+    bind_inputs(&project_root, &command_cwd, command, inputs).await
+}
+
+/// Current inputs for one trusted Finish preview at a canonical project root.
+/// Never share observations between previews, check launches or delivery.
+#[derive(Debug)]
+pub(crate) struct VerificationPreview<'a> {
+    root: &'a Path,
+    commands: Vec<&'a str>,
+    first: tokio::sync::OnceCell<(WorkspaceInputs, Vec<&'a str>)>,
+}
+
+impl<'a> VerificationPreview<'a> {
+    /// Start a fresh preview for these commands at the canonical project root.
+    pub(crate) fn new(root: &'a Path, commands: Vec<&'a str>) -> Self {
+        Self {
+            root,
+            commands,
+            first: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// Bind one command to its current inputs for the duration of this preview.
+    ///
+    /// # Errors
+    /// Returns an error if the workspace or command inputs cannot be inspected.
+    pub(crate) async fn identity(
+        &self,
+        command: &'a str,
+    ) -> std::io::Result<VerificationWorkspaceIdentity> {
+        // Only file selection may be shared. Always fingerprint this
+        // command's configuration, environment and actual executables.
+        let (inputs, peers) = self
+            .first
+            .get_or_try_init(|| async {
+                let mut group = InputGroup {
+                    command,
+                    peers: self.commands.clone(),
+                };
+                let inputs =
+                    workspace_inputs(self.root, self.root, &mut group, WorkspaceCapture::Git)
+                        .await?;
+                Ok::<_, std::io::Error>((inputs, group.peers))
+            })
+            .await?;
+        if peers.contains(&command) {
+            bind_inputs(self.root, self.root, command, inputs.clone()).await
+        } else {
+            capture_verification_workspace_identity(
+                self.root,
+                self.root,
+                command,
+                WorkspaceCapture::Git,
+            )
+            .await
+        }
+    }
+}
+
+/// Commands remain equivalent only if every current path is included or
+/// excluded for both. In particular a command can name a new data file or
+/// documentation change even when its saved inputs matched another check.
+struct InputGroup<'a> {
+    command: &'a str,
+    peers: Vec<&'a str>,
+}
+
+impl InputGroup<'_> {
+    fn includes(&mut self, path: &str, relevant: fn(&str, &str) -> bool) -> bool {
+        let included = relevant(path, self.command);
+        self.peers
+            .retain(|peer| *peer == self.command || relevant(path, peer) == included);
+        included
+    }
+}
+
+async fn workspace_inputs(
+    root: &Path,
+    project_root: &Path,
+    group: &mut InputGroup<'_>,
+    capture: WorkspaceCapture,
+) -> std::io::Result<WorkspaceInputs> {
     let git_worktree_root = match capture {
         WorkspaceCapture::Git => git_stdout(root, &["rev-parse", "--show-toplevel"])
             .await
@@ -266,6 +353,30 @@ pub(crate) async fn capture_verification_workspace_identity(
             .map(|path| PathBuf::from(path.trim())),
         WorkspaceCapture::FilesOnly => None,
     };
+    if let Some(root) = git_worktree_root {
+        git_workspace_inputs(root, project_root, group).await
+    } else {
+        // Without Git the filesystem walk applies one command's filter.
+        group.peers.retain(|peer| *peer == group.command);
+        let inputs = capture_unversioned_inputs(project_root, group.command).await?;
+        let input_digest = digest_serializable(&inputs)?;
+        Ok(WorkspaceInputs {
+            repository_root: None,
+            worktree_root: project_root.to_owned(),
+            head_oid: None,
+            index_digest: blake3::hash(&[]).to_hex().to_string(),
+            tracked_worktree_digest: input_digest,
+            untracked_inputs: inputs,
+        })
+    }
+}
+
+async fn bind_inputs(
+    project_root: &Path,
+    command_cwd: &Path,
+    command: &str,
+    inputs: WorkspaceInputs,
+) -> std::io::Result<VerificationWorkspaceIdentity> {
     let WorkspaceInputs {
         repository_root,
         worktree_root,
@@ -273,25 +384,11 @@ pub(crate) async fn capture_verification_workspace_identity(
         index_digest,
         tracked_worktree_digest,
         untracked_inputs,
-    } = if let Some(root) = git_worktree_root {
-        git_workspace_inputs(root, &project_root, command).await?
-    } else {
-        let inputs = capture_unversioned_inputs(&project_root, command).await?;
-        let input_digest = digest_serializable(&inputs)?;
-        WorkspaceInputs {
-            repository_root: None,
-            worktree_root: project_root.clone(),
-            head_oid: None,
-            index_digest: blake3::hash(&[]).to_hex().to_string(),
-            tracked_worktree_digest: input_digest,
-            untracked_inputs: inputs,
-        }
-    };
+    } = inputs;
     let environment = verification_environment();
-    let command_config = verification_command_config(&project_root, &command_cwd, command).await?;
+    let command_config = verification_command_config(project_root, command_cwd, command).await?;
     let command_fingerprint = digest_serializable(&(normalize_command(command), command_config))?;
-    let toolchain =
-        verification_toolchain_fingerprint(&project_root, &command_cwd, command).await?;
+    let toolchain = verification_toolchain_fingerprint(project_root, command_cwd, command).await?;
     let toolchain_environment_fingerprint = digest_serializable(&(environment, toolchain))?;
 
     Ok(VerificationWorkspaceIdentity {
@@ -307,6 +404,8 @@ pub(crate) async fn capture_verification_workspace_identity(
         toolchain_environment_fingerprint,
     })
 }
+
+#[derive(Debug, Clone)]
 struct WorkspaceInputs {
     repository_root: Option<String>,
     worktree_root: PathBuf,
@@ -315,11 +414,20 @@ struct WorkspaceInputs {
     tracked_worktree_digest: String,
     untracked_inputs: BTreeMap<String, String>,
 }
+
+// The Finish fixture runs on a current-thread test runtime.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static GIT_INPUT_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 async fn git_workspace_inputs(
     git_worktree_root: PathBuf,
     project_root: &Path,
-    command: &str,
+    group: &mut InputGroup<'_>,
 ) -> Result<WorkspaceInputs, std::io::Error> {
+    #[cfg(test)]
+    GIT_INPUT_CAPTURES.set(GIT_INPUT_CAPTURES.get() + 1);
     let worktree_root = tokio::fs::canonicalize(git_worktree_root).await?;
     let repository_root = git_common_dir(&worktree_root)
         .await
@@ -333,10 +441,9 @@ async fn git_workspace_inputs(
     // Only inputs a check can observe participate, so a documentation-only
     // edit cannot invalidate evidence the binding model already treats as
     // irrelevant for untracked inputs.
-    let index_paths =
-        relevant_changed_paths(project_root, command, true, head_oid.is_some()).await?;
+    let index_paths = relevant_changed_paths(project_root, group, true, head_oid.is_some()).await?;
     let tracked_paths =
-        relevant_changed_paths(project_root, command, false, head_oid.is_some()).await?;
+        relevant_changed_paths(project_root, group, false, head_oid.is_some()).await?;
     let index_digest = match &index_paths {
         Some(paths) => tracked_inputs_digest(project_root, index_args, paths).await?,
         None => git_digest(project_root, index_args).await?,
@@ -346,7 +453,7 @@ async fn git_workspace_inputs(
         None => git_digest(project_root, tracked_args).await?,
     };
     let untracked_inputs =
-        capture_git_untracked_inputs(project_root, command, tracked_paths.as_deref()).await?;
+        capture_git_untracked_inputs(project_root, group, tracked_paths.as_deref()).await?;
     Ok(WorkspaceInputs {
         repository_root,
         worktree_root,
@@ -562,7 +669,7 @@ async fn tracked_inputs_digest(
 /// falls back to the path-blind diff.
 async fn relevant_changed_paths(
     worktree_root: &Path,
-    command: &str,
+    group: &mut InputGroup<'_>,
     cached: bool,
     head_present: bool,
 ) -> Result<Option<Vec<String>>, std::io::Error> {
@@ -591,7 +698,7 @@ async fn relevant_changed_paths(
         let Ok(path) = std::str::from_utf8(raw_path) else {
             return Ok(None);
         };
-        if tracked_change_is_relevant(path, command) {
+        if group.includes(path, tracked_change_is_relevant) {
             paths.push(path.to_owned());
         }
     }
@@ -796,7 +903,7 @@ fn command_mentions_path(command: &str, path: &str) -> bool {
 
 async fn capture_git_untracked_inputs(
     worktree_root: &Path,
-    command: &str,
+    group: &mut InputGroup<'_>,
     changed: Option<&[String]>,
 ) -> Result<BTreeMap<String, String>, std::io::Error> {
     let mut git_command = tokio::process::Command::new("git");
@@ -855,7 +962,7 @@ async fn capture_git_untracked_inputs(
             &raw[at + 1..]
         };
         let path = std::str::from_utf8(path).map_err(std::io::Error::other)?;
-        if is_relevant_verification_input(path, command) {
+        if group.includes(path, is_relevant_verification_input) {
             paths.insert(path.to_string());
         }
     }
