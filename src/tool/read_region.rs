@@ -13,7 +13,7 @@ use crate::symbol::{
 use crate::tool::credential_reads::CredentialGate;
 use crate::tool::digest_content;
 use crate::tool::output::{LARGE_LINE_CHARS, cap_text, truncate_line};
-use crate::tool::read::read_utf8_file;
+use crate::tool::read::{ReadInput, read_input, read_utf8_file};
 use crate::tool::schema::{
     bounded_integer_property, closed_object, parse_args, path_property, string_enum_property,
     string_property,
@@ -369,6 +369,11 @@ async fn read_file_region(
         !region.preview || metadata.len() <= PREVIEW_BYTES,
         PREVIEW_TOO_LARGE
     );
+    let ReadInput::Text { prefix, file } =
+        read_input(canonical_path, display_path, metadata.len()).await?
+    else {
+        anyhow::bail!("Use read separately for images and PDFs: {display_path}");
+    };
     let modified = metadata.modified().ok();
     let requested_line_count = region
         .end_line
@@ -381,7 +386,7 @@ async fn read_file_region(
 
     let mut text = region_header(display_path, &region, symbol);
     let scan = scan_region(
-        canonical_path,
+        prefix.as_slice().chain(file),
         display_path,
         &region,
         requested_end,
@@ -582,16 +587,13 @@ struct RegionScan {
 /// region to `text`. When the range was not capped, peek one more line so EOF
 /// is known exactly.
 async fn scan_region(
-    canonical_path: &Path,
+    file: impl tokio::io::AsyncRead + Unpin,
     display_path: &str,
     region: &Region,
     requested_end: usize,
     requested_was_line_capped: bool,
     text: &mut String,
 ) -> Result<RegionScan> {
-    let file = fs::File::open(canonical_path)
-        .await
-        .with_context(|| format!("Failed to read file: {display_path}"))?;
     // Metadata alone cannot bound a growing file or a stream reporting size zero.
     let limit = if region.preview {
         PREVIEW_BYTES + 1
@@ -650,7 +652,7 @@ async fn scan_region(
 }
 
 async fn read_region_line(
-    reader: &mut BufReader<tokio::io::Take<fs::File>>,
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
     line: &mut String,
     display_path: &str,
 ) -> Result<usize> {
@@ -918,6 +920,29 @@ mod tests {
                 .read_tracker
                 .is_read(&file.canonicalize().unwrap())
                 .await
+        );
+    }
+
+    #[tokio::test]
+    async fn read_region_replays_the_format_prefix_across_a_split_utf8_character() {
+        let fixture = TestFixture::new();
+        // The PDF example starts beyond the 1 KiB header window. Byte 8192
+        // is the first of two UTF-8 bytes, split across the prefix and file.
+        let row = format!("{}\n", "a".repeat(1023));
+        let line = format!("{:-<1023}", "%PDF-example");
+        let content = format!("{}{line}é\n", row.repeat(7));
+        fixture.create_file("notes.pdf", &content);
+        let tool = ReadRegionTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let (text, evidence) = read_output(
+            tool.execute(json!({"path":"notes.pdf", "start_line":1, "end_line":9}))
+                .await
+                .unwrap(),
+        );
+        assert!(text.contains(&format!("8: {line}é\n")));
+        assert_eq!(evidence.coverage(), ReadCoverage::Full);
+        assert_eq!(
+            evidence.file_digest_at_read(),
+            Some(digest_content(content.as_bytes()))
         );
     }
 

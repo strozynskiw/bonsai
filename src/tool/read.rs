@@ -369,31 +369,23 @@ impl Tool for ReadTool {
         self.credentials
             .check(canonical_root, &args.path, &[canonical_path])
             .await?;
-        if self.is_image_path(canonical_path) {
-            return self.read_image(canonical_path).await;
-        }
-
-        if crate::pdf::is_pdf(canonical_path).await? {
-            check_line_window(args.offset, args.limit)?;
-            let text = crate::pdf::read(
-                canonical_path,
-                crate::pdf::PageRequest {
-                    first: args.offset,
-                    count: args.limit.min(crate::pdf::MAX_PAGES),
-                    max_chars: MAX_READ_CHARS,
-                },
-            )
-            .await
-            .with_context(|| format!("Failed to read {}", args.path))?;
-            return Ok(ToolOutput::Text(text.render()));
-        }
-
-        if is_binary(canonical_path).await? {
-            anyhow::bail!(
-                "Binary file detected: {} ({} bytes)",
-                args.path,
-                metadata.len()
-            );
+        match read_input(canonical_path, &args.path, metadata.len()).await? {
+            ReadInput::Image => return self.read_image(canonical_path).await,
+            ReadInput::Pdf => {
+                check_line_window(args.offset, args.limit)?;
+                let text = crate::pdf::read(
+                    canonical_path,
+                    crate::pdf::PageRequest {
+                        first: args.offset,
+                        count: args.limit.min(crate::pdf::MAX_PAGES),
+                        max_chars: MAX_READ_CHARS,
+                    },
+                )
+                .await
+                .with_context(|| format!("Failed to read {}", args.path))?;
+                return Ok(ToolOutput::Text(text.render()));
+            }
+            ReadInput::Text { .. } => {}
         }
 
         check_line_window(args.offset, args.limit)?;
@@ -908,16 +900,6 @@ impl ReadTool {
             description,
         })
     }
-
-    /// True only for image formats the wire targets accept (see
-    /// [`crate::provider::transform::SUPPORTED_IMAGE_MEDIA_TYPES`]).
-    /// `mime_for_path` maps `.svg` to `image/svg+xml`, but no provider accepts
-    /// that media type — SVG files fall through to the text reader so the
-    /// model gets their editable source instead of a guaranteed 400.
-    fn is_image_path(&self, path: &std::path::Path) -> bool {
-        crate::provider::transform::SUPPORTED_IMAGE_MEDIA_TYPES
-            .contains(&mime_for_path(path).as_str())
-    }
 }
 
 fn displayed_line_range(rendered: &str) -> Option<(usize, usize)> {
@@ -1026,19 +1008,41 @@ fn directory_display_name(path: &std::path::Path) -> String {
         .unwrap_or_else(|| ".".to_string())
 }
 
-async fn is_binary(path: &std::path::Path) -> Result<bool> {
+/// Region reads can replay the inspected prefix without reopening the file.
+#[derive(Debug)]
+pub(super) enum ReadInput {
+    Image,
+    Pdf,
+    Text { prefix: Vec<u8>, file: fs::File },
+}
+
+/// Classify a regular file after path and credential checks. Text reads must
+/// never substitute for image attachments or PDF page extraction.
+pub(super) async fn read_input(path: &Path, display_path: &str, len: u64) -> Result<ReadInput> {
+    // SVG remains editable source because no wire target accepts image/svg+xml.
+    if crate::provider::transform::SUPPORTED_IMAGE_MEDIA_TYPES
+        .contains(&mime_for_path(path).as_str())
+    {
+        return Ok(ReadInput::Image);
+    }
     let mut file = fs::File::open(path)
         .await
-        .with_context(|| format!("Failed to open file: {}", path.display()))?;
-
-    let mut buffer = vec![0u8; 8192];
-    let bytes_read = file
-        .read(&mut buffer)
+        .with_context(|| format!("Failed to open file: {display_path}"))?;
+    const PREFIX_BYTES: usize = 8192;
+    let mut prefix = Vec::with_capacity(PREFIX_BYTES);
+    (&mut file)
+        .take(PREFIX_BYTES as u64)
+        .read_to_end(&mut prefix)
         .await
-        .context("Failed to read file bytes for binary detection")?;
-
-    buffer.truncate(bytes_read);
-    Ok(buffer.contains(&0))
+        .context("Failed to read file bytes for format detection")?;
+    if crate::pdf::has_pdf_header(path, &prefix) {
+        return Ok(ReadInput::Pdf);
+    }
+    anyhow::ensure!(
+        !prefix.contains(&0),
+        "Binary file detected: {display_path} ({len} bytes)"
+    );
+    Ok(ReadInput::Text { prefix, file })
 }
 
 fn mime_for_path(path: &std::path::Path) -> String {

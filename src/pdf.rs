@@ -96,11 +96,17 @@ pub(crate) async fn is_pdf(path: &Path) -> std::io::Result<bool> {
         .take(HEADER_WINDOW)
         .read_to_end(&mut start)
         .await?;
+    Ok(has_pdf_header(path, &start))
+}
+
+/// Apply the same PDF detection window to a prefix buffered by another reader.
+pub(crate) fn has_pdf_header(path: &Path, prefix: &[u8]) -> bool {
+    let start = &prefix[..prefix.len().min(HEADER_WINDOW as usize)];
     let named_pdf = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
-    Ok(start.starts_with(HEADER)
-        || (named_pdf && start.windows(HEADER.len()).any(|window| window == HEADER)))
+    start.starts_with(HEADER)
+        || (named_pdf && start.windows(HEADER.len()).any(|window| window == HEADER))
 }
 
 /// Read the text of some pages.

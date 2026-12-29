@@ -113,7 +113,9 @@ path does not grant access.
 
 ### `read_region`
 Read an exact 1-based line range (`path`, `start_line`, `end_line`). Use
-after `symbol_search` when a whole-file read would be too large.
+after `symbol_search` when a whole-file read would be too large. Regions
+are for text. For an image or PDF, use `read` to attach the image or
+extract the requested pages.
 
 ### `read_files`
 When drafting a parallel plan or working as a built-in batch writer, use
@@ -122,7 +124,9 @@ one call with two to eight distinct relative paths, for example
 `read_region` in that agent's checkout. For two to four files it requests
 the first 100 lines of each. For five to eight it previews up to 50 lines
 of each small file (12 KiB maximum). Oversized files or results, denied
-reads and missing files give no read credit. Results stay in order.
+reads, missing files and non-text inputs give no read credit. A file
+that cannot be read as text does not block the rest of the group.
+Results stay in order.
 Use `read` for the whole file before replacing a longer one.
 
 ### `read_symbol`
