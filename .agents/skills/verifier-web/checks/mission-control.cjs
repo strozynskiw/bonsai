@@ -129,7 +129,17 @@ async function check() {
         assert.ok(await page.locator('#conversation').evaluate(n => n.clientHeight >= 80));
         assert.ok(await panel.locator('.target .added').first().isVisible());
         const options = panel.locator('summary');
-        await options.press('Enter');
+        const more = await options.boundingBox();
+        const deny = panel.getByRole('button', {name:'Deny', exact:true});
+        const refusal = await deny.boundingBox();
+        assert.ok(more && refusal && more.height >= 44 && more.width >= 44 &&
+          Math.abs(more.y - refusal.y) < 2 && more.y + more.height <= box.y + box.height,
+          'Keep More options beside the immediate decisions so a long diff cannot clip it');
+        await deny.focus();
+        await page.keyboard.press('Tab');
+        assert.ok(await options.evaluate(node => node === document.activeElement),
+          'Tab from Deny must reach More options');
+        await page.keyboard.press('Enter');
         for (const name of ['Allow in this session', 'Always in this project', 'Never in this project']) {
           const choice = panel.getByRole('button', {name, exact:true});
           await page.keyboard.press('Tab');
