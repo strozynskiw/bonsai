@@ -16,6 +16,7 @@ use crate::tui::transcript::TranscriptItem;
 #[derive(Clone)]
 struct Work {
     storage: Storage,
+    verification: crate::config::VerificationConfig,
     /// Where this session's files are: the checkout or its own copy.
     root: std::path::PathBuf,
     /// The project the session belongs to.
@@ -58,7 +59,7 @@ impl Work {
             crate::tui::app::combined_checks_label(&checks).to_owned()
         } else {
             let runs = self.storage.load_verification_runs(self.session).await?;
-            crate::tui::app::checks_label(runs.last())
+            crate::tui::app::checks_label(&self.root, &self.verification, &runs).await
         };
         let session_branch = match &self.repair {
             Some(repair) => Some(repair.branch.clone()),
@@ -266,8 +267,15 @@ fn reason(error: &anyhow::Error) -> String {
     crate::redact::redact(&format!("{error:#}")).into_owned()
 }
 
-fn work(app: &AppState, deps: &RuntimeActionDeps, session: SessionId, request_id: u64) -> Work {
+fn work(
+    app: &AppState,
+    deps: &RuntimeActionDeps,
+    session: SessionId,
+    request_id: u64,
+    verification: &crate::config::VerificationConfig,
+) -> Work {
     Work {
+        verification: verification.clone(),
         repair: app
             .repair
             .clone()
@@ -293,7 +301,13 @@ fn open(
     let mut form = FinishForm::loading(request_id, what);
     let preview = match deps.agent.try_lock() {
         Ok(agent) if agent.workspace_trust() == crate::workspace_trust::WorkspaceTrust::Trusted => {
-            Some(work(app, deps, session, request_id))
+            Some(work(
+                app,
+                deps,
+                session,
+                request_id,
+                agent.verification_config(),
+            ))
         }
         Ok(_) => {
             refuse(
@@ -417,7 +431,7 @@ async fn apply(
     }
     let request_id = form.request_id;
     let lifetime = Arc::downgrade(&form.lifetime);
-    let work = work(app, deps, session, request_id);
+    let work = work(app, deps, session, request_id, agent.verification_config());
     spawn_panicked(async move {
         let held = agent;
         match effect {

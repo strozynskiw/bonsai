@@ -24,28 +24,149 @@ fn check_summary(
         (_, Freshness::Stale) => "Checks outdated · run /test on the current files.",
         (Status::Unstable, _) => "Checks unstable · rerun /test.",
         (Status::Passed, Freshness::Fresh) if run.commands_passed() => {
-            "Checks passed on the delivered files."
+            if run.checks.len() == 1 {
+                "Last check passed on the delivered files."
+            } else {
+                "Checks in this run passed on the delivered files."
+            }
         }
         _ => "Checks incomplete · run /test to confirm.",
     }
 }
 
-/// What the last run's checks came to, for the `/finish` header.
-pub(in crate::tui) fn checks_label(
-    run: Option<&crate::verification::VerificationRunRecord>,
+/// Compare the active project's checks in the trusted Finish preview task.
+/// A narrower filter or a repeated formatter cannot cover a missing command.
+pub(in crate::tui) async fn checks_label(
+    root: &std::path::Path,
+    config: &crate::config::VerificationConfig,
+    runs: &[crate::verification::VerificationRunRecord],
 ) -> String {
-    // A user can run checks in an opaque shell command. Only claim
-    // what the verification ledger can establish.
-    let run = run.filter(|run| !run.checks.is_empty());
-    let summary = run.map_or("No checks recorded", |run| {
-        check_summary(run, crate::completion_report::verification_freshness(run))
-    });
-    summary
-        .split(" · ")
-        .next()
-        .unwrap_or(summary)
-        .trim_end_matches('.')
-        .to_lowercase()
+    use crate::verification::{VerificationProfile, VerificationRunStatus as Status, command_key};
+
+    if runs.iter().all(|run| run.checks.is_empty()) {
+        return "no checks recorded".into();
+    }
+    let Some(workflow) = VerificationProfile::resolve(root, config).check_run(None) else {
+        return "no project checks".into();
+    };
+    let Ok(root) = tokio::fs::canonicalize(root).await else {
+        return "checks unverified".into();
+    };
+    let mut latest = workflow
+        .checks
+        .iter()
+        .map(|check| (command_key(&check.command), None))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for run in runs {
+        for check in &run.checks {
+            let Some(slot) = latest.get_mut(&command_key(&check.command)) else {
+                continue;
+            };
+            // Unattempted siblings have a delivery location but no launch binding.
+            if let Some(crate::verification::VerificationBinding::Bound { identity, .. }) =
+                check.binding.as_ref().or(check.delivered_binding.as_ref())
+                && (std::path::Path::new(&identity.command_cwd) != root.as_path()
+                    || std::path::Path::new(&identity.project_root) != root.as_path())
+            {
+                continue;
+            }
+            // A retry can update a record in place. Ledger order breaks ties.
+            let at = check
+                .completed_at_ms
+                .or(run.finished_at_ms)
+                .unwrap_or(run.started_at_ms);
+            if slot.is_none_or(|(time, _, _)| at >= time) {
+                *slot = Some((at, run, check));
+            }
+        }
+    }
+
+    let total = latest.len();
+    // Each comparison may inspect the Git index. Overlap independent
+    // checks without launching one process per configured command at once.
+    use futures::StreamExt;
+    let mut pending = futures::stream::FuturesUnordered::new();
+    let mut results = Vec::with_capacity(total);
+    for (_, run, check) in latest.into_values().flatten() {
+        pending.push(current_check(&root, run, check));
+        if pending.len() == 2 {
+            results.extend(pending.next().await);
+        }
+    }
+    while let Some(result) = pending.next().await {
+        results.push(result);
+    }
+    if results.is_empty() {
+        return "other checks only".into();
+    }
+    let passed = results
+        .iter()
+        .filter(|&&status| status == Status::Passed)
+        .count();
+    for (status, detail) in [
+        (Status::Failed, "failed"),
+        (Status::Interrupted, "interrupted"),
+        (Status::Blocked, "blocked"),
+        (Status::Unstable, "unstable"),
+        (Status::Stale, "outdated"),
+        (Status::Running, "running"),
+        (Status::Incomplete, "incomplete"),
+    ] {
+        if results.contains(&status) {
+            return format!("{passed}/{total} passed · {detail}");
+        }
+    }
+    format!("{passed}/{total} checks passed")
+}
+
+/// A delivery match alone says nothing about edits made since the run.
+/// Recompute just the recorded inputs, never the command itself.
+async fn current_check(
+    root: &std::path::Path,
+    run: &crate::verification::VerificationRunRecord,
+    check: &crate::verification::VerificationCheckRecord,
+) -> crate::verification::VerificationRunStatus {
+    use crate::verification::{VerificationCheckStatus, VerificationRunStatus as Status};
+    if check.status.is_failure() {
+        return Status::Failed;
+    }
+    // A sibling's failure does not determine this command's result.
+    // It may have passed earlier or never have run.
+    let failed_sibling =
+        run.status == Status::Failed && run.checks.iter().any(|other| other.status.is_failure());
+    if run.status != Status::Passed && !failed_sibling {
+        return run.status;
+    }
+    if check.status != VerificationCheckStatus::Passed || check.exit_code != Some(0) {
+        return Status::Incomplete;
+    }
+    // A check skipped after a failure lacks a launch binding. That alone
+    // invalidates the run-wide comparison. Still require this check's own
+    // launch, delivery and current inputs to agree.
+    let stopped_early = failed_sibling
+        && run.observed_final_workspace == Some(false)
+        && run.workspace_changes_after_last_check.is_empty()
+        && run.checks.iter().any(|other| {
+            other.status == VerificationCheckStatus::Pending && other.binding.is_none()
+        });
+    let Some(saved) = check
+        .delivered_identity()
+        .filter(|_| run.observed_final_workspace == Some(true) || stopped_early)
+    else {
+        return Status::Stale;
+    };
+    match crate::agent::capture_verification_workspace_identity(
+        root,
+        root,
+        &check.command,
+        crate::agent::WorkspaceCapture::Git,
+    )
+    .await
+    {
+        Ok(current) if &current == saved => Status::Passed,
+        Ok(_) => Status::Stale,
+        Err(_) => Status::Blocked,
+    }
 }
 
 /// The same for the checks that ran on a combined result.
@@ -634,17 +755,82 @@ mod tests {
         VerificationRunStatus as Status,
     };
 
-    #[test]
-    fn finish_does_not_infer_execution_from_missing_evidence() {
+    #[tokio::test]
+    async fn finish_does_not_infer_execution_from_missing_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::config::VerificationConfig::default();
         let run = VerificationRunRecord::running(VerificationKind::Test, &[]);
-        for label in [checks_label(None), checks_label(Some(&run))] {
+        for label in [
+            checks_label(root.path(), &config, &[]).await,
+            checks_label(root.path(), &config, &[run]).await,
+        ] {
             assert_eq!(label, "no checks recorded");
         }
         assert_eq!(super::combined_checks_label(&[]), "no checks recorded");
     }
 
-    #[test]
-    fn checks_require_fresh_successful_evidence_for_every_command() {
+    #[tokio::test]
+    async fn finish_coverage_keeps_a_fresh_pass_before_a_failure_and_a_skipped_check() {
+        use crate::agent::{WorkspaceCapture, capture_verification_workspace_identity};
+        use crate::verification::{VerificationBinding, VerificationProfile};
+
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let config = crate::config::VerificationConfig {
+            test: Some(vec!["check-a".into(), "check-b".into(), "check-c".into()]),
+            ..Default::default()
+        };
+        let profile = VerificationProfile::resolve(root.path(), &config);
+        let mut run = VerificationRunRecord::running(VerificationKind::Test, &profile.tests);
+        run.status = Status::Failed;
+        // Delivery captures every command, including the unattempted last one.
+        // Its missing launch binding alone makes the run-wide flag false.
+        run.observed_final_workspace = Some(false);
+        for (index, check) in run.checks.iter_mut().enumerate() {
+            let identity = capture_verification_workspace_identity(
+                root.path(),
+                root.path(),
+                &check.command,
+                WorkspaceCapture::Git,
+            )
+            .await
+            .unwrap();
+            let binding = VerificationBinding::Bound {
+                digest: identity.digest().unwrap(),
+                identity: Box::new(identity),
+            };
+            check.delivered_binding = Some(binding.clone());
+            let (status, exit) = match index {
+                0 => (VerificationCheckStatus::Passed, 0),
+                1 => (VerificationCheckStatus::Failed, 1),
+                _ => continue,
+            };
+            check.binding = Some(binding);
+            check.record_attempt(
+                &format!("call-{index}"),
+                status,
+                Some(exit),
+                run.started_at_ms,
+            );
+        }
+        let runs = &[run];
+        assert_eq!(
+            checks_label(other.path(), &config, runs).await,
+            "other checks only"
+        );
+        assert_eq!(
+            checks_label(root.path(), &config, runs).await,
+            "1/3 passed · failed"
+        );
+        std::fs::write(root.path().join("input.py"), "changed = True\n").unwrap();
+        assert_eq!(
+            checks_label(root.path(), &config, runs).await,
+            "0/3 passed · failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn checks_require_fresh_successful_evidence_for_every_command() {
         let check = VerificationCheck {
             name: "tests".into(),
             command: "cargo test".into(),
@@ -656,9 +842,34 @@ mod tests {
             check.status = VerificationCheckStatus::Passed;
             check.exit_code = Some(0);
         }
-        assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks passed"));
+        assert_eq!(
+            check_summary(&run, Freshness::Fresh),
+            "Checks in this run passed on the delivered files."
+        );
+        let mut single = run.clone();
+        single.checks.truncate(1);
+        assert_eq!(
+            check_summary(&single, Freshness::Fresh),
+            "Last check passed on the delivered files."
+        );
         // Nothing ties these results to the files yet.
-        assert_eq!(checks_label(Some(&run)), "checks outdated");
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::config::VerificationConfig::default();
+        let runs = std::slice::from_ref(&run);
+        assert_eq!(
+            checks_label(root.path(), &config, runs).await,
+            "no project checks"
+        );
+        config.build = Some(vec!["cargo build".into()]);
+        assert_eq!(
+            checks_label(root.path(), &config, runs).await,
+            "other checks only"
+        );
+        config.test = Some(vec!["cargo test".into()]);
+        assert_eq!(
+            checks_label(root.path(), &config, runs).await,
+            "0/1 passed · outdated"
+        );
         assert!(check_summary(&run, Freshness::Stale).starts_with("Checks outdated"));
         run.status = Status::Blocked;
         assert!(check_summary(&run, Freshness::Blocked).starts_with("Checks blocked"));

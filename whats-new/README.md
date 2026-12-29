@@ -19,6 +19,21 @@ two files from your project. Check that the transcript shows a separate
 read for each. Repeat with a missing path and a real one. Only the real
 file should supply content. Each path keeps its own permission checks.
 
+## Count passing project checks before committing (unreleased)
+
+In a disposable project with two passing scripts, put this in
+`.bonsai/config.toml` before opening Bonsai.
+
+```toml
+[verification]
+test = ["sh tests.sh", "sh format.sh"]
+```
+
+Ask Bonsai to make a small change and run only `sh format.sh`. Open
+`/finish` and look for **1/2 checks passed**. Press Escape, run `/test`
+and reopen `/finish`. Once both commands pass on the current files, the
+count should be **2/2**. Press Escape to leave without committing.
+
 ## Verify a Make project (unreleased)
 
 In a C, C++, Objective-C or Swift project with a test target, ask “Fix the

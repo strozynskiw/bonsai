@@ -61,7 +61,7 @@ tui_keys "/test" Enter
 expect "approval before running" "Allow this command"
 tui_keys a
 expect "mock response" "Local check finished"
-expect "verification settled" "Checks passed on"
+expect "verification settled" "Last check passed on"
 before="$(wc -l < "$requests")"
 tui_keys F9
 expect "checks section" "Checks 1"

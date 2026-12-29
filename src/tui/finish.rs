@@ -163,7 +163,7 @@ pub enum FinishUpdate {
 #[derive(Debug, Clone)]
 pub struct FinishFiles {
     pub(crate) preview: FinishPreview,
-    /// What the last run's checks came to.
+    /// The project's check coverage, or the combined checkout's own results.
     pub(crate) checks: String,
     /// The branch this session committed to before, or was asked to repair.
     pub(crate) session_branch: Option<String>,

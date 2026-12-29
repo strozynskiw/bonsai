@@ -12074,6 +12074,135 @@ async fn a_message_typed_on_the_trust_screen_is_kept_and_trusts_nothing() {
 }
 
 #[tokio::test]
+async fn finish_coverage_uses_the_active_profile_and_current_files() {
+    use crate::agent::{WorkspaceCapture, capture_verification_workspace_identity};
+    use crate::tui::event::ModalEvent;
+    use crate::tui::finish::FinishUpdate;
+    use crate::verification::{
+        VerificationBinding, VerificationCheckStatus, VerificationRunStatus as Status,
+        VerificationTerminalReason, test_utils::run,
+    };
+
+    let mut first = FirstTask::new().await;
+    let root = first.deps.project_root.clone();
+    init_review_repo(&root);
+    std::fs::write(root.join("review.rs"), "fn changed() {}").unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    Arc::make_mut(&mut first.deps).runtime_sender = sender;
+    // The active launch can have overrides that manifest detection or
+    // reloading the project's config from disk would miss.
+    let test = "fixture-test verify";
+    let fmt = "fixture-fmt --check";
+    let mut config = crate::config::Config::default();
+    config.verification.test = Some(vec![test.into(), fmt.into()]);
+    let agent = Agent::builder(
+        Box::new(CompleteProvider),
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ToolRegistry::new()),
+        crate::tool::ReadTracker::new(),
+        root.clone(),
+    )
+    .system_context(String::new())
+    .workspace_trust(crate::workspace_trust::WorkspaceTrust::Trusted)
+    .config(Arc::new(config))
+    .build()
+    .unwrap();
+    Arc::make_mut(&mut first.deps).agent = Arc::new(Mutex::new(agent));
+
+    let mut tested = run(test, "passed", "a", "a");
+    let mut formatted = run(fmt, "passed", "a", "a");
+    for record in [&mut tested, &mut formatted] {
+        let check = &mut record.checks[0];
+        let identity = capture_verification_workspace_identity(
+            &root,
+            &root,
+            &check.command,
+            WorkspaceCapture::Git,
+        )
+        .await
+        .unwrap();
+        let bound = VerificationBinding::Bound {
+            digest: identity.digest().unwrap(),
+            identity: Box::new(identity),
+        };
+        check.binding = Some(bound.clone());
+        check.delivered_binding = Some(bound.clone());
+        record.delivered_workspace_binding = Some(bound);
+    }
+
+    let mut failed = tested.clone();
+    failed.status = Status::Failed;
+    failed.checks[0].status = VerificationCheckStatus::Failed;
+    failed.checks[0].exit_code = Some(1);
+    let mut stopped = tested.clone();
+    stopped.status = Status::Interrupted;
+    stopped.checks[0].status = VerificationCheckStatus::Pending;
+    stopped.checks[0].exit_code = None;
+    stopped.terminal_reason_kind = Some(VerificationTerminalReason::Cancelled);
+    let mut denied = stopped.clone();
+    denied.status = Status::Blocked;
+    denied.terminal_reason_kind = Some(VerificationTerminalReason::UserSkipped);
+    // A profile may stop at the first failed command. After a later
+    // successful retry of that command, its untouched sibling is still pending.
+    let mut partial = failed.clone();
+    let mut pending = formatted.checks[0].clone();
+    pending.status = VerificationCheckStatus::Pending;
+    pending.attempt_count = 0;
+    pending.attempt_timestamps_ms.clear();
+    pending.completed_at_ms = None;
+    pending.exit_code = None;
+    pending.binding = None;
+    partial.delivered_workspace_binding = pending.delivered_binding.clone();
+    partial.observed_final_workspace = Some(false);
+    partial.checks.push(pending);
+    let focused = run("fixture-test verify one", "passed", "a", "a");
+    for (records, expected) in [
+        (vec![partial.clone()], "0/2 passed · failed"),
+        (vec![partial, tested.clone()], "1/2 passed · incomplete"),
+        (
+            vec![formatted.clone(), formatted.clone()],
+            "1/2 checks passed",
+        ),
+        (vec![focused, formatted.clone()], "1/2 checks passed"),
+        (vec![failed, formatted.clone()], "1/2 passed · failed"),
+        (
+            vec![tested.clone(), stopped, formatted.clone()],
+            "1/2 passed · interrupted",
+        ),
+        (
+            vec![tested.clone(), denied, formatted.clone()],
+            "1/2 passed · blocked",
+        ),
+        (vec![tested.clone(), formatted.clone()], "2/2 checks passed"),
+        (vec![tested, formatted], "0/2 passed · outdated"),
+    ] {
+        if expected.ends_with("outdated") {
+            std::fs::write(root.join("review.rs"), "fn edited_again() {}").unwrap();
+        }
+        first
+            .fixture
+            .storage
+            .replace_verification_runs_snapshot(first.session_id, &records)
+            .await
+            .unwrap();
+        crate::tui::runtime_actions::open_finish(&mut first.app, &first.deps, first.session_id);
+        let event = tokio::time::timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let RuntimeEvent::Modal(ModalEvent::Finish {
+            update: FinishUpdate::Files(result),
+            ..
+        }) = event
+        else {
+            panic!("expected Finish preview")
+        };
+        assert_eq!((*result).unwrap().checks, expected);
+        first.app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    }
+}
+
+#[tokio::test]
 async fn delivery_previews_require_trust_in_the_active_launch() {
     use crate::tui::event::{ModalEvent, PickerModal};
     use crate::tui::finish::FinishUpdate;
