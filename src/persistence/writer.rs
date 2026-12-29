@@ -46,6 +46,7 @@ pub(crate) struct SnapshotWriteOutcome {
 pub(crate) struct SessionSnapshotWriter<'a> {
     storage: &'a Storage,
     session_id: SessionId,
+    terminal_verification: Option<u64>,
 }
 
 impl<'a> SessionSnapshotWriter<'a> {
@@ -53,7 +54,13 @@ impl<'a> SessionSnapshotWriter<'a> {
         Self {
             storage,
             session_id,
+            terminal_verification: None,
         }
+    }
+
+    pub(super) fn with_terminal_verification(mut self, signature: Option<u64>) -> Self {
+        self.terminal_verification = signature;
+        self
     }
 
     pub(crate) async fn persist(
@@ -77,10 +84,16 @@ impl<'a> SessionSnapshotWriter<'a> {
                 changed: false,
             });
         };
-        let changes = SnapshotChanges::new(&snapshot, previous);
+        let mut changes = SnapshotChanges::new(&snapshot, previous);
+        if let Some(signature) = self.terminal_verification {
+            changes
+                .groups
+                .retain(|group| *group != SnapshotGroup::Verification);
+            changes.next.verification = signature;
+        }
         if changes.groups.is_empty() {
             return Ok(SnapshotWriteOutcome {
-                signatures: previous,
+                signatures: changes.next,
                 changed: false,
             });
         }

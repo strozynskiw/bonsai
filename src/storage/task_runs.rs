@@ -300,38 +300,52 @@ impl Storage {
         outcome: TaskOutcome,
         terminal_reason: Option<&TaskTerminalReason>,
     ) -> Result<TaskRun> {
-        let terminal_reason =
-            terminal_reason.map(|reason| TaskTerminalReason::new(reason.code, &reason.detail));
-        validate_terminal_outcome(outcome, terminal_reason.as_ref())?;
-        let now = now_ms();
-        sqlx::query(
-            r#"
-            UPDATE task_runs
-            SET outcome = ?, terminal_reason_code = ?, terminal_reason_detail = ?,
-                ended_at_ms = MAX(?, started_at_ms)
-            WHERE id = ? AND outcome IS NULL
-            "#,
-        )
-        .bind(outcome.as_db_str())
-        .bind(
-            terminal_reason
-                .as_ref()
-                .map(|reason| reason.code.as_db_str()),
-        )
-        .bind(
-            terminal_reason
-                .as_ref()
-                .map(|reason| reason.detail.as_str()),
-        )
-        .bind(now)
-        .bind(task_run_id.as_i64())
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("Failed to finish task run {task_run_id}"))?;
-
+        // Ordinary completions are a single statement. Keep SQLite's
+        // statement failure semantics for diagnostic triggers.
+        update_task_outcome(&self.pool, task_run_id, outcome, terminal_reason, now_ms()).await?;
         self.task_run(task_run_id)
             .await?
             .with_context(|| format!("Task run {task_run_id} does not exist"))
+    }
+
+    /// Save a run's evidence only when this transaction wins the active task.
+    /// The flag distinguishes a committed transition from a late duplicate.
+    ///
+    /// # Errors
+    /// Invalid ownership or a failed check write rolls back the task outcome.
+    pub(crate) async fn finish_task_run_with_checks(
+        &self,
+        task_run_id: TaskRunId,
+        outcome: TaskOutcome,
+        terminal_reason: Option<&TaskTerminalReason>,
+        session_id: SessionId,
+        runs: &[crate::verification::VerificationRunRecord],
+    ) -> Result<(TaskRun, bool)> {
+        let mut tx = self
+            .begin_write()
+            .await
+            .context("Failed to begin task completion")?;
+        let now = now_ms();
+        let updated =
+            update_task_outcome(&mut *tx, task_run_id, outcome, terminal_reason, now).await?;
+        let row = sqlx::query("SELECT * FROM task_runs WHERE id = ?")
+            .bind(task_run_id.as_i64())
+            .fetch_optional(&mut *tx)
+            .await?
+            .with_context(|| format!("Task run {task_run_id} does not exist"))?;
+        let task = task_run_from_row(row)?;
+        anyhow::ensure!(
+            task.session_id == session_id,
+            "Task run {task_run_id} belongs to another session"
+        );
+        if updated {
+            self.replace_verification_runs_snapshot_in_tx(&mut tx, session_id, runs, now)
+                .await?;
+        }
+        tx.commit()
+            .await
+            .context("Failed to commit task completion")?;
+        Ok((task, updated))
     }
 
     /// Finish the active task for a session, if any, without touching an
@@ -416,6 +430,43 @@ impl Storage {
                 .with_context(|| format!("Failed to list task runs for session {session_id}"))?;
         rows.into_iter().map(task_run_from_row).collect()
     }
+}
+
+async fn update_task_outcome(
+    executor: impl sqlx::Executor<'_, Database = Sqlite>,
+    task_run_id: TaskRunId,
+    outcome: TaskOutcome,
+    terminal_reason: Option<&TaskTerminalReason>,
+    now: i64,
+) -> Result<bool> {
+    let terminal_reason =
+        terminal_reason.map(|reason| TaskTerminalReason::new(reason.code, &reason.detail));
+    validate_terminal_outcome(outcome, terminal_reason.as_ref())?;
+    let result = sqlx::query(
+        r#"
+        UPDATE task_runs
+        SET outcome = ?, terminal_reason_code = ?, terminal_reason_detail = ?,
+            ended_at_ms = MAX(?, started_at_ms)
+        WHERE id = ? AND outcome IS NULL
+        "#,
+    )
+    .bind(outcome.as_db_str())
+    .bind(
+        terminal_reason
+            .as_ref()
+            .map(|reason| reason.code.as_db_str()),
+    )
+    .bind(
+        terminal_reason
+            .as_ref()
+            .map(|reason| reason.detail.as_str()),
+    )
+    .bind(now)
+    .bind(task_run_id.as_i64())
+    .execute(executor)
+    .await
+    .with_context(|| format!("Failed to finish task run {task_run_id}"))?;
+    Ok(result.rows_affected() == 1)
 }
 
 fn validate_terminal_outcome(

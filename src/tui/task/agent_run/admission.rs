@@ -57,7 +57,7 @@ impl RunContext {
     }
 
     pub(super) async fn admit(
-        self,
+        mut self,
         intent: TaskRunIntent,
         cancellation: RunCancellation,
         published_task: &Arc<tokio::sync::Mutex<Option<TaskRunId>>>,
@@ -106,6 +106,9 @@ impl RunContext {
             }
             None => None,
         };
+        if let (Some(context), Some(baseline)) = (&mut self.completion, baseline) {
+            context.verification_start = baseline.verification_runs;
+        }
         let timeout = timing
             .map(|timing| timing.timeout)
             .unwrap_or_else(|| RunLimits::new(self.max_run_duration, None).select(0));

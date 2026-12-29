@@ -8,14 +8,22 @@ use tokio::sync::MutexGuard;
 
 use super::writer::SessionSnapshotWriter;
 use super::{SessionSnapshotData, SessionSnapshotSignatures, SnapshotWriteOutcome};
-use crate::storage::{SessionId, Storage};
+use crate::storage::{SessionId, Storage, TaskOutcome, TaskRun, TaskRunId, TaskTerminalReason};
 use crate::util::sync::RecoverLock;
 
 // Every optional snapshot acquires this write lock before reading the session's
 // generation. A superseded worker can never land after a newer committed write.
 static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type SnapshotKey = (PathBuf, SessionId);
-static GENERATIONS: LazyLock<Mutex<HashMap<SnapshotKey, u64>>> =
+#[derive(Debug, Default, Clone, Copy)]
+struct Generation {
+    number: u64,
+    // A terminal task persists only verification. Its signature protects
+    // that group on the current pending frame, including a late callback.
+    terminal_verification: Option<u64>,
+}
+
+static GENERATIONS: LazyLock<Mutex<HashMap<SnapshotKey, Generation>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A snapshot intent binds its database, session and generation before capture.
@@ -35,11 +43,21 @@ pub(crate) struct SnapshotStamp {
 impl SnapshotStamp {
     /// Whether a completion still belongs to the newest intent.
     pub(crate) fn is_current(&self) -> bool {
+        self.current().is_some()
+    }
+
+    fn current(&self) -> Option<Generation> {
         GENERATIONS
             .lock()
             .recover()
             .get(&self.key)
-            .is_some_and(|current| *current == self.generation)
+            .copied()
+            .filter(|current| current.number == self.generation)
+    }
+
+    /// The task may have committed between a frame write and its UI callback.
+    pub(crate) fn terminal_verification(&self) -> Option<u64> {
+        self.current()?.terminal_verification
     }
 }
 
@@ -50,8 +68,9 @@ impl SnapshotTicket {
         let generation = {
             let mut generations = GENERATIONS.lock().recover();
             let generation = generations.entry(key.clone()).or_default();
-            *generation = generation.saturating_add(1);
-            *generation
+            generation.number = generation.number.saturating_add(1);
+            generation.terminal_verification = None;
+            generation.number
         };
         Self {
             storage: storage.clone(),
@@ -72,8 +91,17 @@ impl SnapshotTicket {
     /// Acquire the write lock, then check the per-session generation.
     /// A superseded intent returns without opening a snapshot transaction.
     pub(crate) async fn lock(&self) -> Option<SnapshotWriteGuard<'_>> {
-        let guard = self.lock_required().await;
-        self.stamp.is_current().then_some(guard)
+        self.lock_frame()
+            .await
+            .filter(|guard| guard.terminal_verification.is_none())
+    }
+
+    /// A frame may still own the latest transcript, receipts and context even
+    /// after a task committed more recent checks. Preserve only those checks.
+    pub(crate) async fn lock_frame(&self) -> Option<SnapshotWriteGuard<'_>> {
+        let mut guard = self.lock_required().await;
+        guard.terminal_verification = self.stamp.current()?.terminal_verification;
+        Some(guard)
     }
 
     /// Rewinds, terminal usage writes and foreground worker checkpoints
@@ -84,6 +112,7 @@ impl SnapshotTicket {
             storage: &self.storage,
             session_id: self.session_id(),
             _guard: WRITE_LOCK.lock().await,
+            terminal_verification: None,
         }
     }
 
@@ -101,12 +130,43 @@ impl SnapshotTicket {
     }
 }
 
+/// Serialize terminal evidence with periodic snapshots. Only a winning
+/// transition protects the check rows, and only for the owning session.
+/// A frame already holding the lock must finish before this transaction.
+///
+/// # Errors
+/// Returns the task or verification error without advancing the generation.
+pub(crate) async fn finish_task(
+    storage: &Storage,
+    session_id: SessionId,
+    task: TaskRunId,
+    outcome: TaskOutcome,
+    reason: Option<&TaskTerminalReason>,
+    runs: &[crate::verification::VerificationRunRecord],
+) -> anyhow::Result<TaskRun> {
+    let _guard = WRITE_LOCK.lock().await;
+    let (stored, updated) = storage
+        .finish_task_run_with_checks(task, outcome, reason, session_id, runs)
+        .await?;
+    if updated {
+        // Keep the frame's other groups eligible for their original write.
+        // Never hold the generation mutex across serialization or SQLite.
+        let key = (storage.db_path().to_path_buf(), session_id);
+        let signature = super::signatures::verification_signature(runs);
+        if let Some(current) = GENERATIONS.lock().recover().get_mut(&key) {
+            current.terminal_verification = Some(signature);
+        }
+    }
+    Ok(stored)
+}
+
 /// A validated intent retains the write lock throughout its snapshot transaction.
 #[derive(Debug)]
 pub(crate) struct SnapshotWriteGuard<'a> {
     storage: &'a Storage,
     session_id: SessionId,
     _guard: MutexGuard<'static, ()>,
+    terminal_verification: Option<u64>,
 }
 
 impl SnapshotWriteGuard<'_> {
@@ -170,6 +230,7 @@ impl SnapshotWriteGuard<'_> {
         previous: SessionSnapshotSignatures,
     ) -> anyhow::Result<SnapshotWriteOutcome> {
         SessionSnapshotWriter::new(self.storage, self.session_id)
+            .with_terminal_verification(self.terminal_verification)
             .persist(snapshot, previous)
             .await
     }

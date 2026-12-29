@@ -1488,6 +1488,17 @@ impl Agent {
         self.verification_runs().len()
     }
 
+    /// A check added since admission must survive even if steering replaced
+    /// the task. Continuations can also retry an existing check in place,
+    /// and edits can invalidate passes that predate this task.
+    pub(crate) fn verification_checkpoint_needed(&self, at_admission: usize) -> bool {
+        let runs = self.verification_runs();
+        !runs.is_empty()
+            && (runs.len() != at_admission
+                || !self.current_completion_verification_runs().is_empty()
+                || self.completion.verification_relevant_mutation)
+    }
+
     pub(super) fn current_completion_verification_runs(
         &self,
     ) -> &[crate::verification::VerificationRunRecord] {

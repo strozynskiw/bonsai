@@ -57,6 +57,8 @@ enum ReviewWorkflow {
 
 mod agent_run;
 mod command_task;
+#[cfg(test)]
+mod outcome_tests;
 
 struct TuiExecution {
     retry_model: Option<Box<crate::model_role::ModelShortcutSelection>>,
@@ -112,6 +114,7 @@ fn session_timing_policy() -> crate::timing::TimingPolicy {
 
 #[derive(Clone)]
 struct CompletionRunContext {
+    verification_start: usize,
     agent: Arc<tokio::sync::Mutex<Agent>>,
     sink: SharedSink,
 }
@@ -496,6 +499,7 @@ impl TaskController {
             context_update,
         } = execution;
         let completion = CompletionRunContext {
+            verification_start: 0,
             agent: agent.clone(),
             sink: sink.clone(),
         };
@@ -1246,13 +1250,30 @@ async fn finish_task_run(
     let (Some(runtime), Some(task_run_id)) = (runtime, task_run_id) else {
         return Ok(());
     };
-    let checkpoint = match completion {
-        Some(context) => Some(context.agent.lock().await.take_timing_checkpoint()),
-        None => None,
+    let (checkpoint, checks) = match completion {
+        Some(context) => {
+            let session_id = (*runtime.active_session_id.lock().await)
+                .ok_or_else(|| anyhow::anyhow!("No active session for task completion"))?;
+            let agent = context.agent.lock().await;
+            anyhow::ensure!(
+                agent.parent_session_id().is_none_or(|id| id == session_id),
+                "Session changed before task completion"
+            );
+            let checks = agent
+                .verification_checkpoint_needed(context.verification_start)
+                .then(|| (session_id, agent.verification_runs().to_vec()));
+            (Some(agent.take_timing_checkpoint()), checks)
+        }
+        None => (None, None),
     };
     runtime
         .activity
-        .complete(task_run_id, checkpoint, TaskConclusion { outcome, reason })
+        .complete_with_checks(
+            task_run_id,
+            checkpoint,
+            TaskConclusion { outcome, reason },
+            checks,
+        )
         .await?;
     Ok(())
 }
@@ -1841,6 +1862,7 @@ mod tests {
         let sink: SharedSink = Arc::new(CompletionSink::default());
         (
             CompletionRunContext {
+                verification_start: 0,
                 agent: Arc::new(tokio::sync::Mutex::new(agent)),
                 sink: sink.clone(),
             },

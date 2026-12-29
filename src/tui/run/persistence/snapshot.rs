@@ -36,7 +36,7 @@ pub(in crate::tui::run) async fn persist_changed_app_snapshots(
     signatures: &mut PersistedSnapshotSignatures,
 ) {
     let ticket = SnapshotTicket::new(storage, session_id);
-    let Some(writer) = ticket.lock().await else {
+    let Some(writer) = ticket.lock_frame().await else {
         return;
     };
     let transcript = app
@@ -266,7 +266,7 @@ async fn persist_captured_snapshot(
         .then_some(capture.fallback_usage.as_ref())
         .flatten();
 
-    let Some(writer) = ticket.lock().await else {
+    let Some(writer) = ticket.lock_frame().await else {
         return PersistenceFlushResult {
             session_id,
             stamp,
@@ -335,6 +335,9 @@ pub(in crate::tui::run) fn apply_persistence_flush_result(
                 }
             }
             *signatures = outcome.signatures;
+            if let Some(verification) = flush.stamp.terminal_verification() {
+                signatures.verification = verification;
+            }
         }
         Some(Err(err)) => {
             tracing::warn!(

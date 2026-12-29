@@ -390,10 +390,47 @@ impl RunSession {
         checkpoint: Option<TimingCheckpoint>,
         conclusion: TaskConclusion,
     ) -> Result<TaskRun> {
+        self.complete_with_checks(task, checkpoint, conclusion, None)
+            .await
+    }
+
+    /// The TUI may not get another frame to save checks after this outcome.
+    /// Keep terminal writes in the owned cleanup worker even on cancellation.
+    ///
+    /// # Errors
+    /// Returns task-state or verification persistence errors.
+    pub(crate) async fn complete_with_checks(
+        &self,
+        task: TaskRunId,
+        checkpoint: Option<TimingCheckpoint>,
+        conclusion: TaskConclusion,
+        checks: Option<(SessionId, Vec<crate::verification::VerificationRunRecord>)>,
+    ) -> Result<TaskRun> {
         let session = self.clone();
         let pending = PendingCleanup::new(session.cleanup.clone());
         tokio::spawn(async move {
             let _pending = pending;
+            if let Some((id, runs)) = checks {
+                // Timing is additive. A stale completion must not charge
+                // another session or a task which is already terminal.
+                if let Some(checkpoint) = checkpoint
+                    && !checkpoint.is_empty()
+                    && let Some(owner) = session.storage.task_run(task).await?
+                    && owner.session_id == id
+                    && owner.outcome.is_none()
+                {
+                    session.checkpoint(task, &checkpoint).await;
+                }
+                return crate::persistence::flush::finish_task(
+                    &session.storage,
+                    id,
+                    task,
+                    conclusion.outcome,
+                    conclusion.reason.as_ref(),
+                    &runs,
+                )
+                .await;
+            }
             if let Some(checkpoint) = checkpoint {
                 session.checkpoint(task, &checkpoint).await;
             }

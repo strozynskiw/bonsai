@@ -320,3 +320,109 @@ async fn busy_flush_prefers_available_agent_and_never_erases_child_checkpoint() 
         .unwrap();
     assert_eq!(restored.usage_turns, source.usage_turns());
 }
+
+#[tokio::test]
+async fn terminal_checks_preserve_the_pending_transcript_and_peer_receipt() {
+    use crate::storage::{TaskOutcome, TaskTerminalReason, TaskTerminalReasonCode};
+    use crate::verification::{
+        VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+        VerificationRunStatus,
+    };
+
+    let fixture = FlushFixture::new().await;
+    let storage = &fixture.storage;
+    let session = fixture.recipient;
+    let task = storage
+        .start_task_run(session, None, "Retry")
+        .await
+        .unwrap();
+    let delivery = fixture.delivery("handoff").await;
+    let mut app = fixture.app_with_delivery(&delivery, "pending prompt");
+    let mut run = VerificationRunRecord::running(
+        VerificationKind::Test,
+        &[VerificationCheck {
+            name: "test".into(),
+            command: "sh check.sh".into(),
+        }],
+    );
+    let now = run.started_at_ms;
+    run.status = VerificationRunStatus::Passed;
+    run.finished_at_ms = Some(now);
+    run.checks[0].record_attempt("first", VerificationCheckStatus::Passed, Some(0), now);
+    fixture
+        .agent
+        .lock()
+        .await
+        .restore_verification_runs(vec![run.clone()]);
+    run.status = VerificationRunStatus::Failed;
+    run.finished_at_ms = Some(now + 1);
+    run.checks[0].record_attempt("retry", VerificationCheckStatus::Failed, Some(9), now + 1);
+    let reason =
+        TaskTerminalReason::new(TaskTerminalReasonCode::VerificationFailure, "Retry failed.");
+
+    // Queue the task commit first. A frame arrives while the writer is busy,
+    // with an old check but the only copy of the user's prompt and receipt.
+    let lock = crate::persistence::flush::write_lock_for_tests().await;
+    let mut finish = Box::pin(crate::persistence::flush::finish_task(
+        storage,
+        session,
+        task.id,
+        TaskOutcome::Failed,
+        Some(&reason),
+        std::slice::from_ref(&run),
+    ));
+    assert!(futures::poll!(&mut finish).is_pending());
+    let mut frame = Box::pin(persist_captured_snapshot(
+        SnapshotTicket::new(storage, session),
+        capture_app_snapshot(&app, None),
+        fixture.agent.clone(),
+        PersistedSnapshotSignatures::default(),
+    ));
+    assert!(futures::poll!(&mut frame).is_pending());
+    drop(lock);
+    finish.await.unwrap();
+    let flush = frame.await;
+    let stored = storage
+        .load_session_snapshot(session)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.verification_runs, vec![run]);
+    assert!(matches!(stored.transcript.first(),
+        Some(crate::protocol::TranscriptItem::UserMessage { text }) if text == "pending prompt"));
+    assert!(
+        storage
+            .ui_peer_delivery_acknowledged(session, delivery.message.id)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(&flush.result, Some(Ok(outcome)) if outcome.changed));
+    let mut signatures = PersistedSnapshotSignatures::default();
+    apply_persistence_flush_result(flush, session, &mut app, &fixture.agent, &mut signatures);
+    assert!(app.pending_peer_delivery_receipts().is_empty());
+    let original = {
+        let mut agent = fixture.agent.lock().await;
+        let original = agent.verification_runs().to_vec();
+        agent.restore_verification_runs(stored.verification_runs);
+        let committed = crate::persistence::AgentStateSnapshot::capture(&agent);
+        assert_eq!(
+            signatures.verification,
+            crate::persistence::agent_state_signatures(&committed).verification
+        );
+        // A later deliberate rewind to the original pass must still persist.
+        agent.restore_verification_runs(original.clone());
+        original
+    };
+    persist_changed_snapshots(
+        storage,
+        session,
+        &mut app,
+        fixture.agent.clone(),
+        &mut signatures,
+    )
+    .await;
+    assert_eq!(
+        storage.load_verification_runs(session).await.unwrap(),
+        original
+    );
+}
