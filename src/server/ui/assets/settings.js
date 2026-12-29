@@ -78,7 +78,7 @@ export class SettingsView {
     providers.body.append(button('+ Connect provider', () => hooks.authorize(), 'button primary'), el('p', 'meta', 'Use an API key, your Codex CLI login or a custom endpoint.'));
     const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'While this tab is hidden');
     const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields');
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    const { mac } = hooks;
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
       ['Settings', mod + ','], ['Command palette', mod + 'K'],
@@ -170,9 +170,6 @@ export class SettingsView {
     this.providerList = el('div');
     providers.body.append(this.providerList);
     const defaults = section('New chats', 'What a new chat starts with');
-    this.agents = new AgentsPage(hooks.library);
-    this.skills = new SkillsPage(hooks.library);
-    this.mcp = new McpPage(hooks.library);
     this.grid = defaults.body;
     this.project = el('strong', 'settings-folder');
     const menu = el('nav', 'settings-nav');
@@ -182,44 +179,54 @@ export class SettingsView {
     const page = el('div', 'settings-page');
     head.append(title);
     menu.append(head, el('span', 'meta', 'Application'));
-    const pages = [
-      ['Appearance', 'M12 3a9 9 0 1 0 .1 0M12 3v18M15 5v14M18 7v10', appearance],
-      ['Providers', 'M9 2v6m6-6v6M4 8h16M6 8v4a6 6 0 1 0 12 0V8M12 18v4', providers],
-      ['Shortcuts', 'M2 5h20v14H2zM6 10h1m4 0h1m4 0h1M8 15h8', shortcuts],
-      ['New chats', 'M3 6h4m4 0h10M3 18h10m4 0h4M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0', defaults],
-      ['Agents', 'M12 3v3M6 6h12v10H6zM9 20l1-4m5 4-1-4M9.5 11h.01m5 0h.01M3 9v4m18-4v4', this.agents],
-      ['Skills', 'M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4zM20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z', this.skills],
-      ['MCP servers', 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01', this.mcp],
-      ['Notifications', 'M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7Zm5 10q2 2 4 0', notifications],
-      ['Project', 'M2 4h7l3 3h10v13H2z', workspace, cleanup, about],
-    ];
-    this.tabs = new Map();
-    this.show = name => {
-      const sections = pages.find(([label]) => label === name).slice(2);
-      for (const [label, tab] of this.tabs) tab.setAttribute('aria-pressed', String(label === name));
-      this.category.value = name;
-      content.replaceChildren(...sections.map(section => section.node));
-      page.scrollTop = 0;
-      this.page = name;
-      for (const section of sections) section.show?.();
-    };
-    for (const [label, path] of pages) {
-      if (label === 'New chats') menu.append(this.project);
+    const tabs = new Map();
+    this.commands = [];
+    const choices = [];
+    // The menu, mobile selector and command palette must open the same pages.
+    const add = (label, keywords, path, ...sections) => {
       const tab = button('', () => this.show(label), 'quiet');
       tab.append(glyph(path), el('span', '', label));
-      this.tabs.set(label, tab);
+      tabs.set(label, { tab, sections });
       menu.append(tab);
-    }
-    const category = preferenceSelect('Settings', pages.map(([label]) => [label, label]), name => this.show(name));
-    this.category = category.input;
+      choices.push([label, label]);
+      this.commands.push({id:'settings-' + label, group:'Settings', label, keywords, run:() => hooks.open(label)});
+    };
+    add('Appearance', 'theme light dark density font text size motion',
+      'M12 3a9 9 0 1 0 .1 0M12 3v18M15 5v14M18 7v10', appearance);
+    add('Providers', 'models connections authorize keys',
+      'M9 2v6m6-6v6M4 8h16M6 8v4a6 6 0 1 0 12 0V8M12 18v4', providers);
+    add('Shortcuts', 'keyboard keys commands',
+      'M2 5h20v14H2zM6 10h1m4 0h1m4 0h1M8 15h8', shortcuts);
+    menu.append(this.project);
+    add('New chats', 'agent defaults model effort permission autonomy isolation worktree',
+      'M3 6h4m4 0h10M3 18h10m4 0h4M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0', defaults);
+    add('Agents', 'subagents models assign edit instructions tools',
+      'M12 3v3M6 6h12v10H6zM9 20l1-4m5 4-1-4M9.5 11h.01m5 0h.01M3 9v4m18-4v4', new AgentsPage(hooks.library));
+    add('Skills', 'skill add review instructions',
+      'M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4zM20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z', new SkillsPage(hooks.library));
+    add('MCP servers', 'mcp connections tools add server',
+      'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01', new McpPage(hooks.library));
+    add('Notifications', 'alerts background sounds',
+      'M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7Zm5 10q2 2 4 0', notifications);
+    add('Project', 'workspace trust limits versions about',
+      'M2 4h7l3 3h10v13H2z', workspace, cleanup, about);
+    this.show = name => {
+      const { sections } = tabs.get(name);
+      for (const [label, { tab }] of tabs) tab.setAttribute('aria-pressed', String(label === name));
+      input.value = name;
+      content.replaceChildren(...sections.map(section => section.node));
+      page.scrollTop = 0;
+      for (const section of sections) section.show?.();
+    };
+    const { row, input } = preferenceSelect('Settings', choices, this.show);
     const mobile = el('div', 'settings-mobile');
-    mobile.append(category.row, button('Back', hooks.home, 'quiet'));
+    mobile.append(row, button('Back', hooks.home, 'quiet'));
     menu.append(back);
     workspace.node.append(this.refresh, this.status, this.error);
     page.append(this.preferenceError, content);
     library.append(mobile, menu, page);
     root.replaceChildren(library);
-    this.title = title;
+    this.focus = () => (input.offsetWidth ? input : title).focus();
     this.show('Appearance');
   }
 
@@ -308,8 +315,6 @@ export class SettingsView {
     this.grid.append(el('p', 'meta', info));
     if (focus) buttons().find(b => b.dataset.field === focus)?.focus({preventScroll:true});
   }
-
-  focus() { (this.category.offsetWidth ? this.category : this.title).focus(); }
 
   async #change(action, message = this.preferenceError) {
     message.textContent = '';

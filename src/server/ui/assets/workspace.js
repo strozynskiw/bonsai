@@ -127,6 +127,8 @@ export function createWorkspace({ state, dom, $ }) {
 
   const settingsView = new SettingsView(dom.settings, {
     home: backToWork,
+    open: openSettings,
+    mac: MAC,
     authorize: openAuthorization,
     testProvider: (...args) => testConnection(state.api, ...args),
     refresh: refreshSettings,
@@ -875,20 +877,7 @@ export function createWorkspace({ state, dom, $ }) {
     if (state.sessions.length) shortcuts.push({id:'history', group:'Go to', label:'Manage history', keywords:'delete remove project agent sessions', run:manageHistory});
     const project = projects?.name || state.about?.workspace?.name;
     if (project) shortcuts.push({id:'project', group:'Project', label:project, keywords:'current folder', run:() => goHome()});
-    const terms = {
-      Appearance: 'theme light dark density font text size motion',
-      Providers: 'models connections authorize keys',
-      Shortcuts: 'keyboard keys commands',
-      'New chats': 'agent defaults model effort permission autonomy isolation worktree',
-      Agents: 'subagents models assign edit instructions tools',
-      Skills: 'skill add review instructions',
-      'MCP servers': 'mcp connections tools add server',
-      Notifications: 'alerts background sounds',
-      Project: 'workspace trust limits versions about',
-    };
-    for (const label of settingsView.tabs.keys()) {
-      shortcuts.push({id:'settings-' + label, group:'Settings', label, keywords:terms[label], run:() => openSettings(label)});
-    }
+    shortcuts.push(...settingsView.commands);
     if (!state.settings && !state.library && chat.recoverable()) {
       shortcuts.push({id:'recover', group:'Run', label:'Continue last request', keywords:'retry resume interrupted failed', run:chat.recover});
     }
