@@ -341,6 +341,18 @@ async fn protect_canvas_before_transition(
     Ok(())
 }
 
+fn ensure_plan_open_is_idle(app: &AppState) -> Result<()> {
+    anyhow::ensure!(
+        !app.task_state.is_busy(),
+        "Wait for the current task to finish before opening a saved plan."
+    );
+    anyhow::ensure!(
+        app.queue.queued_inputs.is_empty() && app.queue.deferred_commands.is_empty(),
+        "Finish or cancel queued work before opening a saved plan."
+    );
+    Ok(())
+}
+
 pub(in crate::tui) async fn open_saved_plan(
     plan: crate::storage::SavedPlanSummary,
     mode: PlanOpenMode,
@@ -362,17 +374,27 @@ pub(in crate::tui) async fn open_saved_plan(
                 );
                 return open_saved_plan_clean(plan_id, app, deps, state).await;
             };
-            let storage = deps.storage;
+            ensure_plan_open_is_idle(app)?;
             let agent = deps.agent.clone();
-            resume_session(source_session_id, app, deps, state).await?;
-            if app.session.id == Some(source_session_id) {
-                storage
-                    .set_session_source_plan(source_session_id, Some(plan_id))
-                    .await?;
-                app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(Some(
-                    plan_id,
-                ))));
+            resume_session_inner(
+                source_session_id,
+                app,
+                deps,
+                state,
+                OtherCheckout::Refuse,
+                Some(plan_id),
+            )
+            .await?;
+            // Resume reports normal refusals in chat and returns Ok. Keep
+            // the outgoing persona unless the selected session took over.
+            if *state.current_session_id != source_session_id
+                || app.session.id != Some(source_session_id)
+            {
+                return Ok(());
             }
+            app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(Some(
+                plan_id,
+            ))));
             app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
             {
                 let mut agent = agent.lock().await;
@@ -390,7 +412,18 @@ pub(in crate::tui::run) async fn open_saved_plan_clean(
     deps: PersistenceCommandDeps<'_>,
     state: &mut PersistenceCommandState<'_>,
 ) -> Result<()> {
-    let Some(snapshot) = deps.storage.load_saved_plan(plan_id).await? else {
+    ensure_plan_open_is_idle(app)?;
+    let open_failed = || {
+        anyhow::anyhow!(
+            "Could not open this plan. Keep this session open, check /plans and run /doctor."
+        )
+    };
+    let Some(snapshot) = deps
+        .storage
+        .saved_plan_for_project(deps.project_root, plan_id)
+        .await
+        .map_err(|_| open_failed())?
+    else {
         push_command_message(
             app,
             CommandOutputKind::Error,
@@ -398,79 +431,57 @@ pub(in crate::tui::run) async fn open_saved_plan_clean(
         );
         return Ok(());
     };
-    // Preserve the outgoing session before rotating and resetting its signatures.
-    persist_changed_snapshots(
+    let mut agent = deps.agent.lock().await;
+    anyhow::ensure!(
+        !agent.has_active_subagent_runs(),
+        "Wait for running subagents to finish or cancel them before opening a saved plan."
+    );
+    let boundary = persist_before_session_rotation(
         deps.storage,
         *state.current_session_id,
         app,
-        deps.agent.clone(),
+        &mut agent,
         state.signatures,
     )
-    .await;
-    let next_id = rotate_persisted_session(
+    .await
+    .map_err(|_| anyhow::anyhow!(UiError::session_save_reason()))?;
+    let (next_id, cache_key) = rotate_persisted_session(
         deps.storage,
         *state.current_session_id,
         deps.project_root,
         app,
-        None,
+        boundary.as_ref(),
+        Some(&snapshot),
     )
-    .await?;
-    let cache_key = deps.storage.conversation_cache_key(next_id).await?;
+    .await
+    .map_err(|_| open_failed())?;
+
+    // The rotation committed the plan, heartbeat and recovery link together.
     *state.current_session_id = next_id;
-    attach_saved_plan_session(app, &deps, next_id, snapshot.summary.id).await?;
-    install_saved_plan_canvas(app, &deps, snapshot, &cache_key).await;
-    refresh_session_completion_choices(app, deps.storage, deps.project_root, next_id).await;
-    state.signatures.reset();
-    Ok(())
-}
-
-async fn attach_saved_plan_session(
-    app: &mut AppState,
-    deps: &PersistenceCommandDeps<'_>,
-    session_id: SessionId,
-    plan_id: SavedPlanId,
-) -> Result<()> {
-    deps.storage
-        .register_peer_execution_root(session_id, &app.workspace.project_root)
-        .await?;
-    crate::storage::activate_session_heartbeat(deps.storage, &deps.active_session_id, session_id)
-        .await?;
-    deps.storage
-        .attach_recovery_workspace_session(&app.workspace.project_root, session_id)
-        .await?;
-    set_session_identity_or_default(app, deps.storage, session_id, deps.project_root).await;
-    deps.storage
-        .set_session_source_plan(session_id, Some(plan_id))
-        .await?;
-    Ok(())
-}
-
-async fn install_saved_plan_canvas(
-    app: &mut AppState,
-    deps: &PersistenceCommandDeps<'_>,
-    snapshot: crate::storage::SavedPlanSnapshot,
-    cache_key: &str,
-) {
-    {
-        let mut agent = deps.agent.lock().await;
-        agent.set_conversation_cache_key(cache_key);
-        agent.clear().await;
-        agent.set_mode(AgentMode::Planning);
-        app.latest_context_report = Some(agent.context_report());
-    }
+    *deps.active_session_id.lock().await = Some(next_id);
+    install_rotated_agent(&mut agent, deps.storage, next_id, &cache_key).await;
+    agent.set_mode(AgentMode::Planning);
+    set_session_identity_or_default(app, deps.storage, next_id, deps.project_root).await;
+    app.latest_context_report = Some(agent.context_report());
+    app.refresh_agent_mirrors(&agent);
+    drop(agent);
     deps.todo_store.lock().await.clear();
     *deps.plan_store.lock().await = snapshot.plan.clone();
     app.transcript.clear();
-    app.queue.queued_inputs.clear();
     app.todo.clear();
     app.plan = snapshot.plan;
     app.plan_run.split_goal = false;
     reset_saved_plan_view(app, snapshot.summary.id);
+    // The plan is already durable. A periodic flush should only write edits.
+    state.signatures.reset();
+    state.signatures.plan = plan_signature(&app.plan);
+    refresh_session_completion_choices(app, deps.storage, deps.project_root, next_id).await;
+    Ok(())
 }
 
 fn reset_saved_plan_view(app: &mut AppState, plan_id: SavedPlanId) {
     app.task_state = TaskState::Idle;
-    app.view = View::Plan;
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
     app.focus = Focus::Input;
     app.modal = None;
     app.modal_ui.modal_return_focus = None;

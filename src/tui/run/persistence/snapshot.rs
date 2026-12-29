@@ -33,6 +33,20 @@ pub(in crate::tui::run) async fn persist_before_session_rotation(
     agent: &mut Agent,
     signatures: &mut PersistedSnapshotSignatures,
 ) -> Result<Option<crate::episode::Episode>> {
+    persist_required_snapshot(storage, session_id, app, agent, signatures)
+        .await
+        .map(crate::persistence::AgentStateSnapshot::into_rotation_boundary)
+}
+
+// Resuming another session also needs a durable flush, but it does not
+// permanently end the outgoing conversation's active episode.
+pub(super) async fn persist_required_snapshot(
+    storage: &Storage,
+    session_id: SessionId,
+    app: &mut AppState,
+    agent: &mut Agent,
+    signatures: &mut PersistedSnapshotSignatures,
+) -> Result<crate::persistence::AgentStateSnapshot> {
     let ticket = SnapshotTicket::new(storage, session_id);
     let outgoing = crate::persistence::AgentStateSnapshot::capture(agent);
     let transcript = app
@@ -60,7 +74,7 @@ pub(in crate::tui::run) async fn persist_before_session_rotation(
         agent.clear_peer_delivery_receipts(outgoing.peer_delivery_receipts());
     }
     *signatures = written.signatures;
-    Ok(outgoing.into_rotation_boundary())
+    Ok(outgoing)
 }
 
 #[cfg(unix)]

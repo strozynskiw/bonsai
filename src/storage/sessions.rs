@@ -250,7 +250,8 @@ impl Storage {
         execution_root: &Path,
         selection: &SessionRunSelection,
         exit: SessionExit<'_>,
-    ) -> Result<SessionId> {
+        initial_plan: Option<&SavedPlanSnapshot>,
+    ) -> Result<(SessionId, String)> {
         let path = canonicalize_lossy(project_path);
         let root = canonical_project_path(execution_root);
         let mut tx = self
@@ -265,7 +266,11 @@ impl Storage {
             &selection.provider_id,
             &selection.model,
             selection.reasoning,
-            SessionCreation::Lifecycle,
+            if initial_plan.is_some() {
+                SessionCreation::Task
+            } else {
+                SessionCreation::Lifecycle
+            },
         )
         .await?;
         anyhow::ensure!(next != current, "Cannot rotate missing session {current}");
@@ -286,28 +291,31 @@ impl Storage {
             Self::release_all_peer_claims_on(&mut *tx, current).await?;
         }
         Self::retire_clean_lifecycle_session_on(&mut *tx, current).await?;
+        if let Some(saved) = initial_plan {
+            self.initialize_saved_plan_session_in_tx(&mut tx, next, saved)
+                .await?;
+        }
         // The new idle session must be live and own its execution workspace
         // when other connections first see it. No run timer is open yet.
         let now = now_ms();
-        let published = sqlx::query(
-            "UPDATE sessions SET peer_execution_root = ?, last_heartbeat_ms = ? WHERE id = ?",
+        // This is a new session, never a fork. Return its cache key before
+        // commit so a later lookup cannot strand the old provider identity.
+        let cache_key = sqlx::query_scalar(
+            "UPDATE sessions SET peer_execution_root = ?, last_heartbeat_ms = ?
+             WHERE id = ? RETURNING conversation_cache_key",
         )
         .bind(root)
         .bind(now)
         .bind(next.as_i64())
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .context("Failed to publish replacement session")?;
-        anyhow::ensure!(
-            published.rows_affected() == 1,
-            "Missing replacement session"
-        );
         self.attach_recovery_workspace_session_in_tx(&mut tx, execution_root, next, now)
             .await?;
         tx.commit()
             .await
             .context("Failed to commit session rotation")?;
-        Ok(next)
+        Ok((next, cache_key))
     }
 
     /// Load the opaque provider cache-routing identity for a persisted session.
@@ -653,6 +661,7 @@ impl Storage {
             project_path,
             current_status,
             None,
+            None,
         )
         .await
     }
@@ -664,6 +673,7 @@ impl Storage {
         project_path: &Path,
         current_status: SessionStatus,
         next_selection: &SessionRunSelection,
+        source_plan: Option<SavedPlanId>,
     ) -> Result<ResumeSessionOutcome> {
         self.switch_active_session_inner(
             current_session_id,
@@ -671,6 +681,7 @@ impl Storage {
             project_path,
             current_status,
             Some(next_selection),
+            source_plan,
         )
         .await
     }
@@ -682,6 +693,7 @@ impl Storage {
         project_path: &Path,
         current_status: SessionStatus,
         next_selection: Option<&SessionRunSelection>,
+        source_plan: Option<SavedPlanId>,
     ) -> Result<ResumeSessionOutcome> {
         let Some(_owner) = self.try_session_owner(next_session_id)? else {
             return Ok(ResumeSessionOutcome::Live);
@@ -723,6 +735,9 @@ impl Storage {
             now,
         )
         .await?;
+        if let Some(plan_id) = source_plan {
+            Self::link_plan_source_on(&mut *tx, next_session_id, plan_id).await?;
+        }
         tx.commit()
             .await
             .context("Failed to commit session switch")?;

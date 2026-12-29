@@ -5284,6 +5284,7 @@ async fn switch_active_session_installs_target_selection_in_claim_transaction() 
             fixture.project_path(),
             SessionStatus::Completed,
             &selection,
+            None,
         )
         .await
         .unwrap();
@@ -5369,6 +5370,7 @@ async fn recovery_attachment_failure_rolls_back_the_entire_session_switch() {
             fixture.project_path(),
             SessionStatus::Completed,
             &SessionRunSelection::new("codex", "openai/gpt-5.5", ReasoningSelection::High),
+            None,
         )
         .await
         .unwrap_err();

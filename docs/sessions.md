@@ -380,6 +380,11 @@ a session to keep it. Project files and saved plans are never touched.
   and check disk space before retrying. A missing turn checkpoint means
   that turn is unavailable in `/rewind`. A missing code checkpoint means
   you need to inspect the edits yourself before rewinding.
+- In `/plans`, **Load clean** starts a separate planning session with
+  the saved canvas. **Load session** reopens the original conversation
+  when available. Finish or cancel queued work first. If the switch
+  fails, your current chat stays open. Run `/doctor` if prompted, then
+  reopen the picker to try again.
 - A failed `/save` leaves the plan on the canvas. Check `/plans` for the
   latest version before trying again.
 - A resumed session **pins** its stored provider, model, and reasoning

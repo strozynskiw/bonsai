@@ -118,6 +118,9 @@ pub(super) async fn submit_plan_open_choice(
     let Some((plan, mode)) = app.selected_plan_open_mode() else {
         return;
     };
+    // A refusal or a failed switch reports the error in the original chat.
+    // Leaving the picker open would cover the message and capture input.
+    app.reduce(AppAction::Modal(ModalAction::CloseModal));
     if app.task_state.is_busy() {
         push_command_message(
             app,
@@ -127,7 +130,13 @@ pub(super) async fn submit_plan_open_choice(
         return;
     }
     if let Err(err) = open_saved_plan(plan, mode, app, deps.persistence_deps(), state).await {
-        push_command_message(app, CommandOutputKind::Error, &format!("{err:#}"));
+        let message = if err.is::<sqlx::Error>() {
+            "Could not open this plan. Check /plans and run /doctor.".to_string()
+        } else {
+            format!("{err:#}")
+        };
+        push_command_message(app, CommandOutputKind::Error, &message);
+        app.set_session_toast("Could not open plan. See chat.");
     }
 }
 

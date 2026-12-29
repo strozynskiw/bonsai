@@ -139,6 +139,7 @@ impl Storage {
         ensure_updated(id, result.rows_affected())
     }
 
+    #[cfg(test)]
     pub(crate) async fn attach_recovery_workspace_session(
         &self,
         workspace_path: &Path,

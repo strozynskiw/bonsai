@@ -30,6 +30,16 @@ cannot start the next session. Run
 `scripts/quick-test.sh rejected_clear_preserves_live` to check this
 without disturbing a real session.
 
+### Open a saved plan without losing your current chat
+
+Use `/plans` and choose a plan such as “Parser tests”. **Load clean**
+starts a fresh chat with that plan. **Load session** brings back the
+original discussion. If opening fails, you can still use your current
+chat. Finish queued work or run `/doctor` as prompted, then try again.
+
+Run `scripts/quick-test.sh clean_saved_plan_open` and
+`scripts/quick-test.sh saved_plan_source_resume` to test both choices.
+
 ### Recover an unsaved plan
 
 If `/save` reports “Plan save unconfirmed”, keep the canvas open.

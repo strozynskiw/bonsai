@@ -10,8 +10,9 @@ pub(in crate::tui) use restore::{
     OtherCheckout, refresh_session_completion_choices, resume_session, resume_session_or_reopen,
 };
 pub(in crate::tui::run) use restore::{
-    cached_model_signature, format_interrupted_sessions, resume_latest_prior_session,
-    rotate_persisted_session, set_session_identity_or_default, terminal_session_status,
+    cached_model_signature, format_interrupted_sessions, install_rotated_agent,
+    resume_latest_prior_session, resume_session_inner, rotate_persisted_session,
+    set_session_identity_or_default, terminal_session_status,
 };
 #[cfg(unix)]
 pub(in crate::tui) use snapshot::apply_session_rewind;

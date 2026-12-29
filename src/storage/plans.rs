@@ -187,6 +187,20 @@ impl Storage {
         saved: &SavedPlanSnapshot,
     ) -> Result<()> {
         let mut tx = self.begin_write().await?;
+        self.initialize_saved_plan_session_in_tx(&mut tx, session_id, saved)
+            .await?;
+        tx.commit()
+            .await
+            .context("Failed to initialize saved plan session")?;
+        Ok(())
+    }
+
+    pub(super) async fn initialize_saved_plan_session_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        saved: &SavedPlanSnapshot,
+    ) -> Result<()> {
         let result = sqlx::query(
             "UPDATE sessions SET source_plan_id = ?, agent_mode = 'planning', summary = ?
              WHERE id = ? AND project_id = (SELECT project_id FROM saved_plans WHERE id = ?)
@@ -197,18 +211,14 @@ impl Storage {
         .bind(&saved.plan.title)
         .bind(session_id.as_i64())
         .bind(saved.summary.id.as_i64())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         anyhow::ensure!(
             result.rows_affected() == 1,
             "Saved plan requires a fresh session in its own project"
         );
-        self.replace_plan_snapshot_in_tx(&mut tx, session_id, &saved.plan, now_ms())
-            .await?;
-        tx.commit()
+        self.replace_plan_snapshot_in_tx(tx, session_id, &saved.plan, now_ms())
             .await
-            .context("Failed to initialize saved plan session")?;
-        Ok(())
     }
 
     pub async fn saved_plans_for_project(
@@ -362,6 +372,43 @@ impl Storage {
         Ok(true)
     }
 
+    /// Reopen a plan whose original conversation is already active.
+    pub(crate) async fn resume_current_plan_source(
+        &self,
+        session_id: SessionId,
+        plan_id: SavedPlanId,
+    ) -> Result<()> {
+        Self::link_plan_source_on(&self.pool, session_id, plan_id).await
+    }
+
+    pub(super) async fn link_plan_source_on<'e>(
+        executor: impl sqlx::Executor<'e, Database = Sqlite>,
+        session_id: SessionId,
+        plan_id: SavedPlanId,
+    ) -> Result<()> {
+        // The picker can outlive a library entry. A plan must still belong to
+        // this project and identify this exact session as its source.
+        let linked = sqlx::query(
+            "UPDATE sessions SET source_plan_id = ?, agent_mode = 'planning', updated_at_ms = ?
+             WHERE id = ? AND EXISTS (
+                 SELECT 1 FROM saved_plans WHERE id = ? AND project_id = sessions.project_id
+                   AND source_session_id = sessions.id
+             )",
+        )
+        .bind(plan_id.as_i64())
+        .bind(now_ms())
+        .bind(session_id.as_i64())
+        .bind(plan_id.as_i64())
+        .execute(executor)
+        .await?;
+        anyhow::ensure!(
+            linked.rows_affected() == 1,
+            "The saved plan or its source changed. Reopen /plans to refresh the list."
+        );
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub async fn set_session_source_plan(
         &self,
         session_id: SessionId,

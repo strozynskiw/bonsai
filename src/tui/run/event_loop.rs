@@ -1949,37 +1949,18 @@ async fn rotate_persisted_session_on_clear(
         project_root,
         app,
         boundary.as_ref(),
+        None,
     )
     .await
     {
-        Ok(next_id) => {
-            agent_guard.clear().await;
-            agent_guard.clear_episodes_for_session_rotation();
+        Ok((next_id, cache_key)) => {
             clear_canvas_plan(app, plan_store).await;
             *current_session_id = next_id;
             // Rotation already published the heartbeat and attached recovery.
             *active_session_id.lock().await = Some(next_id);
-            let cache_key = storage.conversation_cache_key(next_id).await;
-            if let Some(service) = agent_guard.interaction() {
-                service.clear_session_rules();
-            }
-            if let Ok(cache_key) = &cache_key {
-                agent_guard.set_conversation_cache_key(cache_key);
-            }
-            agent_guard
-                .set_execution_lane(crate::agent::ExecutionLane::parent(next_id.to_string()));
-            if let Err(error) = agent_guard.goal.bind(storage.clone(), next_id).await {
-                tracing::error!(%error, "failed to attach new session goal");
-            }
+            install_rotated_agent(&mut agent_guard, storage, next_id, &cache_key).await;
             *context_report = Some(Box::new(agent_guard.context_report()));
             drop(agent_guard);
-            if let Err(err) = cache_key {
-                tracing::warn!(
-                    session_id = %next_id,
-                    error = %format!("{err:#}"),
-                    "failed to apply cache key for rotated session"
-                );
-            }
             if let Ok(Some(active_session_summary)) = storage.session_summary(next_id).await {
                 app.set_session_identity(
                     next_id,

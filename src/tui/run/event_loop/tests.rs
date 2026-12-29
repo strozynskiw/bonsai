@@ -1380,7 +1380,7 @@ async fn rotation_rolls_back_replacement_task_and_claims_when_termination_fails(
         app.session.status = SessionStatus::Active;
         app.workspace.project_root = execution_root;
 
-        let error = rotate_persisted_session(&storage, session, dir.path(), &app, None)
+        let error = rotate_persisted_session(&storage, session, dir.path(), &app, None, None)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("switch fixture"));
@@ -1427,10 +1427,15 @@ async fn rotation_rolls_back_replacement_task_and_claims_when_termination_fails(
         );
 
         // Only a new explicit request after the fault is removed may switch.
-        let next = rotate_persisted_session(&storage, session, dir.path(), &app, None)
-            .await
-            .unwrap();
+        let (next, cache_key) =
+            rotate_persisted_session(&storage, session, dir.path(), &app, None, None)
+                .await
+                .unwrap();
         assert_ne!(next, session);
+        assert_eq!(
+            storage.conversation_cache_key(next).await.unwrap(),
+            cache_key
+        );
         let mut tx = storage.begin_write().await.unwrap();
         let ready = sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM sessions s JOIN recovery_points r ON r.session_id = s.id
@@ -8930,6 +8935,280 @@ async fn resume_requires_current_global_provider_authorization() {
 }
 
 #[tokio::test]
+async fn clean_saved_plan_open_failure_does_not_hide_the_error_behind_the_picker() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (storage, mut current) = storage_with_active_session(dir.path()).await;
+    let original = current;
+    let plan = storage
+        .save_plan_to_library(current, None, &sample_plan("Parser graph"), None)
+        .await
+        .unwrap();
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_attachment BEFORE UPDATE OF source_plan_id ON sessions
+         BEGIN SELECT RAISE(ABORT, 'private plan marker'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let (sender, _receiver) = mpsc::unbounded_channel();
+    let deps = runtime_action_deps(
+        &storage,
+        dir.path(),
+        current,
+        Arc::new(Mutex::new(SessionStore::default())),
+        sender.clone(),
+    );
+    let mut tasks = TaskController::new(sender);
+    let mut app = app();
+    app.set_session_identity(current, "Current", "");
+    app.modal = Some(ModalKind::Picker(
+        crate::tui::event::PickerModal::PlanOpenChoice { plan, cursor: 0 },
+    ));
+    let mut signatures = PersistedSnapshotSignatures::default();
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut current,
+        signatures: &mut signatures,
+    };
+    let result = handle_runtime_action(
+        AppAction::Picker(crate::tui::event::PickerAction::PlanOpenChoiceSubmit),
+        &mut app,
+        &mut tasks,
+        deps,
+        &mut state,
+    )
+    .await;
+    assert!(matches!(result, RuntimeActionResult::Handled));
+    assert!(app.modal.is_none());
+    assert_eq!(current, original);
+    assert!(matches!(
+        app.transcript.last(),
+        Some(TranscriptItem::CommandOutput { kind: CommandOutputKind::Error, text })
+            if text.contains("/doctor") && !text.contains("private plan marker")
+    ));
+}
+
+#[tokio::test]
+async fn clean_saved_plan_open_preserves_the_outgoing_session_on_write_failure() {
+    for trigger in [
+        "CREATE TRIGGER reject_open BEFORE INSERT ON transcript_blocks
+         BEGIN SELECT RAISE(ABORT, 'private plan marker'); END",
+        "CREATE TRIGGER reject_open BEFORE UPDATE OF source_plan_id ON sessions
+         WHEN NEW.source_plan_id IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'private plan marker'); END",
+        "CREATE TRIGGER reject_open BEFORE INSERT ON plans WHEN NEW.title = 'Incoming'
+         BEGIN SELECT RAISE(ABORT, 'private plan marker'); END",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (storage, old) = storage_with_active_session(dir.path()).await;
+        let library = storage
+            .save_session_plan_to_library(old, &sample_plan("Original"))
+            .await
+            .unwrap();
+        let incoming = storage
+            .save_plan_to_library(old, None, &sample_plan("Incoming"), None)
+            .await
+            .unwrap();
+        let deps = persistence_deps(&storage, dir.path(), old);
+        let agent = deps.agent.clone();
+        let active = deps.active_session_id.clone();
+        let canvas = deps.plan_store.clone();
+        let mut app = app();
+        app.set_session_identity(old, "Current", "");
+        app.session.saved_plan_id = Some(library.id);
+        app.transcript.push(TranscriptItem::UserMessage {
+            text: "keep me".into(),
+        });
+        app.plan = sample_plan("Dirty working copy");
+        *canvas.lock().await = app.plan.clone();
+        let context = {
+            let mut agent = agent.lock().await;
+            agent.set_episode_store(crate::episode::SharedEpisodeStore::default());
+            agent
+                .run(
+                    "keep me",
+                    tokio_util::sync::CancellationToken::new(),
+                    Arc::new(NullSink),
+                )
+                .await
+                .unwrap();
+            agent.context_message_snapshot()
+        };
+        let mut tx = storage.begin_write().await.unwrap();
+        sqlx::query(trigger).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut current = old;
+        let mut signatures = zero_signatures();
+        let mut state = PersistenceCommandState {
+            current_session_id: &mut current,
+            signatures: &mut signatures,
+        };
+        let error = open_saved_plan_clean(incoming.id, &mut app, deps, &mut state)
+            .await
+            .unwrap_err();
+        assert_eq!(current, old);
+        assert_eq!(*active.lock().await, Some(old));
+        assert_eq!(app.session.id, Some(old));
+        assert_eq!(app.session.saved_plan_id, Some(library.id));
+        assert_eq!(app.plan.title, "Dirty working copy");
+        assert_eq!(*canvas.lock().await, app.plan);
+        assert_eq!(
+            agent.lock().await.context_message_snapshot().messages,
+            context.messages
+        );
+        assert!(agent.lock().await.active_episode_seq().is_some());
+        let message = format!("{error:#}");
+        assert!(message.contains("/doctor"), "{message}");
+        assert!(
+            !message.contains("private plan marker")
+                && !message.contains("error returned from database")
+        );
+        let mut tx = storage.begin_write().await.unwrap();
+        let ids = sqlx::query_scalar::<_, i64>("SELECT id FROM sessions")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(ids, [old.as_i64()]);
+        tx.commit().await.unwrap();
+        let saved = storage.load_session_snapshot(old).await.unwrap().unwrap();
+        assert_eq!(saved.summary.status, SessionStatus::Active);
+        assert_eq!(saved.summary.source_plan_id, Some(library.id));
+        if !trigger.contains("transcript_blocks") {
+            assert_eq!(saved.plan, app.plan);
+            assert_eq!(
+                saved.episodes[0].status(),
+                crate::episode::EpisodeStatus::Active
+            );
+        }
+        assert_eq!(
+            storage
+                .load_saved_plan(library.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .plan
+                .title,
+            "Original"
+        );
+    }
+}
+
+#[tokio::test]
+async fn clean_saved_plan_open_rejects_another_project_even_with_a_known_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (storage, old) = storage_with_active_session(dir.path()).await;
+    let source = storage
+        .start_session(
+            other.path(),
+            "codex",
+            "test-model",
+            ReasoningSelection::default(),
+        )
+        .await
+        .unwrap();
+    let saved = storage
+        .save_plan_to_library(source, None, &sample_plan("Foreign plan"), None)
+        .await
+        .unwrap();
+    let mut current = old;
+    let mut app = app();
+    app.set_session_identity(old, "Current", "");
+    open_saved_plan_clean(
+        saved.id,
+        &mut app,
+        persistence_deps(&storage, dir.path(), old),
+        &mut PersistenceCommandState {
+            current_session_id: &mut current,
+            signatures: &mut zero_signatures(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(current, old);
+    assert_eq!(app.session.id, Some(old));
+    assert!(app.plan.is_empty());
+    assert!(app.session.saved_plan_id.is_none());
+}
+
+#[tokio::test]
+async fn clean_saved_plan_open_keeps_queued_work_with_its_original_session() {
+    use crate::tui::event::QueueAction;
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, old) = storage_with_active_session(dir.path()).await;
+    let saved = storage
+        .save_plan_to_library(old, None, &sample_plan("Incoming"), None)
+        .await
+        .unwrap();
+    for action in [
+        QueueAction::QueueNextInput {
+            id: 1,
+            text: "keep me".into(),
+            content: crate::tui::app::ComposerContent::default(),
+            mode: AgentMode::Coding,
+        },
+        QueueAction::QueueDeferredCommand {
+            input: "/review".into(),
+            label: "/review".into(),
+        },
+    ] {
+        let mut current = old;
+        let mut app = app();
+        app.reduce(AppAction::Input(InputAction::Queue(action)));
+        let error = open_saved_plan_clean(
+            saved.id,
+            &mut app,
+            persistence_deps(&storage, dir.path(), old),
+            &mut PersistenceCommandState {
+                current_session_id: &mut current,
+                signatures: &mut zero_signatures(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("queued"));
+        assert_eq!(current, old);
+        assert_eq!(
+            app.queue.queued_inputs.len() + app.queue.deferred_commands.len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn clean_saved_plan_open_refuses_a_busy_source_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, current_id) = storage_with_active_session(dir.path()).await;
+    let saved = storage
+        .save_plan_to_library(current_id, None, &sample_plan("Fallback"), None)
+        .await
+        .unwrap();
+    let mut current = current_id;
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut current,
+        signatures: &mut zero_signatures(),
+    };
+    let mut app = app();
+    // A missing source also enters clean-open. Reject before clearing an
+    // active task, even if a stale picker submission reaches this layer.
+    let mut missing = saved;
+    missing.source_session_id = None;
+    app.task_state = TaskState::Command;
+    open_saved_plan(
+        missing,
+        PlanOpenMode::ResumeSourceSession,
+        &mut app,
+        persistence_deps(&storage, dir.path(), current_id),
+        &mut state,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(*state.current_session_id, current_id);
+    assert_eq!(app.task_state, TaskState::Command);
+}
+
+#[tokio::test]
 async fn clean_saved_plan_open_creates_new_empty_session_with_loaded_plan() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
@@ -8982,12 +9261,36 @@ async fn clean_saved_plan_open_creates_new_empty_session_with_loaded_plan() {
         text: "/plans".to_string(),
     });
 
+    let agent = test_agent(Box::new(CompleteProvider));
+    {
+        let mut guard = agent.lock().await;
+        guard.set_episode_store(crate::episode::SharedEpisodeStore::default());
+        guard
+            .run(
+                "old task",
+                tokio_util::sync::CancellationToken::new(),
+                Arc::new(NullSink),
+            )
+            .await
+            .unwrap();
+    }
+    // A second registration after commit can leave a half-switched UI.
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_repeat_heartbeat BEFORE UPDATE OF last_heartbeat_ms ON sessions
+         WHEN OLD.last_heartbeat_ms IS NOT NULL AND NEW.last_heartbeat_ms IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'registered twice'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     open_saved_plan_clean(
         saved.id,
         &mut app,
         PersistenceCommandDeps {
             storage: &storage,
-            agent: test_agent(Box::new(CompleteProvider)),
+            agent: agent.clone(),
             memory: None,
             session_store: Arc::new(Mutex::new(SessionStore::default())),
             registry: Arc::new(ProviderRegistry::default_registry()),
@@ -9008,6 +9311,11 @@ async fn clean_saved_plan_open_creates_new_empty_session_with_loaded_plan() {
         Some(*state.current_session_id)
     );
     assert_eq!(app.session.saved_plan_id, Some(saved.id));
+    assert_eq!(app.active_mode(), AgentMode::Planning);
+    assert_eq!(
+        agent.lock().await.active_persona().builtin(),
+        Some(AgentMode::Planning)
+    );
     assert_eq!(app.view, View::Plan);
     assert!(app.transcript.is_empty());
     assert_eq!(app.plan.title, "Clean open plan");
@@ -9018,7 +9326,26 @@ async fn clean_saved_plan_open_creates_new_empty_session_with_loaded_plan() {
         .unwrap()
         .expect("clean-open session should persist");
     assert_eq!(opened.summary.source_plan_id, Some(saved.id));
+    let next = *state.current_session_id;
+    assert_eq!(app.session.id, Some(next));
+    assert_eq!(opened.summary.kind, crate::storage::SessionKind::Task);
+    assert_eq!(opened.plan, plan);
+    assert_eq!(
+        storage.session_agent_mode(next).await.unwrap().as_deref(),
+        Some("planning")
+    );
     assert_eq!(state.signatures.transcript, 0);
+    assert_eq!(state.signatures.plan, plan_signature(&plan));
+    let old = storage.load_episodes(current_id).await.unwrap();
+    assert_eq!(
+        old[0].close_reason(),
+        Some(crate::episode::EpisodeCloseReason::HardBoundary)
+    );
+    let guard = agent.lock().await;
+    assert!(guard.episodes_snapshot().unwrap().is_empty());
+    guard.goal.set("new plan goal").await.unwrap();
+    assert!(storage.current_goal(next).await.unwrap().is_some());
+    assert!(storage.current_goal(current_id).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -9455,6 +9782,257 @@ async fn resume_session_storage_failure_preserves_all_runtime_owners() {
     );
 }
 
+async fn active_session_with_saved_source(
+    root: &Path,
+) -> (Storage, SessionId, crate::storage::SavedPlanSummary) {
+    let (storage, current) = storage_with_active_session(root).await;
+    let source = storage
+        .start_session(root, "codex", "test-model", ReasoningSelection::default())
+        .await
+        .unwrap();
+    let plan = storage
+        .save_plan_to_library(source, None, &sample_plan("From library"), None)
+        .await
+        .unwrap();
+    storage
+        .mark_session_status(source, SessionStatus::Completed)
+        .await
+        .unwrap();
+    (storage, current, plan)
+}
+
+#[tokio::test]
+async fn saved_plan_source_resume_rejects_failed_writes_before_the_session_switch() {
+    for trigger in [
+        "CREATE TRIGGER reject_resume BEFORE INSERT ON transcript_blocks
+         BEGIN SELECT RAISE(ABORT, 'private source marker'); END",
+        "CREATE TRIGGER reject_resume BEFORE UPDATE OF source_plan_id ON sessions
+         WHEN NEW.source_plan_id IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'private source marker'); END",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (storage, old, plan) = active_session_with_saved_source(dir.path()).await;
+        let target = plan.source_session_id.unwrap();
+        let mut tx = storage.begin_write().await.unwrap();
+        sqlx::query(trigger).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        let deps = runtime_action_deps(
+            &storage,
+            dir.path(),
+            old,
+            Arc::new(Mutex::new(authorized_codex_store())),
+            sender.clone(),
+        );
+        let mut tasks = TaskController::new(sender);
+        let mut app = app();
+        app.set_session_identity(old, "Current", "");
+        app.transcript.push(TranscriptItem::UserMessage {
+            text: "keep me".into(),
+        });
+        app.plan = sample_plan("Dirty working copy");
+        *deps.plan_store.lock().await = app.plan.clone();
+        app.modal = Some(ModalKind::Picker(
+            crate::tui::event::PickerModal::PlanOpenChoice { plan, cursor: 1 },
+        ));
+        let mut current = old;
+        let mut signatures = zero_signatures();
+        handle_runtime_action(
+            AppAction::Picker(PickerAction::PlanOpenChoiceSubmit),
+            &mut app,
+            &mut tasks,
+            deps.clone(),
+            &mut PersistenceCommandState {
+                current_session_id: &mut current,
+                signatures: &mut signatures,
+            },
+        )
+        .await;
+        assert_eq!(current, old);
+        assert_eq!(*deps.active_session_id.lock().await, Some(old));
+        assert_eq!(app.session.id, Some(old));
+        assert_eq!(app.active_mode(), AgentMode::Coding);
+        assert_eq!(app.plan.title, "Dirty working copy");
+        assert_eq!(*deps.plan_store.lock().await, app.plan);
+        assert!(app.modal.is_none());
+        assert!(matches!(app.transcript.last(),
+            Some(TranscriptItem::CommandOutput { kind: CommandOutputKind::Error, text })
+                if text.contains("/doctor") && !text.contains("private source marker")
+        ));
+        let saved = storage.load_session_snapshot(old).await.unwrap().unwrap();
+        assert_eq!(saved.summary.status, SessionStatus::Active);
+        if trigger.contains("source_plan_id") {
+            assert_eq!(saved.plan, app.plan);
+        } else {
+            assert_eq!(signatures, zero_signatures());
+        }
+        let source = storage.session_summary(target).await.unwrap().unwrap();
+        assert_eq!(source.status, SessionStatus::Completed);
+        assert!(source.source_plan_id.is_none());
+        assert!(!storage.is_session_live(target).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn saved_plan_source_resume_validates_the_already_active_source_without_resetting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, old, mut stale) = active_session_with_saved_source(dir.path()).await;
+    let saved = storage
+        .save_plan_to_library(old, None, &sample_plan("Earlier copy"), None)
+        .await
+        .unwrap();
+    let mut current = old;
+    let mut app = app();
+    app.set_session_identity(old, "Working", "");
+    app.plan = sample_plan("Keep my unsaved edits");
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut current,
+        signatures: &mut zero_signatures(),
+    };
+    stale.source_session_id = Some(old);
+    open_saved_plan(
+        stale,
+        PlanOpenMode::ResumeSourceSession,
+        &mut app,
+        persistence_deps(&storage, dir.path(), old),
+        &mut state,
+    )
+    .await
+    .unwrap_err();
+    assert!(app.session.saved_plan_id.is_none());
+    assert_eq!(app.active_mode(), AgentMode::Coding);
+    assert!(
+        storage
+            .session_summary(old)
+            .await
+            .unwrap()
+            .unwrap()
+            .source_plan_id
+            .is_none()
+    );
+    let saved_id = saved.id;
+    open_saved_plan(
+        saved,
+        PlanOpenMode::ResumeSourceSession,
+        &mut app,
+        persistence_deps(&storage, dir.path(), old),
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(current, old);
+    assert_eq!(app.plan.title, "Keep my unsaved edits");
+    assert_eq!(app.session.saved_plan_id, Some(saved_id));
+    assert_eq!(
+        storage
+            .session_summary(old)
+            .await
+            .unwrap()
+            .unwrap()
+            .source_plan_id,
+        Some(saved_id)
+    );
+    assert_eq!(app.active_mode(), AgentMode::Planning);
+}
+
+#[tokio::test]
+async fn saved_plan_source_resume_reports_unreadable_results_after_a_successful_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, old, plan) = active_session_with_saved_source(dir.path()).await;
+    let source = plan.source_session_id.unwrap();
+    let mut tx = storage.begin_write().await.unwrap();
+    sqlx::query(
+        "INSERT INTO recovery_points
+         (id, project_path, repository_path, worktree_path, baseline_ref, source_index_tree, state, created_at_ms, updated_at_ms)
+         VALUES ('broken-child', 'project', 'repo', 'other', 'base', 'tree', 'ready', 1, 1)",
+    ).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO subagent_checkouts
+         (recovery_id, session_id, batch_id, task_id, agent, needs_json, slot, setup)
+         VALUES ('broken-child', ?, 'batch', '1', 'agent', 'invalid', 1, 'ready')",
+    )
+    .bind(source.as_i64())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let mut app = app();
+    let mut current = old;
+    let mut deps = persistence_deps(&storage, dir.path(), old);
+    deps.session_store = Arc::new(Mutex::new(authorized_codex_store()));
+    let saved_id = plan.id;
+    open_saved_plan(
+        plan,
+        PlanOpenMode::ResumeSourceSession,
+        &mut app,
+        deps,
+        &mut PersistenceCommandState {
+            current_session_id: &mut current,
+            signatures: &mut zero_signatures(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(current, source);
+    assert_eq!(app.session.id, Some(source));
+    assert_eq!(app.active_mode(), AgentMode::Planning);
+    assert_eq!(app.session.saved_plan_id, Some(saved_id));
+    assert!(matches!(app.transcript.last(),
+        Some(TranscriptItem::CommandOutput { kind: CommandOutputKind::Error, text })
+            if text.contains("resumed") && text.contains("/doctor") && !text.contains("line 1 column")
+    ));
+}
+
+#[tokio::test]
+async fn refused_saved_plan_source_resume_leaves_the_current_persona_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, old) = storage_with_active_session(dir.path()).await;
+    let source = storage
+        .start_session(
+            dir.path(),
+            "codex",
+            "test-model",
+            ReasoningSelection::default(),
+        )
+        .await
+        .unwrap();
+    let saved = storage
+        .save_plan_to_library(source, None, &sample_plan("Source"), None)
+        .await
+        .unwrap();
+    // The picker was already open when a different client forgot the source.
+    assert_eq!(
+        storage.forget_session(dir.path(), source).await.unwrap(),
+        ForgetSessionOutcome::Forgotten
+    );
+    let deps = persistence_deps(&storage, dir.path(), old);
+    let agent = deps.agent.clone();
+    let mut current = old;
+    let mut app = app();
+    app.set_session_identity(old, "Current", "");
+    open_saved_plan(
+        saved,
+        PlanOpenMode::ResumeSourceSession,
+        &mut app,
+        deps,
+        &mut PersistenceCommandState {
+            current_session_id: &mut current,
+            signatures: &mut zero_signatures(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(current, old);
+    assert_eq!(app.session.id, Some(old));
+    assert!(app.session.saved_plan_id.is_none());
+    assert_eq!(app.view, View::Agent);
+    assert_eq!(app.active_mode(), AgentMode::Coding);
+    assert_eq!(
+        agent.lock().await.active_persona().builtin(),
+        Some(AgentMode::Coding)
+    );
+}
+
 #[tokio::test]
 async fn saved_plan_source_resume_restores_source_session_and_tracks_plan() {
     let temp_dir = tempfile::TempDir::new().unwrap();
@@ -9533,6 +10111,23 @@ async fn saved_plan_source_resume_restores_source_session_and_tracks_plan() {
     .await
     .unwrap();
 
+    assert_eq!(
+        storage
+            .session_summary(source_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .source_plan_id,
+        Some(saved_id)
+    );
+    assert_eq!(
+        storage
+            .session_agent_mode(source_id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("planning")
+    );
     assert_eq!(*state.current_session_id, source_id);
     assert_eq!(app.session.saved_plan_id, Some(saved_id));
     assert_eq!(app.view, View::Plan);

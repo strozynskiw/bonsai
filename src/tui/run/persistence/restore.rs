@@ -72,7 +72,28 @@ pub(in crate::tui) async fn resume_session_or_reopen(
     state: &mut PersistenceCommandState<'_>,
     other_checkout: OtherCheckout,
 ) -> Result<()> {
+    resume_session_inner(session_id, app, deps, state, other_checkout, None).await
+}
+
+pub(in crate::tui::run) async fn resume_session_inner(
+    session_id: SessionId,
+    app: &mut AppState,
+    deps: PersistenceCommandDeps<'_>,
+    state: &mut PersistenceCommandState<'_>,
+    other_checkout: OtherCheckout,
+    source_plan: Option<SavedPlanId>,
+) -> Result<()> {
     if session_id == *state.current_session_id {
+        if let Some(plan_id) = source_plan {
+            anyhow::ensure!(
+                app.session.id == Some(session_id),
+                "The active session changed. Reopen /plans to refresh the list."
+            );
+            return deps
+                .storage
+                .resume_current_plan_source(session_id, plan_id)
+                .await;
+        }
         push_command_message(
             app,
             CommandOutputKind::Status,
@@ -114,28 +135,44 @@ pub(in crate::tui) async fn resume_session_or_reopen(
     }
     let prepared = PreparedResume::prepare(snapshot, provider, &deps).await?;
     // Invalid, unauthorized or live requests must not flush the outgoing session.
-    persist_changed_snapshots(
+    let mut outgoing = deps.agent.lock().await;
+    anyhow::ensure!(
+        !outgoing.has_active_subagent_runs(),
+        "Wait for running subagents to finish or cancel them before switching sessions."
+    );
+    snapshot::persist_required_snapshot(
         deps.storage,
         *state.current_session_id,
         app,
-        deps.agent.clone(),
+        &mut outgoing,
         state.signatures,
     )
-    .await;
+    .await
+    .map_err(|_| anyhow::anyhow!(UiError::session_save_reason()))?;
     if !switch_resume_session(
         &prepared,
         app,
         &deps,
         *state.current_session_id,
         outgoing_status,
+        source_plan,
     )
     .await?
     {
         return Ok(());
     }
+    drop(outgoing);
     prepared.install(app, &deps, state).await;
-    if let Some(notice) = crate::recovery::open_results_notice(deps.storage, session_id).await? {
-        push_command_message(app, CommandOutputKind::Status, &notice);
+    // The switch has committed. An optional notice must not turn it into a
+    // failed resume or prevent the caller from installing the plan persona.
+    match crate::recovery::open_results_notice(deps.storage, session_id).await {
+        Ok(Some(notice)) => push_command_message(app, CommandOutputKind::Status, &notice),
+        Ok(None) => {}
+        Err(_) => push_command_message(
+            app,
+            CommandOutputKind::Error,
+            "Session resumed. Could not check unapplied subagent results. Run /doctor and bonsai recovery list.",
+        ),
     }
     Ok(())
 }
@@ -389,6 +426,7 @@ async fn switch_resume_session(
     deps: &PersistenceCommandDeps<'_>,
     current_session_id: SessionId,
     outgoing_status: SessionStatus,
+    source_plan: Option<SavedPlanId>,
 ) -> Result<bool> {
     let session_id = prepared.snapshot.summary.id;
     let selection = crate::storage::SessionRunSelection::new(
@@ -404,6 +442,7 @@ async fn switch_resume_session(
             deps.project_root,
             outgoing_status,
             &selection,
+            source_plan,
         )
         .await?;
     let error = match outcome {
@@ -645,7 +684,8 @@ pub(in crate::tui::run) async fn rotate_persisted_session(
     project_root: &std::path::Path,
     app: &AppState,
     boundary: Option<&crate::episode::Episode>,
-) -> Result<SessionId> {
+    initial_plan: Option<&crate::storage::SavedPlanSnapshot>,
+) -> Result<(SessionId, String)> {
     let selection =
         crate::storage::SessionRunSelection::new(&app.provider, &app.model, app.reasoning);
     storage
@@ -659,8 +699,28 @@ pub(in crate::tui::run) async fn rotate_persisted_session(
                 reason: app.session.terminal_reason,
                 boundary,
             },
+            initial_plan,
         )
         .await
+}
+
+/// Reset live ownership only after the replacement has committed.
+pub(in crate::tui::run) async fn install_rotated_agent(
+    agent: &mut Agent,
+    storage: &Storage,
+    next_id: SessionId,
+    cache_key: &str,
+) {
+    agent.clear().await;
+    agent.clear_episodes_for_session_rotation();
+    if let Some(service) = agent.interaction() {
+        service.clear_session_rules();
+    }
+    agent.set_conversation_cache_key(cache_key);
+    agent.set_execution_lane(crate::agent::ExecutionLane::parent(next_id.to_string()));
+    if let Err(error) = agent.goal.bind(storage.clone(), next_id).await {
+        tracing::error!(%error, "failed to attach new session goal");
+    }
 }
 
 pub(in crate::tui::run) fn terminal_session_status(status: &SessionStatus) -> SessionStatus {
