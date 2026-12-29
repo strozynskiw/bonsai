@@ -193,6 +193,32 @@ async function check() {
     await page.keyboard.press('Escape');
     await page.locator('#conversation').waitFor();
     assert.equal(await page.inputValue('#message'), 'Keep this draft');
+    // A long script and its wrapped risk explanation must leave both
+    // decisions in reach, even with the chat search open.
+    await page.setViewportSize({width:320,height:680});
+    await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
+    await page.fill('#message', 'showcase resync log');
+    await page.press('#message', 'Enter');
+    const approval = page.locator('#approval');
+    await approval.locator('.question').waitFor();
+    for (const find of [false, true]) {
+      if (find) {
+        await page.press('#chat-menu-open', 'Enter');
+        await page.press('#chat-search', 'Enter');
+        await page.locator('#chat-find').waitFor();
+      }
+      assert.ok(await approval.evaluate(panel => {
+        const preview = panel.querySelector('pre.target');
+        const buttons = panel.querySelectorAll('.actions > button');
+        return preview.clientHeight >= 44 && preview.scrollHeight > preview.clientHeight &&
+          buttons.length === 2 && [...buttons].every(button => {
+            const box = button.getBoundingClientRect();
+            return box.height >= 44 && box.bottom <= panel.getBoundingClientRect().bottom;
+          });
+      }), 'Keep the command and both decisions visible at Larger text with Find ' + (find ? 'open' : 'closed'));
+    }
+    await approval.getByRole('button', {name:'Deny', exact:true}).press('Enter');
+    await approval.waitFor({state:'hidden'});
     console.log('PASS chat typography, code copy, change summary, run details, review and draft');
   } finally { await browser.close(); }
 }

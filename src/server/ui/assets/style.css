@@ -1746,6 +1746,16 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .prompt { padding: 14px; }
   .approval { padding: 12px 12px 6px; margin-bottom: 8px; border-radius: 14px; }
   .approval .prompt { gap: 8px; }
+  /* Fit the command above its reason and decisions. A queue needs
+     the whole card to scroll, as on short screens. */
+  @media (height > 450px) {
+    .approval:has(pre.target + .question):has(.queue[hidden]) {
+      display: grid;
+      & .pending { display: grid; min-height: 0; }
+      & .prompt { min-height: 0; }
+      & .target { min-height: 44px; }
+    }
+  }
   .approval .target .stats:has(+ .file), .approval .target .stats + .file { display: inline; }
   .approval .target .stats + .file { margin-left: 1em; }
   .approval .actions > .button.quiet { color: var(--text); border: 1px solid var(--border); }
