@@ -223,11 +223,12 @@ Parallel finished 44% sooner in this pair and used 69% more uncached
 input. One pair with two incomplete results cannot justify changing
 the experimental status.
 
-#### Two more runs of the same importer
+#### Four more pairs on the same importer
 
-We kept the starting tree, grader, model, effort, approval policy and shell
-network restrictions fixed. On 72d8ad0 solo ran first. On 41ab3bd parallel
-ran first. Waiting is included in elapsed time and can overlap other work.
+The starting tree, grader, model, effort, approval policy and shell
+network restrictions stayed fixed. We alternated which mode ran first.
+Solo went first on 72d8ad0 and eb8d8b3. Elapsed time includes any
+waits, which can overlap other work.
 
 | Build | Mode | Elapsed (s) | Wait (s) | Requests | Cached input | Uncached input | Output | Visible | Hidden | Reverts caught by assertion |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -235,6 +236,10 @@ ran first. Waiting is included in elapsed time and can overlap other work.
 | 72d8ad0 | Parallel | 187.048 | 15.304 | 65 | 384,722 | 45,641 | 9,269 | 17 | 114/115 | 6/6 |
 | 41ab3bd | Parallel | 127.435 | 27.573 | 35 | 205,175 | 40,893 | 9,201 | 23 | 115/115 | 6/6 |
 | 41ab3bd | Solo | 206.741 | 26.314 | 21 | 230,806 | 18,112 | 6,534 | 17 | 115/115 | 6/6 |
+| eb8d8b3 | Solo | 208.287 | 7.773 | 27 | 336,370 | 19,766 | 7,284 | 21 | 115/115 | 6/6 |
+| eb8d8b3 | Parallel | 148.430 | 55.109 | 38 | 226,626 | 39,068 | 9,451 | 21 | 115/115 | 4/6 |
+| 3939986 | Parallel | 158.195 | 46.171 | 40 | 260,544 | 42,751 | 9,722 | 27 | 115/115 | 6/6 |
+| 3939986 | Solo | 206.491 | 5.856 | 27 | 313,596 | 18,961 | 7,492 | 21 | 115/115 | 6/6 |
 
 On 72d8ad0 two research agents inspected the same components as the planner.
 Planning took 69.165 seconds, review 4.073 and execution 113.809. The parallel
@@ -249,7 +254,22 @@ four earlier task checks as out of date and passed the final project check.
 Both clean exports passed the full rubric and Chrome keyboard tests for
 CSV, JSONL, retries, malformed input, escaping and invalid headers.
 
-**Keep parallel work experimental.** The third parallel run finished 38%
-sooner but used 2.26 times the uncached input. The first two pairs show why
-one successful run cannot establish equal reliability. The subscription
-reported token counts without a monetary cost.
+On eb8d8b3 the workers ran the Python and JavaScript checks separately.
+Planning took 20.209 seconds, review 4.667 and execution 123.552.
+Both exports passed the public tests, hidden cases and Chrome exercises.
+Reverting each component separately exposed a gap. Two parallel tests
+crashed on the old report builders before reaching their assertions,
+so only solo passed the full rubric.
+
+On 3939986 both modes received guidance to separate crashes from wrong
+answers in new regression tests. Planning took 19.016 seconds, review
+3.115 and execution 136.064. Both exports passed the full rubric and
+Chrome exercises. The parallel workers edited all six test files before
+their corresponding implementations. Solo edited all six afterwards.
+
+**Keep parallel work experimental.** Parallel finished 23% sooner in the
+latest pair but used 2.25 times the uncached input. Across all five
+pairs, two parallel and four solo exports passed the full rubric.
+The builds changed between pairs. These runs cannot establish that the
+guidance caused the improvement. The subscription reported token counts
+without a monetary cost.
