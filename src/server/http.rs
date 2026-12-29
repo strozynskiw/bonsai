@@ -1934,6 +1934,7 @@ mod contract_tests {
             blocked: None,
             builds_on: Vec::new(),
             conflicts: Vec::new(),
+            replay_differs: false,
             continues: None,
         };
         let mut preview = serde_json::to_value(preview).unwrap();

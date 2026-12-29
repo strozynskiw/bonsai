@@ -82,6 +82,58 @@ async fn finish_preview_revalidates_current_inputs_without_rewriting_history() {
     assert!(unrelated.get("check_summary").is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn finish_distinguishes_the_worktree_from_the_replayed_commit() {
+    use crate::verification::test_utils::observed_check;
+
+    let home = tempfile::TempDir::new().unwrap();
+    let h = fork_tests::fork_fixture(home.path()).await;
+    let id = h.f.id;
+    let root = h.f.db.project_path();
+    init_git(root);
+    h.api.0.pool.release_idle(id).await.unwrap();
+    h.post(
+        &format!("/sessions/{id}/resume"),
+        json!({"request_id":"isolated","isolation":"worktree"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let worktree = h.api.0.pool.worktree(id).unwrap().canonicalize().unwrap();
+    std::fs::write(worktree.join("change.md"), "proposed").unwrap();
+    let saved =
+        vec![observed_check(&worktree, &worktree, "python3 -B -m unittest", "passed").await];
+    let db = &h.f.db.storage;
+    db.replace_verification_runs_snapshot(id, &saved)
+        .await
+        .unwrap();
+
+    let path = format!("/sessions/{id}/finish");
+    // A different HEAD with the same files, plus a local edit outside the
+    // proposed commit, does not invalidate the worktree result.
+    git(root, &["commit", "--allow-empty", "-qm", "move tip"]);
+    std::fs::write(root.join("extra.md"), "other work").unwrap();
+    let (status, same) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(same["source"], "worktree");
+    assert_eq!(same["check_summary"], "last check passed");
+
+    git(root, &["add", "extra.md"]);
+    git(root, &["commit", "-qm", "additional input"]);
+    let (status, changed) = answer(h.get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        changed["check_summary"],
+        "Commit unverified · Worktree only · last check passed"
+    );
+    assert_ne!(same["revision"], changed["revision"]);
+    assert_eq!(db.load_verification_runs(id).await.unwrap(), saved);
+    assert!(!worktree.join("extra.md").exists());
+}
+
 #[tokio::test]
 async fn finishing_needs_trust_and_workspace_grants_and_commits_once() {
     let h = HttpFixture::new().await;

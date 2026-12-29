@@ -88,6 +88,12 @@ impl Replay {
         })
     }
 
+    /// Compare the actual files, not branch names or commit IDs. Replaying
+    /// the change may add new files or leave out the user's original edits.
+    fn replay_differs(&self) -> bool {
+        !matches!(&self.merged, MergeTree::Merged(tree) if tree == &self.result_tree)
+    }
+
     /// Names everything the commit depends on. The user's current edits are
     /// not part of it: they may keep working while they decide.
     fn revision(&self) -> String {
@@ -210,6 +216,7 @@ pub(crate) async fn preview_worktree(
     Ok(FinishPreview {
         source: FinishSource::Worktree,
         revision: replay.revision(),
+        replay_differs: replay.replay_differs(),
         // It cannot go anywhere else when it builds on what is only there.
         blocked: replay.blocked().map(|reason| match &continues {
             Some(session) if session.blocked.is_none() => format!(
@@ -256,6 +263,7 @@ async fn continuation(
     Ok(Some(Continuation {
         branch: branch.to_string(),
         revision: onto.revision(),
+        replay_differs: onto.replay_differs(),
         blocked,
     }))
 }

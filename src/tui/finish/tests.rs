@@ -22,6 +22,7 @@ pub(crate) fn preview() -> FinishPreview {
         blocked: None,
         builds_on: Vec::new(),
         conflicts: Vec::new(),
+        replay_differs: false,
         continues: None,
     }
 }
@@ -156,6 +157,7 @@ fn more_work_goes_to_the_branch_the_session_made() {
     worktree.continues = Some(Continuation {
         branch: "fix/a".into(),
         revision: "r1-a".into(),
+        replay_differs: false,
         blocked: None,
     });
     let mut form = FinishForm::loading(1, "Loading…");

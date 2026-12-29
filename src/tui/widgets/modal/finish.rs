@@ -139,7 +139,7 @@ pub(super) fn finish_layout(form: &FinishForm, inner_width: u16) -> Layout {
             vec![modal_subtitle(format!(
                 "{} · {}",
                 change_summary(draft),
-                form.checks
+                draft.preview.check_summary(draft.continues(), &form.checks)
             ))],
             commit_body(draft, width),
         ),
@@ -569,6 +569,55 @@ mod tests {
     use super::{checks_text, finish_layout};
     use crate::finish::Checks;
     use crate::tui::finish::{FinishInput, Side, tests::conflicted_form};
+
+    #[tokio::test]
+    async fn finish_scopes_checks_to_the_selected_branch() {
+        use crate::recovery::{
+            RecoveryMode, RecoveryWorkspace, preview_worktree, recovery_fixture,
+        };
+        use crate::util::git::run_git_stdout;
+
+        let (_home, storage, root) = recovery_fixture().await;
+        let workspace = RecoveryWorkspace::prepare(
+            storage.clone(),
+            &root,
+            RecoveryMode::Worktree,
+            crate::tool::ApprovalLevel::Ask,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        std::fs::write(workspace.execution_path().join("feature.txt"), "added").unwrap();
+        // A prior branch holds the same files as the initial workspace.
+        // Saving against the project's HEAD drops the user's original edits.
+        run_git_stdout(workspace.execution_path(), &["branch", "prior"])
+            .await
+            .unwrap();
+        let preview = preview_worktree(&storage, workspace.id(), "Add feature", Some("prior"))
+            .await
+            .unwrap();
+        let mut form = crate::tui::finish::tests::form(preview);
+        for checks in [
+            "1/1 checks passed",
+            "0/1 passed · blocked",
+            "0/1 passed · failed",
+        ] {
+            form.checks = checks.into();
+            for differs in [false, true, true] {
+                let (header, _, _) = finish_layout(&form, 36);
+                let text = header[0].to_string();
+                assert!(text.contains(checks), "{text}");
+                assert_eq!(
+                    text.contains("Commit unverified · Worktree only"),
+                    differs,
+                    "{text}"
+                );
+                form.input(FinishInput::SwitchBranch);
+            }
+        }
+        form.input(FinishInput::SwitchBranch);
+        assert!(form.input(FinishInput::Commit(false)).is_some());
+    }
 
     #[test]
     fn an_update_identifies_the_target_repository_and_actual_base() {

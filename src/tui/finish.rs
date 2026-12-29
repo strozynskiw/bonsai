@@ -258,7 +258,7 @@ impl CommitDraft {
     }
 
     /// The session's own branch, when that is where the commit goes.
-    fn continues(&self) -> Option<&Continuation> {
+    pub(crate) fn continues(&self) -> Option<&Continuation> {
         self.preview
             .continues
             .as_ref()

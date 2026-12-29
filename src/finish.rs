@@ -94,10 +94,29 @@ pub(crate) struct FinishPreview {
     /// Files the worktree changed that already held the user's uncommitted
     /// edits when it started. Those edits stay out of the commit.
     pub builds_on: Vec<String>,
+    /// The replay onto the current tip cannot establish the same files as
+    /// the worktree. A new branch starts from this tip too.
+    #[serde(skip)]
+    pub replay_differs: bool,
     /// The branch a worktree committed to before, when it is not the one
     /// checked out here.
     #[serde(skip)]
     pub continues: Option<Continuation>,
+}
+
+impl FinishPreview {
+    /// Scope check evidence to the files that were actually verified.
+    pub(crate) fn check_summary<'a>(
+        &self,
+        continuation: Option<&Continuation>,
+        checks: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
+        if continuation.map_or(self.replay_differs, |branch| branch.replay_differs) {
+            format!("Commit unverified · Worktree only · {checks}").into()
+        } else {
+            checks.into()
+        }
+    }
 }
 
 /// Another commit on a branch the session made earlier.
@@ -106,6 +125,8 @@ pub(crate) struct Continuation {
     pub branch: String,
     /// As [`FinishPreview::revision`], for a commit to this branch.
     pub revision: String,
+    /// As [`FinishPreview::replay_differs`], for this branch alone.
+    pub replay_differs: bool,
     /// Why this branch cannot take the change.
     pub blocked: Option<String>,
 }
@@ -431,6 +452,7 @@ pub(crate) async fn preview(
         blocked: checkout.blocked().await?,
         builds_on: Vec::new(),
         conflicts: Vec::new(),
+        replay_differs: false,
         continues: None,
         revision: snapshot.revision,
         branch: checkout.branch,

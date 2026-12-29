@@ -178,10 +178,10 @@ pub(super) async fn finish_preview(context: SessionRequest) -> Result<Response> 
         Err(error) => return Err(pool_failure(error)),
     };
     let checks = finish_check_summary(api, context.sid, preview.source).await;
-    let mut value = serde_json::to_value(preview).map_err(|_| Failure::internal())?;
+    let mut value = serde_json::to_value(&preview).map_err(|_| Failure::internal())?;
     value["session_id"] = json!(context.sid.as_i64());
     match checks {
-        Ok(Some(label)) => value["check_summary"] = json!(label),
+        Ok(Some(label)) => value["check_summary"] = json!(preview.check_summary(None, &label)),
         Ok(None) => {}
         Err(_) => value["check_summary"] = json!("checks unverified"),
     }
