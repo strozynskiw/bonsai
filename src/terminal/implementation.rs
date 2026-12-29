@@ -2008,14 +2008,15 @@ mod tests {
         let started = registry
             .start(
                 "/bin/sh",
-                "trap 'printf interrupted; exit 130' INT; printf ready; sleep 30",
+                "trap 'printf interrupted; exit 130' INT; printf ready; read -r line",
                 Path::new("/"),
                 60,
                 None,
             )
             .await
             .expect("PTY fixture should start");
-        // Before the trap is set, Ctrl-C would end the shell without a word.
+        // Block in the shell's read builtin. Starting an external command
+        // after the ready marker races Ctrl-C with setting up the child.
         let ready = async {
             while !registry
                 .snapshot(&started.id)
@@ -2038,7 +2039,8 @@ mod tests {
             .await
             .expect("PTY fixture should remain registered");
 
-        assert!(finished.status.is_finished(), "{finished:?}");
+        assert_eq!(finished.status, TerminalStatus::Failed, "{finished:?}");
+        assert_eq!(finished.exit_code, Some(130), "{finished:?}");
         assert!(finished.tail.contains("interrupted"), "{}", finished.tail);
     }
 
