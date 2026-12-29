@@ -169,26 +169,28 @@ mod tests {
         );
     }
 
-    #[test]
+    const LOCKED: &[u8] = b"locked\n";
+
+    #[tokio::test]
     #[ignore = "child process used by startup_lock_excludes_other_processes"]
-    fn startup_lock_child() {
+    async fn startup_lock_child() {
+        use std::io::{Read, Write};
+
         let database = std::env::var_os("BONSAI_TEST_STARTUP_LOCK_DB").unwrap();
-        let ready = std::env::var_os("BONSAI_TEST_STARTUP_LOCK_READY").unwrap();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async {
-            let _guard = StartupLock::acquire(Path::new(&database)).await.unwrap();
-            std::fs::write(ready, []).unwrap();
-            // The parent terminates this process, exercising OS lock release
-            // even when Rust destructors do not run.
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        });
+        let _guard = StartupLock::acquire(Path::new(&database)).await.unwrap();
+        std::io::stderr().write_all(LOCKED).unwrap();
+        // Keep the lock until killed. If the parent dies first, EOF releases us.
+        assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
     }
 
     #[tokio::test]
     async fn startup_lock_excludes_other_processes() {
+        use std::process::Stdio;
+
+        use tokio::io::AsyncReadExt;
+
         let home = tempfile::tempdir().unwrap();
         let database = home.path().join("state.db");
-        let ready = home.path().join("ready");
         let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -196,32 +198,40 @@ mod tests {
                 "--ignored",
             ])
             .env("BONSAI_TEST_STARTUP_LOCK_DB", &database)
-            .env("BONSAI_TEST_STARTUP_LOCK_READY", &ready)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !ready.exists() {
-                assert!(
-                    child.try_wait().unwrap().is_none(),
-                    "lock child exited early"
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+
+        // Child::wait closes stdin. Keep it open through the forced exit so
+        // only the OS can release the lock, even if the parent is descheduled.
+        let _keep_alive = child.stdin.take().unwrap();
+        let mut signal = [0; LOCKED.len()];
+        let ready = tokio::time::timeout(
+            Duration::from_secs(30),
+            child.stderr.take().unwrap().read_exact(&mut signal),
+        )
+        .await;
+        if !matches!(ready, Ok(Ok(_))) || signal.as_slice() != LOCKED {
+            let _ = child.kill().await;
+            panic!("startup lock child did not signal ownership: {ready:?}, {signal:?}");
+        }
+
+        let blocked = StartupLock::acquire_with_timeout(&database, Duration::from_millis(50)).await;
         assert!(
-            StartupLock::acquire_with_timeout(&database, Duration::from_millis(50))
-                .await
+            child.try_wait().unwrap().is_none(),
+            "lock child exited early"
+        );
+        child.start_kill().unwrap();
+        assert!(!child.wait().await.unwrap().success());
+        assert!(
+            blocked
                 .unwrap_err()
                 .to_string()
                 .contains("Timed out waiting")
         );
-        child.kill().await.unwrap();
-        child.wait().await.unwrap();
         let _reopened = StartupLock::acquire(&database).await.unwrap();
     }
 }

@@ -12667,37 +12667,45 @@ async fn shutdown_drain_reports_a_panicking_spawn_at_error_level() {
 #[tokio::test(start_paused = true)]
 async fn shutdown_drain_stays_bounded_when_a_spawn_ignores_cancellation() {
     let mut spawns = tokio::task::JoinSet::new();
-    // `spawn_blocking` work cannot be cancelled by `abort`, so the drain can
-    // only end at its own deadline. The body parks on a channel the test
-    // releases afterwards, keeping runtime shutdown prompt on the green path
-    // and making a wrong "wait for the spawn" drain hang rather than pass.
+    // An abort can cancel a queued blocking job. Wait for its body to start
+    // so this test always exercises the deadline, never the cancellation log.
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     spawns.spawn_blocking(move || {
+        started_tx.send(()).expect("signal blocking task start");
         let _ = release_rx.recv();
     });
+    started_rx.await.expect("blocking task started");
     spawns.abort_all();
 
-    let drain_task = tokio::spawn(async move {
-        drain_background_spawns(&mut spawns).await;
-    });
-    // Let the drain start and register its deadline timer before the clock
-    // jumps; the auto-advance alone does not fire it while a blocking task is
-    // in flight.
-    tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(3)).await;
-    // The deadline now fired; give the woken drain task the polls it needs to
-    // observe the elapsed timeout and drop the set.
-    for _ in 0..4 {
-        tokio::task::yield_now().await;
+    {
+        let mut drain = std::pin::pin!(drain_background_spawns(&mut spawns));
+        assert!(futures::poll!(&mut drain).is_pending());
+        // A running blocking task prevents auto-advance. Register a second
+        // timer beyond the two-second deadline and wait for timer delivery
+        // after advancing, rather than assuming a fixed number of yields.
+        tokio::join!(
+            biased;
+            tokio::time::sleep(Duration::from_millis(2500)),
+            tokio::time::advance(Duration::from_secs(3)),
+        );
+        assert!(
+            futures::poll!(&mut drain).is_ready(),
+            "the drain must stop at its deadline while the blocking task is parked"
+        );
     }
 
-    let drained = drain_task.is_finished();
-    drop(release_tx);
-    assert!(
-        drained,
-        "the drain must stop at its deadline instead of waiting for a spawn that ignores cancellation"
+    assert_eq!(
+        spawns.len(),
+        1,
+        "the running task must still be outstanding"
     );
-    drain_task.abort();
+    drop(release_tx);
+    spawns
+        .join_next()
+        .await
+        .expect("blocking task present")
+        .expect("blocking task finished normally");
 }
 
 #[test]
