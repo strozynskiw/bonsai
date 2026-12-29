@@ -87,6 +87,9 @@ install_linux_app() (
   [[ -x "$binary" && -x "$agent" ]] || die "incomplete Bonsai app"
   mkdir -p "$INSTALL_DIR"
   lib="$(cd "$INSTALL_DIR/.." && pwd -P)/lib/bonsai-desktop"
+  # Reject both directory destinations before replacing either executable.
+  [[ ! -d "$INSTALL_DIR/bonsai-desktop" ]] || die "$INSTALL_DIR/bonsai-desktop is a directory"
+  [[ ! -d "$lib/bonsai-agent" ]] || die "$lib/bonsai-agent is a directory"
   mkdir -p "$lib"
   # Stage each file on the same filesystem as its destination. Preserve the
   # prior helper until the new shell has been installed successfully.

@@ -298,7 +298,8 @@ main() {
 
   mkdir -p "$INSTALL_DIR" || die "could not create $INSTALL_DIR"
   chmod 0755 "$binary"
-  # Replace via rename so a running bonsai is never a half-written file.
+  # mv treats directories (including links to them) as containers.
+  [ ! -d "$INSTALL_DIR/bonsai" ] || die "$INSTALL_DIR/bonsai is a directory"
   mv -f "$binary" "$INSTALL_DIR/bonsai" \
     || die "could not install into $INSTALL_DIR (try BONSAI_INSTALL_DIR=...)"
 

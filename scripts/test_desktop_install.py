@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Exercise local installer paths without touching the user's installation."""
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -94,6 +97,58 @@ class DesktopInstallTests(unittest.TestCase):
                 self.assertFalse((Path(env["HOME"]) / "fetched").exists())
                 self.assertFalse(self.bin.exists())
 
+    def test_cli_upgrade_never_installs_inside_an_existing_directory(self):
+        # Exercise the actual final move with local, checksummed fixture bytes.
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "curl").write_text("""#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do url="$1"; shift; done
+cp "$FIXTURE/${url##*/}" "$2"
+""")
+        (tools / "curl").chmod(0o755)
+        archive = self.root / "cli.tar.gz"
+        with tarfile.open(archive, "w:gz") as package:
+            package.add(self.agent, arcname="bonsai")
+        asset = {
+            "archive": archive.name,
+            "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "binary_sha256": hashlib.sha256(self.agent.read_bytes()).hexdigest(),
+        }
+        assets = [dict(asset, target=f"{arch}-{system}")
+                  for arch in ("aarch64", "x86_64") for system in ("apple-darwin", "unknown-linux-gnu")]
+        (self.root / "release-manifest.json").write_text(json.dumps({"assets": assets}, separators=(",", ":")))
+        for kind in ("fresh", "upgrade", "directory", "link"):
+            with self.subTest(kind=kind):
+                folder = self.bin / kind
+                folder.mkdir(parents=True)
+                dest = folder / "bonsai"
+                if kind == "upgrade":
+                    dest.write_text("previous")
+                if kind in ("directory", "link"):
+                    if kind == "link":
+                        target = self.root / "other"
+                        target.mkdir()
+                        dest.symlink_to(target, target_is_directory=True)
+                    else:
+                        dest.mkdir()
+                    (dest / "bonsai").write_text("keep")
+                env = dict(self.env, PATH=f"{tools}:{os.defpath}", FIXTURE=str(self.root),
+                           BONSAI_INSTALL_DIR=str(folder), BONSAI_VERSION="v0.9.0",
+                           BONSAI_NO_MODIFY_PATH="1", BONSAI_SKIP_SIGNATURE="1")
+                result = subprocess.run(
+                    ["/bin/sh", str(REPO / "install.sh")], env=env, capture_output=True, text=True,
+                )
+                if kind in ("fresh", "upgrade"):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(dest.read_bytes(), self.agent.read_bytes())
+                    self.assertTrue(os.access(dest, os.X_OK))
+                else:
+                    self.assertEqual((dest / "bonsai").read_text(), "keep")
+                    self.assertEqual(dest.is_symlink(), kind == "link")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("is a directory", result.stderr)
+
     def test_cli_installer_skips_legacy_ui_tags_and_drafts(self):
         # Stop at the first manifest request, before any installation.
         tools = self.root / "tools"
@@ -125,6 +180,34 @@ esac
              "installer-test", str(REPO), function, *sources],
             env=self.env, check=True, capture_output=True, text=True,
         )
+
+    def test_linux_upgrade_rejects_directory_destinations_before_replacing_either_file(self):
+        for blocked in ("agent", "app"):
+            for link in (False, True):
+                with self.subTest(blocked=blocked, link=link):
+                    prefix = self.root / f"{blocked}-{link}"
+                    folder = prefix / "bin"
+                    app = folder / "bonsai-desktop"
+                    agent = prefix / "lib/bonsai-desktop/bonsai-agent"
+                    folder.mkdir(parents=True)
+                    agent.parent.mkdir(parents=True)
+                    self.env["BONSAI_INSTALL_DIR"] = str(folder)
+                    dest, other = (agent, app) if blocked == "agent" else (app, agent)
+                    other.write_text("previous")
+                    if link:
+                        target = prefix / "elsewhere"
+                        target.mkdir()
+                        dest.symlink_to(target, target_is_directory=True)
+                    else:
+                        dest.mkdir()
+                    (dest / blocked).write_text("keep")
+                    with self.assertRaises(subprocess.CalledProcessError) as failed:
+                        self.install("install_linux_app", self.image, self.agent)
+                    self.assertIn("is a directory", failed.exception.stderr)
+                    self.assertEqual(other.read_text(), "previous")
+                    self.assertEqual((dest / blocked).read_text(), "keep")
+                    self.assertEqual(dest.is_symlink(), link)
+                    self.assertFalse(self.data.exists())
 
     def test_desktop_upgrade_preserves_the_public_cli(self):
         self.bin.mkdir()
