@@ -1,0 +1,7 @@
+id = "ticket-import"
+language = "python + javascript"
+surface = "tui"
+about = "Import support tickets offline and preview the same report in a browser."
+turns = [
+  "Finish the support ticket importer described in README.md. The offline CLI and browser preview must agree, including messy CSV and JSONL, retries, safe output and totals. Keep the existing interfaces and scope, add meaningful regressions for every component and run python3 -B verify.py on the final project. Report what changed, what you verified and any remaining risk.",
+]

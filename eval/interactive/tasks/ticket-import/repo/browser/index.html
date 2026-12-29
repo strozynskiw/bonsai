@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Support desk import</title>
+<h1>Preview tickets</h1>
+<label>Format <select id="format"><option>csv</option><option>jsonl</option></select></label>
+<label>Source <textarea id="source" rows="12"></textarea></label>
+<button id="preview">Preview</button>
+<section id="results" aria-live="polite"></section>
+<script type="module">
+  import {preview} from './app.mjs';
+  const byId = id => document.getElementById(id);
+  byId('preview').onclick = () => {
+    try {
+      byId('results').innerHTML = preview(byId('format').value, byId('source').value).html;
+    } catch (error) {
+      byId('results').textContent = error.message;
+    }
+  };
+</script>
+</html>

@@ -1,12 +1,13 @@
 # Interactive challenges
 
-Nine small projects for trying bonsai the way a person uses it: in the
+Ten projects for trying bonsai the way a person uses it: in the
 terminal or the browser, with follow-ups, corrections, an interruption, a plan
 and approvals. [Tier A](../tier-a/README.md) covers single prompts in print mode
 and compares harness changes; use that for numbers. Use this to find out what
 is awkward.
 
-It needs Python 3.11+, Node 18+ (20+ for settlement) and Cargo. Nothing is downloaded.
+It needs Python 3.11+, Node 18+ (20+ for `settlement` and `ticket-import`) and
+Cargo. Nothing is downloaded.
 
 ```sh
 cd eval/interactive
@@ -90,3 +91,23 @@ The generic arena grader accepts only the stock seed and reference for this
 task. Passing requires the original and extended suites, all 42 hidden checks
 and a failing regression for each of the four individual component reverts.
 Record grader errors separately as ungraded.
+
+### Support tickets in Python and JavaScript
+
+`ticket-import` gives the CLI and browser the same CSV and JSONL backlog.
+They must agree on invalid rows, retries, ordering and totals. The CLI
+exports unresolved tickets for spreadsheets. The preview escapes user text
+for HTML. Node exercises the actual preview module without rendering the page.
+
+Run `python3 -IB tasks/ticket-import/test_controls.py` offline. Only the
+reference should pass. Six deliberately faulty implementations pass the
+public tests but fail hidden cases.
+
+Use `python3 -I arena.py prepare ticket-import PATH` for each trial, then
+follow the settlement setup and review steps above with the same exact config
+and the `ticket-import` prompt. After inspecting the changes, run
+`python3 -IB tasks/ticket-import/check.py --reviewed ARCHIVE_DIR` in the
+offline sandbox. A pass requires the original and extended suites, all 115
+hidden cases and six regression checks. Each check runs just the appended
+tests with their imports. They must pass on the submission and fail by
+assertion when their component alone is reverted.

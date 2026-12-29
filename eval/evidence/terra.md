@@ -184,3 +184,41 @@ Parallel finished 19.4% sooner in this pair and used 67.4% more
 uncached input. These three pairs used different builds. The elapsed
 time winner varied and solo used less uncached input every time.
 Keep `/batch` experimental.
+
+### Python and JavaScript ticket importer
+
+On b00f82b the [ticket importer](../interactive/README.md#support-tickets-in-python-and-javascript)
+ran in parallel first, then solo, with GPT-6.1 Terra high through Codex.
+Both started from the same Git tree with Balanced approvals and shell
+network access disabled. Each saved 12 files locally. The grader and
+reference were outside the working copies.
+
+| Measure | Solo | Parallel |
+|---|---:|---:|
+| Elapsed seconds | 216.621 | 120.998 |
+| Recorded wait seconds | 22.068 | 36.487 |
+| Requests | 23 | 28 |
+| Cached input tokens | 265,536 | 121,469 |
+| Uncached input tokens | 18,918 | 31,904 |
+| Output tokens | 6,946 | 8,215 |
+| Visible tests passed | 17 | 21 |
+| Hidden cases passed | 115/115 | 115/115 |
+| Component reverts caught by assertion | 3/6 | 4/6 |
+
+The planner spent 17.414 seconds on four calls and inspections. Review
+took 2.421 seconds and execution took 101.162 seconds. Waits are included
+and can overlap other work. Each worker tested a pair of components.
+Merging two tasks required two fresh approvals and merging three required
+three. The full project check needed one more. Solo corrected a wrong
+expected total and ran the full check twice.
+
+**Neither passed the whole task.** Reverting just the reporting component
+made the new test crash with `TypeError` in both languages on both runs.
+Solo's Python parser test also raised `KeyError` on the original code.
+The task required failures by assertion. Both clean exports passed CLI
+smoke tests and a separate Chrome exercise with retries, malformed
+records and literal markup.
+
+Parallel finished 44% sooner in this pair and used 69% more uncached
+input. One pair with two incomplete results cannot justify changing
+the experimental status.
