@@ -1770,9 +1770,10 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .column { width: 100%; gap: 0; }
   .column > .label { color: var(--text-2); margin-bottom: 8px; }
   .card { border: 0; border-radius: 0; border-bottom: 1px solid var(--hairline); background: none; }
-  .card-open { padding: 12px 0; }
-  .card-cancel { padding: 8px; text-align: center; }
-  .mission-pick, .mission-modes .button { min-height: 44px; }
+  .card-open { padding: 8px 0; flex-flow: row wrap; gap: 4px 12px; justify-content: space-between; }
+  .card-open > :not(.card-activity, .verification) { width: 100%; }
+  .card-cancel { padding: 0 8px; text-align: center; }
+  .mission-modes .button { height: auto; line-height: 1.2; padding-block: 0; }
   .inbox-session { display: flex; align-items: center; }
   .inbox-source { align-items: center; }
   .prompt.inbox-card .actions .button { min-height: 44px; padding: 6px; }

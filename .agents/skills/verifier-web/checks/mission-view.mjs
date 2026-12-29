@@ -46,6 +46,17 @@ const view = new MissionView(new Element(), {
 });
 view.setLimit(3);
 view.setAutonomy({ levels: [{id:'ask'}] });
+
+// History may only have older work. Keep its explanation and toggle in reach.
+for (const [small, title, hint] of [[false, 'Done', 'Nothing finished today.'], [true, 'Recent', 'No recent agents.']]) {
+  phone.matches = small;
+  view.render(sessions.slice(1), [], now);
+  const history = view.board.children.find(node => node['aria-label'] === title);
+  assert.equal(history.children.find(node => node.className === 'meta column-empty').textContent, hint);
+  assert.ok(history.children.includes(view.more));
+  assert.equal(view.more['aria-expanded'], 'false');
+}
+phone.matches = false;
 view.render(sessions, [], now);
 const sections = () => view.board.children.map(node => node['aria-label']);
 assert.deepEqual(sections(), ['Needs you', 'Done']);

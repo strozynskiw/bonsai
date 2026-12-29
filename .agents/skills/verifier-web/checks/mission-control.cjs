@@ -200,6 +200,29 @@ async function check() {
     await page.waitForSelector('.inbox-card', {state:'detached'});
     await mode('Run timeline');
     await page.waitForSelector('.run-track .done');
+    // The short phone board should show the three recent titles, including
+    // the queued chat, without shrinking or obscuring the review action.
+    await page.setViewportSize({width:320,height:568});
+    await mode('Work board');
+    const recent = page.locator('.mission .recent');
+    const review = recent.getByRole('button', {name:'Review changes'});
+    await review.waitFor();
+    await recent.locator('.card-title').nth(2).waitFor();
+    const target = await review.boundingBox();
+    assert.ok(target && target.width >= 44 && target.height >= 44);
+    const visible = await recent.locator('.card-title').evaluateAll(titles =>
+      titles.every(title => title.getBoundingClientRect().bottom <= innerHeight));
+    assert.ok(visible, 'All three recent titles should fit before scrolling');
+    await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
+    const fits = await page.locator('.mission-modes button').evaluateAll(buttons =>
+      buttons.every(button => {
+        const bounds = button.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        const label = text.getBoundingClientRect();
+        return bounds.height >= 44 && label.top >= bounds.top && label.bottom <= bounds.bottom;
+      }));
+    assert.ok(fits, 'Larger labels should stay inside their Mission tabs');
     assert.deepEqual(errors, []);
     console.log('PASS concurrent question and approval, preserved answer, queue removal, prompt stepping and recorded task timing');
   } catch (error) {

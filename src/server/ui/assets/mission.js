@@ -272,20 +272,25 @@ export function todayUsage(sessions, now = Date.now()) {
 
 // ------------------------------------------------------------------- view
 
-const COLUMN_TITLES = { running: 'Running', needs: 'Needs you', paused: 'Paused · blocked', done: 'Done' };
-const COLUMN_EMPTY = { running: 'Nothing running.', needs: 'Nothing needs you.', paused: 'Nothing paused.', done: 'Nothing finished today.' };
-
 /** Phone supervision puts prompts first and keeps stopped agents in Recent. */
 export function missionSections(columns, phone = false) {
-  const review = columns.done.filter(card => landable(card.summary) && card.summary.completion_status === 'completed');
-  const done = columns.done.filter(card => !review.includes(card));
-  const sections = [
-    { name: 'review', title: 'Review next', cards: review },
-    { name: 'running', title: COLUMN_TITLES.running, cards: columns.running },
-    ...(phone ? [{ name: 'recent', title: 'Recent', cards: [...columns.paused, ...done].sort((a, b) => (b.summary.updated_at_ms ?? 0) - (a.summary.updated_at_ms ?? 0)) }]
-      : [{ name: 'paused', title: COLUMN_TITLES.paused, cards: columns.paused }, { name: 'done', title: COLUMN_TITLES.done, cards: done }]),
-  ];
-  return sections.filter(section => section.cards.length || section.name === (phone ? 'recent' : 'done')).map(section => ({ ...section, empty: COLUMN_EMPTY[section.name] ?? 'No recent agents.' }));
+  const review = [], done = [];
+  for (const card of columns.done) {
+    if (landable(card.summary) && card.summary.completion_status === 'completed') review.push(card);
+    else done.push(card);
+  }
+  const sections = [];
+  if (review.length) sections.push({ name: 'review', title: 'Review next', cards: review });
+  if (columns.running.length) sections.push({ name: 'running', title: 'Running', cards: columns.running });
+  // Keep the history section even when it only contains "Show older".
+  if (phone) {
+    const recent = [...columns.paused, ...done].sort((a, b) => (b.summary.updated_at_ms ?? 0) - (a.summary.updated_at_ms ?? 0));
+    sections.push({ name: 'recent', title: 'Recent', cards: recent, empty: 'No recent agents.' });
+  } else {
+    if (columns.paused.length) sections.push({ name: 'paused', title: 'Paused · blocked', cards: columns.paused });
+    sections.push({ name: 'done', title: 'Done', cards: done, empty: 'Nothing finished today.' });
+  }
+  return sections;
 }
 
 /** Use the same order for navigation and reading, with queued starts in FIFO order.
@@ -307,7 +312,7 @@ export function controlSections(columns, phone, board) {
 export function projectSections(sections, projects) {
   const cards = sections.flatMap(section => section.cards);
   return projects.map(project => ({
-    name: 'project', title: project.name, empty: 'No recent chats.',
+    name: 'project', title: project.name,
     cards: cards.filter(({ summary }) => project.current ? !summary.peer : summary.peer?.project.label === project.label),
   })).filter(section => section.cards.length);
 }
