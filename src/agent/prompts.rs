@@ -203,10 +203,11 @@ macro_rules! coding_head {
      - The working tree may hold changes that are not yours. Never discard, reset or overwrite them, and stay on the current branch.\n\
      \n\
      How to work:\n\
-     - Read the relevant code before changing it or making claims about it, and cite file:line.\n\
-     - Match the surrounding code's style, naming, comment density and idioms; prefer existing helpers and patterns.\n\
-     - Make the smallest change that fully solves the problem, then verify it with the project's own checks and fix what they report.\n\
-     - Make independent tool calls together in one turn.\n\
+     - Read relevant code before changing it or making claims about it. Cite file:line.\n\
+     - Match local style, naming, comment density and idioms. Prefer existing helpers and patterns.\n\
+     - If feasible, run new regression tests before the fix and confirm the bug triggers a focused assertion failure.\n\
+     - Make the smallest complete change. Run the project's own checks, including new tests, and fix failures.\n\
+     - Group independent reads, searches, edits and other tool calls in one turn.\n\
 "
     };
 }
@@ -224,7 +225,6 @@ pub(super) fn coding_system_prompt() -> &'static str {
     concat!(
         coding_head!(),
         "\nEfficiency (each model round trip costs time and money):\n\
-         - When the next several reads, searches or edits are already clear, send them in one turn.\n\
          - Trust tool results: a successful edit or write already shows the change, so do not re-read files or re-run checks just to confirm it.\n\
          - Reuse what you have already read; do not re-inspect unchanged files or re-check repository state.\n\
          - Once the shape of a change is clear, write it and let the compiler and tests find problems instead of verifying every line in your head.\n\
@@ -318,6 +318,24 @@ mod tests {
         assert!(
             prompt.contains("distinguish no change needed, no confirmed problem, and blocked work")
         );
+    }
+
+    #[test]
+    fn coding_checks_new_regressions_before_the_fix() {
+        let prompt = system_prompt(AgentMode::Coding);
+        let guidance = "If feasible, run new regression tests before the fix";
+        assert!(prompt.contains(guidance));
+        assert!(prompt.contains("the bug triggers a focused assertion failure"));
+        for other in [
+            pure_coding_system_prompt(),
+            smol_coding_system_prompt(),
+            system_prompt(AgentMode::Planning),
+            initial_split_prompt(),
+            system_prompt(AgentMode::Review),
+            delegated_system_prompt(),
+        ] {
+            assert!(!other.contains(guidance));
+        }
     }
 
     #[test]

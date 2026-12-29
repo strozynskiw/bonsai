@@ -341,6 +341,19 @@ fn builtins_and_custom_agents_have_distinct_budgets() {
 }
 
 #[test]
+fn batch_writer_checks_new_regressions_before_the_fix() {
+    let batch = builtin_agent("batch").expect("batch builtin exists");
+    let prompt = batch.instructions();
+    let guidance = "If feasible, run new regression tests before the fix";
+    assert!(prompt.contains(guidance));
+    assert!(prompt.contains("the bug triggers a focused assertion failure"));
+    assert!(prompt.contains("run available targeted checks"));
+    for other in builtin_agents().iter().filter(|spec| spec.id != batch.id) {
+        assert!(!other.instructions().contains(guidance), "{}", other.name);
+    }
+}
+
+#[test]
 fn review_subagent_keeps_the_caller_scope_authoritative() {
     let review = builtin_agent("review").expect("review builtin exists");
     let instructions = review.instructions();
