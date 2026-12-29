@@ -70,6 +70,8 @@ pub(crate) enum CheckOutcome {
     Passed,
     Failed,
     TimedOut,
+    /// The command exited successfully but did not confirm the requested check.
+    Inconclusive,
     /// A rule forbids it, or it could not start.
     Refused,
 }
@@ -80,6 +82,7 @@ impl CheckOutcome {
             Self::Passed => "passed",
             Self::Failed => "failed",
             Self::TimedOut => "timed out",
+            Self::Inconclusive => "inconclusive",
             Self::Refused => "was not allowed to run",
         }
     }
@@ -617,7 +620,7 @@ impl Delivery {
             Arc::new(TerminalRegistry::with_sandbox(sandbox.clone())),
             BashExecutionPolicy::new(
                 YoloMode::with_level(ApprovalLevel::Yolo),
-                sandbox,
+                sandbox.clone(),
                 Arc::new(HookEngine::disabled()),
                 AuthorizationLedger::disabled(),
             )
@@ -637,7 +640,7 @@ impl Delivery {
                 .context("The chosen check is missing from the report")?;
             eprintln!("Running {}…", command_label(command));
             let started = std::time::Instant::now();
-            let (outcome, detail) = run_check(&tool, command, &folder).await;
+            let (outcome, detail) = run_check(&tool, command, &folder, &sandbox).await;
             eprintln!(
                 "  {} after {}s",
                 outcome.label(),
@@ -681,7 +684,10 @@ async fn run_check(
     tool: &BashTool,
     command: &str,
     folder: &Path,
+    sandbox: &CommandSandbox,
 ) -> (CheckOutcome, Option<String>) {
+    use crate::verification::VerificationCheckStatus;
+
     let args = json!({
         "command": command,
         "timeout": CHECK_TIMEOUT_SECS,
@@ -697,7 +703,14 @@ async fn run_check(
         }) => {
             let outcome = match exit_code {
                 _ if timed_out => CheckOutcome::TimedOut,
-                Some(0) => return (CheckOutcome::Passed, None),
+                Some(0) => match crate::agent::checkout_check_status(
+                    tool, command, &stdout, &stderr, sandbox,
+                ) {
+                    VerificationCheckStatus::Passed => return (CheckOutcome::Passed, None),
+                    VerificationCheckStatus::Pending => CheckOutcome::Inconclusive,
+                    VerificationCheckStatus::Failed => CheckOutcome::Failed,
+                    VerificationCheckStatus::TimedOut => CheckOutcome::TimedOut,
+                },
                 _ => CheckOutcome::Failed,
             };
             let output = format!("{}\n{}", stdout.trim_end(), stderr.trim_end());

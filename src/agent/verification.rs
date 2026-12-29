@@ -11,14 +11,16 @@ use crate::verification::{
     VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit,
     normalize_verification_command,
 };
+pub(crate) use checks::checkout_check_status;
 #[cfg(test)]
 use checks::direct_shell_check;
+#[cfg(test)]
+use checks::observed_check_output;
 use checks::{
     CheckAfterEdits, DefaultMembers, coordinated_requested_checks, is_pass_of, is_run_of,
     observed_run_status, observed_verification_kind, requested_cargo_checks,
     requested_shell_checks, shared_verification_job_key, verification_check_outcome,
 };
-pub(crate) use checks::{checkout_overrides_check, observed_check_output};
 pub(super) use checks::{command_has_cargo_check, command_has_shell_check};
 
 const MAX_VERIFICATION_REPAIR_ATTEMPTS: u32 = 2;

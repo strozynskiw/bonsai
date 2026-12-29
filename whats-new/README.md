@@ -413,6 +413,13 @@ bonsai recheck --all
 fail. In an unreleased build, add `test 'a  b' = 'a b'` to your configured
 checks. The two spaces on the left matter. Run `bonsai recheck --all`
 and check that the command fails on the clean copy and exits with status 1.
+
+In an unreleased build, try a project with a single Python unittest
+that skips when an ignored setup file is missing. Run it with the file
+present, save the change with `/finish`, then run `bonsai recheck --all`.
+Look for **passed** in the original column and **inconclusive** on the
+clean copy. The command should exit with status 1.
+
 [Details](../docs/sessions.md#check-a-finished-change-again)
 
 ### What else a change may affect

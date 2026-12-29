@@ -941,6 +941,7 @@ async fn results_on_a_clean_copy_count_for_their_commit_only() {
         checks: vec![
             check("make test", CheckOutcome::Passed),
             check("make lint", CheckOutcome::Failed),
+            check("python3 -m unittest", CheckOutcome::Inconclusive),
         ],
     };
     for (commit, told) in [(preview.commit.clone(), true), ("c0".repeat(20), false)] {
@@ -956,7 +957,7 @@ async fn results_on_a_clean_copy_count_for_their_commit_only() {
             .await
             .unwrap();
         let expected = format!(
-            "Adds x.\n\nChecks on a clean copy of {}:\n\n- `make test`: passed\n- `make lint`: failed\n",
+            "Adds x.\n\nChecks on a clean copy of {}:\n\n- `make test`: passed\n- `make lint`: failed\n- `python3 -m unittest`: inconclusive\n",
             short_commit(&preview.commit)
         );
         assert_eq!(preview.body, if told { &expected } else { "Adds x." });

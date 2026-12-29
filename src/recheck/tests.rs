@@ -350,6 +350,77 @@ async fn results_of_an_older_commit_are_out_of_date() {
     assert!(report.contains(&moved), "{report}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn clean_copy_requires_evidence_even_when_the_runner_exits_zero() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new().await;
+    let commands = [
+        "./python3 -m unittest skipped",
+        "./python3 -m unittest empty",
+        "./python3 -m unittest mixed",
+        "./python3 -m unittest broken || true",
+        "sh build.sh",
+    ];
+    fixture.write(
+        ".bonsai/config.toml",
+        &format!("[verification]\ntest = {commands:?}\n"),
+    );
+    // No interpreter dependency. The runner reports on stderr like unittest.
+    fixture.write(
+        "python3",
+        r#"#!/bin/sh
+exec >&2
+case "$3" in
+  skipped) echo 'Ran 1 test in 0.001s'; echo 'OK (skipped=1)' ;;
+  empty) echo 'Ran 0 tests in 0.001s'; echo OK ;;
+  mixed) echo 'Ran 2 tests in 0.001s'; echo 'OK (skipped=1)' ;;
+  broken) echo 'Ran 1 test in 0.001s'; echo 'FAILED (failures=1)'; exit 1 ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    std::fs::set_permissions(
+        fixture.root().join("python3"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    fixture.git(&["add", "--chmod=+x", "python3"]);
+    fixture.deliver().await;
+    let delivery = fixture.delivery().await;
+    let copy = delivery.copy().await.unwrap();
+    let mut report = delivery.report().await.unwrap();
+    let chosen = commands.map(str::to_string);
+    let count = delivery
+        .rerun(&mut report, &chosen, &copy, CommandSandbox::disabled())
+        .await
+        .unwrap();
+    assert_eq!(count, 3, "{}", report.render(ExportFormat::Markdown));
+    let markdown = report.render(ExportFormat::Markdown);
+    assert!(markdown.contains("OK (skipped=1)"), "{markdown}");
+    let saved = delivery.report().await.unwrap();
+    for report in [report, saved] {
+        let json: serde_json::Value =
+            serde_json::from_str(&report.render(ExportFormat::Json)).unwrap();
+        let outcomes: Vec<_> = json["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|check| check["clean_copy"]["outcome"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            outcomes,
+            ["inconclusive", "inconclusive", "passed", "failed", "passed"]
+        );
+        assert!(
+            report
+                .render(ExportFormat::Markdown)
+                .contains("inconclusive")
+        );
+    }
+}
+
 #[tokio::test]
 async fn deny_rules_and_missing_trust_keep_checks_from_running() {
     let fixture = Fixture::new().await;

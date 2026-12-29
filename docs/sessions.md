@@ -238,6 +238,13 @@ to select a multiline test by name. Reports show line breaks as `\n`.
 If a previous version collapsed spaces inside a quoted argument or joined
 two lines, rerun the original checks before relying on those results.
 
+In unreleased builds, a runner that exits successfully can still leave
+a check **inconclusive**. For example, `python3 -m unittest` may skip
+every test if the clean copy lacks a fixture. Read the runner output,
+restore the missing setup and run `bonsai recheck --all` again. The
+original result stays in its own column. Rerun older checks if you
+suspect a skip. Saved results from older versions lack that detail.
+
 The command ends with exit code 1 if a chosen check didn't pass. Results stay
 with the session. The first `/pr` for that commit adds them to the description.
 

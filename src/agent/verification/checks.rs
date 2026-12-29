@@ -1144,7 +1144,7 @@ const MAKE_FLAGS: [&str; 3] = ["MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS"];
 
 /// The shell also sees settings from [worktree.env], which are absent from
 /// the parent process even when both run in the same project.
-pub(crate) fn checkout_overrides_check(
+pub(super) fn checkout_overrides_check(
     command: &str,
     sandbox: &crate::sandbox::CommandSandbox,
 ) -> bool {
@@ -1181,7 +1181,26 @@ pub(super) fn masked_prior_check(
     })
 }
 
-pub(crate) fn observed_check_output(
+/// A zero exit from a replay only counts when the runner confirms the check.
+/// Use the command the tool actually ran and account for checkout-specific flags.
+pub(crate) fn checkout_check_status(
+    tool: &dyn crate::tool::Tool,
+    command: &str,
+    stdout: &str,
+    stderr: &str,
+    sandbox: &crate::sandbox::CommandSandbox,
+) -> VerificationCheckStatus {
+    let rewritten = tool.verification_command_rewrite(command);
+    let command = rewritten.as_deref().unwrap_or(command);
+    match observed_check_output(command, stdout, stderr) {
+        VerificationCheckStatus::Passed if checkout_overrides_check(command, sandbox) => {
+            VerificationCheckStatus::Pending
+        }
+        status => status,
+    }
+}
+
+pub(super) fn observed_check_output(
     command: &str,
     stdout: &str,
     stderr: &str,
@@ -1219,6 +1238,23 @@ pub(crate) fn observed_check_output(
     }
 
     let Some(shell) = verification_segments(command) else {
+        // A configured command can explicitly discard a runner's failed exit.
+        // Never infer success from the fallback. Keep ordinary project scripts
+        // and genuine alternative commands on their own exit-status contract.
+        if command.contains("||")
+            && let Some(script) = crate::tool::shell_script(command)
+            && let [check, fallback] = script.commands.as_slice()
+            && fallback.link == ScriptLink::Or
+            && (fallback.words == ["true"]
+                || fallback.words == [":"]
+                || fallback.words == ["exit", "0"])
+            && let Some(format) = verification_check_format(&check.words)
+        {
+            return match verification_output_summary(format, &check.words, stdout, stderr) {
+                Some(Failed) => Failed,
+                _ => Pending,
+            };
+        }
         return Passed;
     };
     let (stdout, stderr) = if let Some(marker) = &shell.output_end {
@@ -1494,6 +1530,30 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_success_fallback_cannot_confirm_a_runner() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        let failure = "Ran 1 test in 0.001s\nFAILED (errors=1)";
+        for suffix in ["true", ":", "exit 0"] {
+            let command = format!("python3 -B -m unittest missing || {suffix}");
+            assert_eq!(observed_check_output(&command, "", failure), Failed);
+            assert_eq!(observed_check_output(&command, "", ""), Pending);
+            assert_eq!(observed_verification_kind(&command), None);
+        }
+        for command in [
+            "printf '%s' 'python3 -m unittest || true'",
+            "python3 -m unittest || sh other.sh",
+            "sh custom.sh || true",
+        ] {
+            assert_eq!(
+                observed_check_output(command, "", failure),
+                Passed,
+                "{command}"
+            );
+        }
+    }
 
     #[test]
     fn file_tests_need_a_single_named_test_and_an_unmasked_exit() {

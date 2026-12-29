@@ -469,17 +469,15 @@ impl Shell {
         let ToolOutput::Command { stdout, stderr, .. } = &output else {
             return Err(ShellError::Blocked("No command result.".into()));
         };
-        let rewritten = self.tool.verification_command_rewrite(&check.command);
-        let command = rewritten.as_deref().unwrap_or(&check.command);
-        match crate::agent::observed_check_output(command, stdout, stderr) {
-            VerificationCheckStatus::Passed
-                if !crate::agent::checkout_overrides_check(command, &self.sandbox) =>
-            {
-                Ok(())
-            }
-            VerificationCheckStatus::Pending | VerificationCheckStatus::Passed => {
-                Err(ShellError::Inconclusive)
-            }
+        match crate::agent::checkout_check_status(
+            self.tool.as_ref(),
+            &check.command,
+            stdout,
+            stderr,
+            &self.sandbox,
+        ) {
+            VerificationCheckStatus::Passed => Ok(()),
+            VerificationCheckStatus::Pending => Err(ShellError::Inconclusive),
             VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut => Err(
                 ShellError::Failed(tail(&crate::redact::redact(output.rendered_summary()))),
             ),
