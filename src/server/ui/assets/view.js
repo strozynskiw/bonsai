@@ -645,7 +645,8 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
   const {details, summary} = toolCard(
     item.status + (waiting ? ' waiting' : '') + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
     command ? 'Terminal' : tasks ? 'Tasks' : TOOL_TITLES[item.name] ?? item.name,
-    taskNotice(item) || summarizeArgs(item), waiting ? 'Awaiting approval' : TOOL_STATUS[item.status] ?? item.status,
+    taskNotice(item) || summarizeArgs(item),
+    waiting ? 'Awaiting approval' : item.denied && !recorded ? 'Denied' : TOOL_STATUS[item.status] ?? item.status,
     commandDuration(item.timing, command ? 0 : 100));
   const text = item.output || item.preview;
   const live = item.status === 'running';

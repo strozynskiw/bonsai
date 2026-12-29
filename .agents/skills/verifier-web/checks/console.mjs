@@ -59,6 +59,49 @@ const labels = nodes => nodes.map(n => n.textContent);
   }
 }
 {
+  // A denial belongs to this failed invocation, even after the prompt receipt is gone.
+  const { emptySession, applyEvent, applySnapshot, prependTranscript, recordAnswer } = await import(`${dir}/store.js`);
+  const label = item => renderTool(item).all('span').find(n => n.className === 'tool-state').textContent;
+  const call = { id: 'reused', name: 'edit', arguments: '{"path":"notes.txt"}' };
+  const failed = { status: 'failed', preview: 'Permission denied', content: { type: 'content', parts: [] } };
+  const result = { ...failed, denied_request_id: 7 };
+  const session = emptySession(4);
+  applyEvent(session, { kind: 'tool_started', ...call });
+  recordAnswer(session, 7, 'Denied · 12:00', 'deny');
+  applyEvent(session, { kind: 'tool_result', id: call.id, result });
+  const [edit, receipt] = session.items;
+  assert.equal(edit.status, 'failed');
+  assert.equal(label(edit), 'Denied');
+  assert.equal(receipt.text, 'Denied · 12:00');
+  const saved = { ...call, status: 'failed', tool_result: result };
+  const restored = applySnapshot(emptySession(4), { transcript: [{ type: 'tool_activity', data: saved }] });
+  assert.deepEqual(restored.items.map(label), ['Denied']);
+  const earlier = emptySession(4);
+  prependTranscript(earlier, [{ type: 'execution_group', data: { tools: [saved,
+    { ...saved, status: 'interrupted' }, { ...saved, tool_result: { ...result, status: 'skipped' } },
+    { ...saved, tool_result: null, result: failed.preview },
+  ] } }], 0);
+  assert.deepEqual(earlier.items.map(label), ['Denied', 'Interrupted', 'Failed', 'Failed']);
+  assert.equal(earlier.items.at(-1).preview, failed.preview);
+
+  // Neither command output nor a rejected retry can relabel a command that ran.
+  const shell = { ...call, name: 'bash', arguments: '{"command":"make test"}' };
+  applyEvent(session, { kind: 'tool_started', ...shell });
+  const retry = session.items.at(-1);
+  const settle = result => applyEvent(session, { kind: 'tool_result', id: call.id, result });
+  assert.equal(label(retry), 'Running');
+  settle({ ...result, content: { type: 'command', exit_code: 3, stderr: failed.preview } });
+  assert.equal(label(retry), 'Failed');
+  assert.ok(renderTool(retry).all('div').some(n => n.textContent === 'exit 3'));
+  settle(result);
+  assert.equal(label(retry), 'Denied');
+  for (const id of [null, 0, -1, 1.5, '7', undefined]) {
+    settle({ ...failed, denied_request_id: id });
+    assert.equal(label(retry), 'Failed');
+  }
+  assert.equal(label(edit), 'Denied');
+}
+{
   // A long MCP task shows the server's latest step until it ends.
   const step = tool => renderTool({ kind: 'tool', key: 't', args: '{}', ...tool }).all('span').find(n => n.className === 'command-tail')?.textContent;
   const build = { name: 'mcp__ci__build', status: 'running', output: 'Compiling 60%' };

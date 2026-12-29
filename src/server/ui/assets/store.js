@@ -180,11 +180,6 @@ function push(session, kind, data) {
   const item = { key, kind, version: 0, ...data };
   session.items.push(item);
   if (item.streaming) session.open.push(item);
-  if (kind === 'tool') {
-    if (item.id != null) session.tools.set(item.id, item);
-    if (item.inspection?.id) session.inspections.set(item.inspection.id, item);
-    if (item.status === 'running') session.running.add(item);
-  }
   if (kind === 'completion') session.outcome = item.report?.status ?? 'unknown';
   return item;
 }
@@ -246,22 +241,39 @@ function fromTranscript(session, entry) {
   }
 }
 
-function toolFromActivity(session, a) {
-  const result = a.tool_result ?? null;
+function startTool(session, { id, name, arguments: args, timing }, status) {
   const item = push(session, 'tool', {
-    id: a.id,
-    name: a.name,
-    args: a.arguments,
-    status: a.status,
+    id, name, args, status,
     output: '',
-    preview: result?.preview ?? a.result ?? '',
-    content: result?.content ?? null,
-    timing: a.timing ?? null,
-    inspection: result?.inspection ?? null,
-    diff: a.diff ?? (result?.content?.type === 'edit' ? result.content.diff : null),
-    changes: result?.changes ?? null,
+    preview: '',
+    content: null,
+    timing: timing ?? null,
+    inspection: null,
+    diff: null,
   });
-  recordFiles(session, item.diff ?? item.changes);
+  if (id != null) session.tools.set(id, item);
+  if (status === 'running') session.running.add(item);
+  return item;
+}
+
+function toolFromActivity(session, activity) {
+  const item = startTool(session, activity, activity.status);
+  setToolResult(session, item, activity.tool_result, activity);
+}
+
+function setToolResult(session, item, result, activity) {
+  item.preview = result?.preview ?? activity?.result ?? '';
+  item.content = result?.content ?? null;
+  const denial = result?.denied_request_id;
+  item.denied = item.status === 'failed' && result?.status === 'failed' && Number.isSafeInteger(denial) && denial > 0;
+  item.inspection = result?.inspection ?? item.inspection;
+  if (item.inspection?.id) session.inspections.set(item.inspection.id, item);
+  // A saved activity may already carry the same command changes as its diff.
+  const diff = activity?.diff ?? (item.content?.type === 'edit' ? item.content.diff : null);
+  if (diff) item.diff = diff;
+  recordFiles(session, diff);
+  item.changes = result?.changes ?? null;
+  if (!activity || !diff) recordFiles(session, item.changes);
 }
 
 function recordFiles(session, diff) {
@@ -274,10 +286,6 @@ function recordFiles(session, diff) {
       removed: prev.removed + (file.removed_lines ?? 0),
     });
   }
-}
-
-function findTool(session, id) {
-  return session.tools.get(id) ?? null;
 }
 
 export function followupKey(run, request) { return JSON.stringify([run, request]); }
@@ -415,20 +423,10 @@ export function applyEvent(session, ev) {
     }
     case 'tool_started':
       finishStreaming(session);
-      push(session, 'tool', {
-        id: ev.id,
-        name: ev.name,
-        args: ev.arguments,
-        status: 'running',
-        output: '',
-        preview: '',
-        content: null,
-        timing: ev.timing ?? null,
-        diff: null,
-      });
+      startTool(session, ev, 'running');
       break;
     case 'tool_output': {
-      const item = findTool(session, ev.id);
+      const item = session.tools.get(ev.id);
       // The sink publishes the current bounded preview, including its rolling
       // head/tail window. It is a replacement, not another stdout delta.
       const output = ev.text.slice(0, OUTPUT_LIMIT);
@@ -440,24 +438,15 @@ export function applyEvent(session, ev) {
       break;
     }
     case 'tool_result': {
-      const item = findTool(session, ev.id);
+      const item = session.tools.get(ev.id);
       if (!item) {
         session.pageVersion++;
         break;
       }
       item.status = ev.result?.status ?? item.status;
       if (item.status !== 'running') session.running.delete(item);
-      item.preview = ev.result?.preview ?? '';
-      item.content = ev.result?.content ?? null;
-      item.timing = ev.timing ?? item.timing ?? null;
-      item.inspection = ev.result?.inspection ?? item.inspection;
-      if (item.inspection?.id) session.inspections.set(item.inspection.id, item);
-      if (item.content?.type === 'edit') {
-        item.diff = item.content.diff;
-        recordFiles(session, item.diff);
-      }
-      item.changes = ev.result?.changes ?? null;
-      recordFiles(session, item.changes);
+      item.timing = ev.timing ?? item.timing;
+      setToolResult(session, item, ev.result);
       touch(session, item);
       break;
     }
