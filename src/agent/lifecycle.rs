@@ -238,7 +238,7 @@ impl Agent {
             && system.name.is_none()
             && let async_openai::types::chat::ChatCompletionRequestSystemMessageContent::Text(text) =
                 &system.content
-            && text.starts_with(initial_split_prompt())
+            && is_initial_split_prompt(text)
         {
             self.refresh_system_context_message();
         }

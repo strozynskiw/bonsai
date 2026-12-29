@@ -1140,9 +1140,28 @@ async fn an_interrupted_split_cannot_pin_the_draft_prompt_on_same_workspace_resu
 
     // A delegated inspection can checkpoint the parent before run cleanup.
     let saved = previous.context_message_snapshot();
-    for mut resumed in [planner(), previous] {
+    // Checkpoints from before the split-specific research guidance used
+    // ordinary delegation advice but the same temporary tool inventory.
+    let mut legacy = saved.messages.clone();
+    let current = message_content(&legacy[0]);
+    let guidance = current
+        .lines()
+        .find(|line| line.starts_with("- Honor delegation requests"))
+        .unwrap();
+    let old = current.replacen(
+        guidance,
+        "- Use available delegation for broad codebase orientation. Ask for file and line references with concise conclusions.",
+        1,
+    );
+    legacy[0] = crate::agent::messages::system_message_from_prompt(&old, "");
+
+    for (mut resumed, messages) in [
+        (planner(), legacy),
+        (planner(), saved.messages.clone()),
+        (previous, saved.messages.clone()),
+    ] {
         resumed
-            .restore_persisted_context_messages_with_ids(saved.messages.clone(), saved.ids.clone())
+            .restore_persisted_context_messages_with_ids(messages, saved.ids.clone())
             .await;
         assert_eq!(message_content(&resumed.context_messages()[0]), ordinary);
         assert_eq!(

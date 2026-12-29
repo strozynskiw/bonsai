@@ -279,14 +279,23 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
                     | "hook"
             ) {
                 assert!(first.starts_with(ordinary), "{scenario}");
+                assert!(first.contains("Use available delegation for broad codebase orientation"));
+                assert!(!first.contains("Honor delegation requests"));
             } else {
                 let (persona, _) = first.split_once("## Available tools").unwrap();
+                assert!(
+                    !persona.contains("Use available delegation for broad codebase orientation")
+                );
                 assert!(
                     persona.len() * 3 < ordinary.len() * 2,
                     "{scenario}: {}",
                     persona.len()
                 );
                 for requirement in [
+                    "Honor delegation requests",
+                    "Otherwise inspect directly first",
+                    "delegate only distinct questions that affect the split and need broader research",
+                    "Avoid overlapping searches",
                     "You never modify project files",
                     "approved `gh`/`glab`",
                     "read_docs",
