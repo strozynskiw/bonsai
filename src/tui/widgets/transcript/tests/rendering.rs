@@ -33,6 +33,7 @@ fn completed_run_with_unconfirmed_files_keeps_evidence_on_separate_lines() {
                 intent: "File edited successfully: src/_lib_.rs".into(),
                 added_lines: 2,
                 removed_lines: 1,
+                net_unavailable: false,
             }],
             ..Default::default()
         },

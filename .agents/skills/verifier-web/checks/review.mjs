@@ -13,7 +13,7 @@ const items = [
 ];
 const files = collectChanges(items);
 assert.deepEqual([...files.keys()], ['a.py', 'b.py']);
-assert.equal(files.get('a.py').added, 5);
+assert.equal(files.get('a.py').added, null, 'cannot compose edits without their lines');
 assert.deepEqual(files.get('a.py').edits.map((e) => e.key), ['t-1:0', 't-3:0']);
 assert.equal(files.get('b.py').edits[0].key, 't-1:1');
 assert.equal(selectReviewPath(new Map(), 'b.py', true), 'b.py', 'keep the linked file while its preview loads');

@@ -1655,6 +1655,59 @@ fn followup_delivery_is_invocation_owned_and_cannot_arrive_after_close() {
 }
 
 #[test]
+fn net_changes_in_live_events_prepend_pages_and_rewinds() {
+    use super::{contract, sink::SessionSink};
+    use crate::diff::build_file_diff;
+    use crate::output::{OutputSink, ToolExecutionStatus::Succeeded};
+    use crate::protocol::TranscriptItem;
+    use serde_json::json;
+
+    let sink = SessionSink::new(Vec::new());
+    let mut previous = None;
+    for (index, text) in ["a\nb\n", "A\nb\n", "A\nB\n"].into_iter().enumerate() {
+        let id = index.to_string();
+        sink.tool_started(&id, "write", "{}");
+        let (_, _, mut events) = sink.subscribe();
+        let file = build_file_diff("example.txt".into(), previous, text);
+        sink.tool_finished_with_diff(&id, "edit", Succeeded, file);
+        let event = contract::event(&events.try_recv().unwrap().event);
+        let diff = &event["result"]["content"]["diff"];
+        let history = sink.transcript();
+        let saved = contract::transcript_item(history.last().unwrap());
+        assert_eq!(diff, &saved["data"]["diff"]);
+        if index > 0 {
+            assert_eq!(diff["net"], json!({"added":2,"removed":0}));
+            assert_eq!(diff["removed_lines"], 1);
+        }
+        previous = Some(text);
+    }
+    // The saved session keeps its raw receipts. Loading only its newest
+    // entry must still account for edits before that page.
+    let bytes = serde_json::to_string(&sink.transcript()).unwrap();
+    assert!(!bytes.contains("\"net\""));
+    let items: Vec<TranscriptItem> = serde_json::from_str(&bytes).unwrap();
+    let restored = SessionSink::new(items.clone());
+    let tail = restored.subscribe_window(|len| len - 1..len);
+    let saved = contract::transcript_item(&tail.transcript[0]);
+    assert_eq!(saved["data"]["diff"]["net"], json!({"added":2,"removed":0}));
+    assert_eq!(
+        saved["data"]["diff"],
+        saved["data"]["tool_result"]["content"]["diff"]
+    );
+    restored.rewound(items[..1].to_vec());
+    restored.tool_started("later", "edit", "{}");
+    restored.tool_finished_with_diff(
+        "later",
+        "edit",
+        Succeeded,
+        build_file_diff("example.txt".into(), Some("a\nb\n"), "one\n"),
+    );
+    let history = restored.transcript();
+    let saved = contract::transcript_item(history.last().unwrap());
+    assert_eq!(saved["data"]["diff"]["net"], json!({"added":1,"removed":0}));
+}
+
+#[test]
 fn tool_result_events_and_snapshots_share_the_recorded_timing() {
     use crate::output::{OutputSink, ToolExecutionStatus};
     use crate::protocol::TranscriptItem;

@@ -54,3 +54,36 @@ for (const session of [live, reloaded]) {
   assert.deepEqual([...collectChanges(session.items).keys()], ['a.py','b.py']);
 }
 console.log('replacement tool output checks passed');
+
+// Live chat, restored sessions and pages loaded newest first agree with Review.
+{
+  const path = 'example.txt';
+  // The server composes chronological receipts before paging them.
+  const edit = (id, added_lines, removed_lines, net) => {
+    const diff = { path, added_lines, removed_lines, net };
+    return { type:'tool_activity', data:{ id, status:'succeeded', name:'write', diff } };
+  };
+  function verify(transcript, expected) {
+    const live = emptySession(4);
+    for (const {data:{id, name, diff}} of transcript) {
+      applyEvent(live, {kind:'tool_started',id,name,arguments:'{}'});
+      applyEvent(live, {kind:'tool_result',id,result:{status:'succeeded',content:{type:'edit',diff}}});
+    }
+    const tail = applySnapshot(emptySession(4), {transcript:transcript.slice(1), offset:1});
+    prependTranscript(tail, transcript.slice(0, 1), 0);
+    for (const session of [live, applySnapshot(emptySession(4), {transcript}), tail]) {
+      assert.deepEqual(session.files.get(path), expected);
+      const file = collectChanges(session.items).get(path);
+      assert.deepEqual({added:file.added, removed:file.removed}, expected);
+      assert.equal(file.edits.length, transcript.length);
+    }
+  }
+  const created = edit('create',2,0);
+  const updated = edit('update',1,1,{added:2,removed:0});
+  verify([created,updated,edit('again',1,1,{added:2,removed:0})], {added:2,removed:0});
+  const first = edit('first',1,1);
+  verify([first,edit('undo',1,1,{added:0,removed:0})], {added:0,removed:0});
+  verify([first,edit('another',1,1,{added:2,removed:2})], {added:2,removed:2});
+  verify([first,edit('partial',1,1,null)], {added:null,removed:null});
+  verify([first,edit('legacy',1,1)], {added:null,removed:null});
+}

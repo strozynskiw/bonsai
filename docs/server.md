@@ -807,6 +807,14 @@ stays structured — render those too instead of showing only `path`. The pinned
 example is the `tool_result` entry in
 [server-contract.json](server-contract.json).
 
+The line counts on a diff always describe that one edit. For a repeated path
+the server also projects `net: {added, removed}` from the first recorded edit
+through this one, including earlier transcript pages. Use the latest count for
+each file in session summaries. Keep the individual diffs for inspection.
+A `null` net means the available history cannot establish a total. A missing
+field means a first edit or an older server. Session totals describe recorded
+edits only. Finish independently compares the current checkout with Git.
+
 A foreground shell command that changed project files has the same diff in
 `changes`, next to its `command` content and also when it failed. `changes` is
 absent when nothing changed or nothing can be shown. It leaves out binary files,

@@ -338,9 +338,7 @@ pub(crate) fn transcript_item(item: &crate::protocol::TranscriptItem) -> Value {
     let mut value = serde_json::to_value(without_error_diagnostics(item)).unwrap_or(Value::Null);
     match item {
         crate::protocol::TranscriptItem::ToolActivity(activity) => {
-            if let Some(result) = &activity.tool_result {
-                value["data"]["tool_result"] = tool_result(result);
-            }
+            project_activity(&mut value["data"], activity);
         }
         crate::protocol::TranscriptItem::ExecutionGroup(group) => {
             for (entry, activity) in value["data"]["tools"]
@@ -349,9 +347,7 @@ pub(crate) fn transcript_item(item: &crate::protocol::TranscriptItem) -> Value {
                 .flatten()
                 .zip(&group.tools)
             {
-                if let Some(result) = &activity.tool_result {
-                    entry["tool_result"] = tool_result(result);
-                }
+                project_activity(entry, activity);
             }
         }
         _ => {}
@@ -383,8 +379,47 @@ fn review_data(text: &str, run_id: &str, comments: &[crate::protocol::SentReview
     json!({"text": text, "review": review})
 }
 
+fn project_activity(value: &mut Value, activity: &crate::protocol::ToolActivity) {
+    if let Some(result) = &activity.tool_result {
+        value["tool_result"] = tool_result(result);
+    }
+    if let Some(diff) = &activity.diff {
+        project_net(&mut value["diff"], diff);
+        // Saved activities may repeat this diff in the structured result.
+        // Only the canonical activity diff was replayed on restore.
+        if activity
+            .tool_result
+            .as_ref()
+            .and_then(|r| r.diff())
+            .is_some_and(|d| d.path == diff.path)
+        {
+            project_net(&mut value["tool_result"]["content"]["diff"], diff);
+        }
+    }
+}
+
+fn project_net(value: &mut Value, file: &crate::diff::FileDiff) {
+    if let Some(net) = file.net {
+        value["net"] = json!(net);
+    }
+    if let Some(extras) = value
+        .get_mut("additional_files")
+        .and_then(Value::as_array_mut)
+    {
+        for (entry, extra) in extras.iter_mut().zip(&file.additional_files) {
+            project_net(entry, extra);
+        }
+    }
+}
+
 fn tool_result(result: &crate::protocol::ToolResult) -> Value {
     let mut value = serde_json::to_value(result).unwrap_or(Value::Null);
+    if let Some(diff) = result.diff() {
+        project_net(&mut value["content"]["diff"], diff);
+    }
+    if let Some(diff) = &result.changes {
+        project_net(&mut value["changes"], diff);
+    }
     if let Some(inspection) = &result.inspection {
         value["inspection"] = serde_json::to_value(inspection.reference()).unwrap_or(Value::Null);
     }
@@ -879,6 +914,7 @@ pub(crate) mod tests {
             added_lines: 1,
             removed_lines: 1,
             additional_files: Box::default(),
+            net: None,
         };
         let mut result = crate::protocol::ToolResult::legacy(
             "Edited src/main.rs".into(),

@@ -593,7 +593,8 @@ pub struct TranscriptModel {
     /// it was built at. Rebuilt only when the content actually changed, so an
     /// unchanged interval hands the writer a refcount bump, never a deep clone.
     shared: std::cell::RefCell<Option<(u64, Arc<Vec<TranscriptItem>>)>>,
-    changed_files: std::cell::OnceCell<std::collections::BTreeMap<String, (usize, usize)>>,
+    changed_files:
+        std::cell::OnceCell<std::collections::BTreeMap<String, Option<crate::diff::DiffStats>>>,
 }
 
 impl Clone for TranscriptModel {
@@ -663,7 +664,9 @@ impl TranscriptModel {
 
     /// Aggregate recorded diffs once per revision, shared by sidebar layout
     /// and rendering. Status-only frames do not scan the transcript.
-    pub(crate) fn changed_files(&self) -> &std::collections::BTreeMap<String, (usize, usize)> {
+    pub(crate) fn changed_files(
+        &self,
+    ) -> &std::collections::BTreeMap<String, Option<crate::diff::DiffStats>> {
         self.changed_files.get_or_init(|| {
             let mut changed = std::collections::BTreeMap::new();
             let mut seen = std::collections::HashSet::new();
@@ -684,12 +687,10 @@ impl TranscriptModel {
                     .map(|(_, diff)| diff)
                     .flat_map(|diff| diff.files())
                 {
-                    let entry = changed.entry(diff.path.clone()).or_insert((0, 0));
-                    entry.0 += diff.added_lines;
-                    entry.1 += diff.removed_lines;
+                    changed.entry(diff.path.clone()).or_insert_with(crate::diff::NetChange::default).push(diff);
                 }
             }
-            changed
+            changed.into_iter().map(|(path, change)| (path, change.stats())).collect()
         })
     }
 

@@ -1,6 +1,7 @@
 // DOM rendering. Every text from the server goes through textContent or the
 // safe markdown renderer; nothing is assigned as HTML.
 import { button as actionButton, el, liveRegion, navigationKey, plural } from './dom.js';
+import { netCount } from './store.js';
 import { patchMarkdown } from './markdown.js';
 import { entryKey } from './responses.js';
 
@@ -1098,11 +1099,19 @@ function renderEdit(item, expanded) {
 }
 
 function fileTotals(files) {
-  const total = field => files.reduce((n, file) => n + (file[field] ?? 0), 0);
-  return diffCounts(total('added_lines'), total('removed_lines'));
+  const totals = new Map();
+  for (const file of files) totals.set(file.path, netCount(file, totals.has(file.path)));
+  let added = 0, removed = 0;
+  for (const count of totals.values()) {
+    if (count.added === null) return diffCounts(null, null);
+    added += count.added;
+    removed += count.removed;
+  }
+  return diffCounts(added, removed);
 }
 
 export function diffCounts(added, removed) {
+  if (added === null) return el('span', 'meta', 'Net unavailable');
   const node = el('span', 'mono');
   node.append(el('span', 'plus', `+${added ?? 0}`), ' ', el('span', 'minus', `−${removed ?? 0}`));
   return node;

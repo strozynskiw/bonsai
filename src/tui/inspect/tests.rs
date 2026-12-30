@@ -81,6 +81,11 @@ fn work_counts_accepted_operations_only_and_lists_each_file_once() {
 fn changes_include_what_a_command_did_even_when_it_failed() {
     let mut app = session();
     let mut command = edit("bash-1", "src/parser.rs");
+    command.diff = Some(Box::new(build_file_diff(
+        "src/parser.rs".into(),
+        Some("new\n"),
+        "newer\n",
+    )));
     command.name = "bash".into();
     command.arguments = r#"{"command":"./rename.sh"}"#.into();
     command.status = ToolStatus::Failed;
@@ -89,12 +94,38 @@ fn changes_include_what_a_command_did_even_when_it_failed() {
     command.tool_result = Some(Box::new(result));
     app.transcript.push(TranscriptItem::ToolActivity(command));
 
-    assert_eq!(app.transcript.changed_files()["src/parser.rs"], (2, 2));
+    let catalog = Catalog::from_session(&app, None, false);
+    assert_eq!(catalog.totals[&catalog.work[0]], "2 edits · +1 -1");
     let state = Inspection::new(&app, Start::Changes, None);
     assert_eq!(state.data.files["src/parser.rs"].len(), 2);
     assert_eq!(
         state.current().unwrap().summary,
         "Edit 2 of 2 · modified by a command +1 -1"
+    );
+}
+
+#[test]
+fn work_lists_net_changes_and_keeps_each_original_receipt() {
+    let mut app = session();
+    for (id, path, old, new) in [
+        ("undo", "src/parser.rs", Some("new\n"), "old\n"),
+        ("add", "new.txt", None, "one\ntwo\n"),
+        ("first", "new.txt", Some("one\ntwo\n"), "first\ntwo\n"),
+        ("second", "new.txt", Some("first\ntwo\n"), "first\nsecond\n"),
+    ] {
+        let mut tool = edit(id, path);
+        tool.diff = Some(Box::new(build_file_diff(path.into(), old, new)));
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    let catalog = Catalog::from_session(&app, None, false);
+    let parser = &catalog.files["src/parser.rs"];
+    let new = &catalog.files["new.txt"];
+    assert_eq!(catalog.totals[&parser[1]], "2 edits · +0 -0");
+    assert_eq!(catalog.totals[&new[2]], "3 edits · +2 -0");
+    assert!(
+        catalog.docs[new[2]]
+            .summary
+            .contains("Edit 3 of 3 · modified +1 -1")
     );
 }
 
@@ -442,7 +473,7 @@ fn repeated_call_ids_in_different_turns_are_distinct_operations() {
     let data = Catalog::from_session(&app, None, false);
     assert_eq!(data.files["src/parser.rs"].len(), 2);
     assert_eq!(data.work.len(), 1);
-    assert_eq!(data.totals[&data.work[0]], "2 edits · +2 -2");
+    assert_eq!(data.totals[&data.work[0]], "2 edits · net unavailable");
 }
 
 #[test]

@@ -61,6 +61,8 @@ pub(super) async fn snapshot(context: SessionRequest, req: Request) -> Result<Re
         saved.transcript.push(contract::unsaved_result_notice());
     }
     let start = page.start(saved.transcript.len(), limit);
+    let end = start.saturating_add(limit).min(total);
+    crate::server::sink::RecordedChanges::restore(&mut saved.transcript[..end]);
     let includes_notice = unsaved && (start..start.saturating_add(limit)).contains(&total);
     let goal = api
         .0

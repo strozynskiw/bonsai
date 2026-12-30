@@ -1012,6 +1012,7 @@ fn implementation_stall_guard_resets_on_progress_and_rearms_nudges() {
                 added_lines: 1,
                 removed_lines: 1,
                 additional_files: Box::default(),
+                net: None,
             },
         },
         Some(crate::tool::ToolEffectPolicy::SelfAuthorized),

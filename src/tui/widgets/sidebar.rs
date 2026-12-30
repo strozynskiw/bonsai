@@ -732,17 +732,9 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
         let show_changes = room > 0 && !fits_exactly;
         let slots = room.saturating_sub(usize::from(show_changes));
         let visible = changed.len().min(PREVIEW_FILES).min(slots);
-        let (added, removed) = changed.values().fold((0usize, 0usize), |(a, r), (da, dr)| {
-            (a.saturating_add(*da), r.saturating_add(*dr))
-        });
+        let total = crate::diff::DiffStats::total(changed.values().copied());
         let mut files = vec![(
-            change_row(
-                &format!("Changed · {}", changed.len()),
-                added,
-                removed,
-                width,
-                None,
-            ),
+            change_row(&format!("Changed · {}", changed.len()), total, width, None),
             Open(Start::Section(Section::Files)),
         )];
         let previews = changed.iter().take(visible).map(|(path, stats)| {
@@ -752,9 +744,9 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
             )
         });
         let labels = FileLabels::new(previews.clone().map(|(path, _)| path));
-        for (i, (shown, (added, removed))) in previews.enumerate() {
+        for (i, (shown, stats)) in previews.enumerate() {
             files.push((
-                change_row(shown, *added, *removed, width, Some(&labels)),
+                change_row(shown, *stats, width, Some(&labels)),
                 Open(Start::File(i)),
             ));
         }
@@ -781,15 +773,16 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
 
 fn change_row(
     name: &str,
-    added: usize,
-    removed: usize,
+    stats: Option<crate::diff::DiffStats>,
     width: usize,
     files: Option<&FileLabels>,
 ) -> Line<'static> {
     let heading = files.is_none();
     let palette = theme::palette();
-    let plus = format!(" +{added}");
-    let minus = format!(" -{removed}");
+    let (plus, minus) = match stats {
+        Some(stats) => (format!(" +{}", stats.added), format!(" -{}", stats.removed)),
+        None => (" net n/a".to_string(), String::new()),
+    };
     let room = width.saturating_sub(plus.len() + minus.len());
     let style = if heading {
         theme::label(palette.tool)
@@ -807,7 +800,14 @@ fn change_row(
     Line::from(vec![
         Span::styled(label, style),
         Span::raw(padding),
-        Span::styled(plus, theme::body(palette.added)),
+        Span::styled(
+            plus,
+            if stats.is_some() {
+                theme::body(palette.added)
+            } else {
+                theme::muted()
+            },
+        ),
         Span::styled(minus, theme::body(palette.removed)),
     ])
 }

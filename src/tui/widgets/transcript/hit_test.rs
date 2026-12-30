@@ -374,12 +374,13 @@ mod tests {
     fn consecutive_edits_share_a_heading_but_each_pair_opens_its_own_call() {
         let path = "/project/src/計算.rs";
         let mut tools = Vec::new();
-        for id in ["one", "two"] {
+        // The second tool reads the actual result of the first edit.
+        for (id, before) in [("one", "old\nother\n"), ("two", "new one\n")] {
             let mut tool = finished_read_tool(id, path, ToolStatus::Succeeded);
             tool.name = "edit".into();
             tool.diff = Some(Box::new(crate::diff::build_file_diff(
                 path.into(),
-                Some("old\nother\n"),
+                Some(before),
                 &format!("new {id}\n"),
             )));
             tools.push(tool);
@@ -407,10 +408,11 @@ mod tests {
             }
             assert_eq!(text.matches("src/計算.rs").count(), 1, "{text}");
             assert!(
-                text.contains("+2 -4") && text.contains("+ new one"),
+                text.contains("+1 -2") && text.contains("+ new one"),
                 "{text}"
             );
-            assert_eq!(text.matches("- old").count(), 2, "{text}");
+            assert_eq!(text.matches("- old").count(), 1, "{text}");
+            assert!(text.contains("- new one"), "{text}");
             if width >= 80 {
                 assert_eq!(text.matches("/changes").count(), 1, "{text}");
                 assert!(text.contains("2 edits"), "{text}");

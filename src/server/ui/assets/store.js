@@ -33,7 +33,7 @@ export function emptySession(id) {
     context: null,
     /** The unfinished answer on screen. Only final text joins the record. @type {Item|null} */ draft: null,
     status: '',
-    /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
+    /** @type {Map<string, {added: number|null, removed: number|null}>} */ files: new Map(),
     seq: 0,
     receipts: [],
     // Text deltas only advance the last item's version. Changing an
@@ -165,10 +165,10 @@ export function prependTranscript(session, entries, offset) {
     else session.queuedFollowups.add(id);
   }
   if (session.outcome === null) session.outcome = older.outcome;
-  for (const [path, count] of older.files) {
-    const known = session.files.get(path);
-    session.files.set(path, known ? { added: known.added + count.added, removed: known.removed + count.removed } : count);
-  }
+  // Every projected total already accounts for older pages. Preserve the
+  // latest receipt for each path, including an explicit unavailable total.
+  session.files.clear();
+  for (const item of session.items) recordFiles(session, item.diff ?? item.changes);
   session.offset = offset;
   return added;
 }
@@ -280,12 +280,16 @@ function recordFiles(session, diff) {
   if (!diff) return;
   for (const file of [diff, ...(diff.additional_files ?? [])]) {
     if (!file?.path) continue;
-    const prev = session.files.get(file.path) ?? { added: 0, removed: 0 };
-    session.files.set(file.path, {
-      added: prev.added + (file.added_lines ?? 0),
-      removed: prev.removed + (file.removed_lines ?? 0),
-    });
+    session.files.set(file.path, netCount(file, session.files.has(file.path)));
   }
+}
+
+// A first edit is its own net change. Without cumulative evidence, an
+// older server's repeated edits cannot safely be added together.
+export function netCount(file, repeated) {
+  return file.net ?? (repeated || file.net === null
+    ? { added: null, removed: null }
+    : { added: file.added_lines ?? 0, removed: file.removed_lines ?? 0 });
 }
 
 export function followupKey(run, request) { return JSON.stringify([run, request]); }

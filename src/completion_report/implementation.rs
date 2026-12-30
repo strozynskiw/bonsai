@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{CompletionGap, UsageTotals};
-use crate::diff::{DiffStatus, FileDiff};
+use crate::diff::{DiffStatus, FileDiff, NetChange};
 use crate::output::ToolExecutionStatus;
 use crate::run_budget::RunBudgetExhaustion;
 use crate::self_review::{SelfReviewDisposition, SelfReviewRunRecord, SelfReviewRunStatus};
@@ -134,6 +134,9 @@ pub(crate) struct CompletionFileChange {
     pub(crate) intent: String,
     pub(crate) added_lines: usize,
     pub(crate) removed_lines: usize,
+    /// Full counts could not be recovered from the saved edits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) net_unavailable: bool,
 }
 
 /// Authorization evidence summarized without exposing command arguments.
@@ -500,7 +503,9 @@ impl CompletionReport {
                 "files"
             };
             outcome.push_str(&format!(" · {} {noun} changed", self.changed_files.len()));
-            if added > 0 || removed > 0 {
+            if self.changed_files.iter().any(|file| file.net_unavailable) {
+                outcome.push_str(" · net unavailable");
+            } else if added > 0 || removed > 0 {
                 outcome.push_str(&format!(" · +{added} -{removed}"));
             }
         }
@@ -511,7 +516,9 @@ impl CompletionReport {
         }
         if !self.changed_files.is_empty() {
             for change in self.changed_files.iter().take(MAX_RENDERED_FILES) {
-                if change.intent.starts_with("File edited successfully: ")
+                if change.net_unavailable {
+                    lines.push(format!("  {} · net unavailable", change.path));
+                } else if change.intent.starts_with("File edited successfully: ")
                     || change.intent.starts_with("File successfully written: ")
                 {
                     lines.push(format!(
@@ -870,6 +877,7 @@ impl CompletionEvidenceSnapshot {
 #[derive(Debug, Default)]
 struct CompletionEvidenceState {
     changed_files: BTreeMap<String, CompletionFileChange>,
+    changes: BTreeMap<String, NetChange>,
     active_tools: HashMap<String, ActiveToolInvocation>,
     latest_tool_outcomes: BTreeMap<ToolInvocationKey, ToolInvocationOutcome>,
     /// Consecutive-failure streak per identical invocation key; a success of
@@ -886,6 +894,8 @@ impl CompletionEvidenceState {
         let intent = compact_intent(intent);
         for file in diff.files() {
             let path = crate::redact::redact(&file.path).into_owned();
+            let change = self.changes.entry(path.clone()).or_default();
+            change.push(file);
             let entry =
                 self.changed_files
                     .entry(path.clone())
@@ -895,11 +905,14 @@ impl CompletionEvidenceState {
                         intent: intent.clone(),
                         added_lines: 0,
                         removed_lines: 0,
+                        net_unavailable: false,
                     });
             entry.status = file.status;
             entry.intent.clone_from(&intent);
-            entry.added_lines = entry.added_lines.saturating_add(file.added_lines);
-            entry.removed_lines = entry.removed_lines.saturating_add(file.removed_lines);
+            entry.net_unavailable = change.stats().is_none();
+            let stats = change.stats().unwrap_or_default();
+            entry.added_lines = stats.added;
+            entry.removed_lines = stats.removed;
         }
     }
 }
@@ -1071,6 +1084,7 @@ impl CompletionEvidenceCollector {
                     intent: intent.clone(),
                     added_lines: 0,
                     removed_lines: 0,
+                    net_unavailable: true,
                 });
         }
     }
@@ -1230,8 +1244,28 @@ mod tests {
         let snapshot = collector.snapshot();
         assert_eq!(snapshot.changed_files.len(), 1);
         assert_eq!(snapshot.changed_files[0].intent, "refine config");
-        assert_eq!(snapshot.changed_files[0].added_lines, 2);
-        assert_eq!(snapshot.changed_files[0].removed_lines, 1);
+        assert_eq!(snapshot.changed_files[0].added_lines, 1);
+        assert_eq!(snapshot.changed_files[0].removed_lines, 0);
+    }
+
+    #[test]
+    fn collector_counts_the_net_change_including_command_edits() {
+        let collector = CompletionEvidenceCollector::default();
+        for (old, new) in [
+            (None, "one\ntwo\n"),
+            (Some("one\ntwo\n"), "first\ntwo\n"),
+            (Some("first\ntwo\n"), "first\nsecond\n"),
+        ] {
+            collector.record_command_changes(&build_file_diff("a".into(), old, new));
+        }
+        let created = &collector.snapshot().changed_files[0];
+        assert_eq!((created.added_lines, created.removed_lines), (2, 0));
+        collector.begin_run();
+        for (old, new) in [("before", "after"), ("after", "before")] {
+            collector.record_command_changes(&build_file_diff("a".into(), Some(old), new));
+        }
+        let restored = &collector.snapshot().changed_files[0];
+        assert_eq!((restored.added_lines, restored.removed_lines), (0, 0));
     }
 
     #[test]
@@ -1425,6 +1459,7 @@ mod tests {
                     intent: "update entry point".to_string(),
                     added_lines: 1,
                     removed_lines: 0,
+                    net_unavailable: false,
                 }],
                 unresolved_tool_failure: true,
                 repeated_tool_failure: false,
@@ -1476,6 +1511,7 @@ mod tests {
                     intent: "save a reminder".to_string(),
                     added_lines: 1,
                     removed_lines: 0,
+                    net_unavailable: false,
                 }],
                 ..CompletionEvidenceSnapshot::default()
             },

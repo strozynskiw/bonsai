@@ -2374,6 +2374,7 @@ mod tests {
                         added_lines: 0,
                         removed_lines: 0,
                         additional_files: Box::default(),
+                        net: None,
                     })),
                     started_at: std::time::Instant::now(),
                     finished_at: None,

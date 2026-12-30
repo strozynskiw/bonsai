@@ -1111,6 +1111,7 @@ mod tests {
                     added_lines: 2,
                     removed_lines: 1,
                     additional_files: Box::default(),
+                    net: None,
                 })),
                 started_at: started,
                 finished_at: Some(now),

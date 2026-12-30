@@ -100,8 +100,65 @@ pub(crate) struct Subscription {
     pub(crate) events: broadcast::Receiver<OrderedEvent>,
 }
 
+/// Build session totals in chronological order, before a transcript is paged.
+/// Keep each tool's receipt intact for Review, including edits that cancel out.
+#[derive(Debug, Default)]
+pub(super) struct RecordedChanges(std::collections::BTreeMap<String, crate::diff::NetChange>);
+
+impl RecordedChanges {
+    pub(super) fn restore(transcript: &mut [TranscriptItem]) -> Self {
+        let mut totals = Self::default();
+        for item in transcript {
+            let tools = match item {
+                TranscriptItem::ToolActivity(tool) => std::slice::from_mut(tool),
+                TranscriptItem::ExecutionGroup(group) => &mut group.tools[..],
+                _ => continue,
+            };
+            for tool in tools {
+                if tool.status == crate::protocol::ToolStatus::Succeeded
+                    && tool
+                        .tool_result
+                        .as_ref()
+                        .is_none_or(|r| r.status.is_success() && r.denied_request_id.is_none())
+                    && let Some(diff) = tool.diff.as_deref_mut()
+                {
+                    totals.record(diff);
+                } else if let Some(result) = tool.tool_result.as_deref_mut() {
+                    totals.result(result);
+                }
+            }
+        }
+        totals
+    }
+
+    fn result(&mut self, result: &mut ToolResult) {
+        if result.status.is_success()
+            && result.denied_request_id.is_none()
+            && let crate::protocol::ToolResultContent::Edit { diff, .. } = &mut result.content
+        {
+            self.record(diff);
+        } else if let Some(diff) = result.changes.as_deref_mut() {
+            // A shell command can change files before returning an error.
+            self.record(diff);
+        }
+    }
+
+    fn record(&mut self, file: &mut crate::diff::FileDiff) {
+        use std::collections::btree_map::Entry;
+        let entry = self.0.entry(file.path.clone());
+        let repeated = matches!(entry, Entry::Occupied(_));
+        let change = entry.or_default();
+        change.push(file);
+        file.net = repeated.then(|| change.stats());
+        for extra in &mut file.additional_files {
+            self.record(extra);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
+    changes: RecordedChanges,
     sequence: u64,
     prefix: Vec<TranscriptItem>,
     usage: (u64, u64, Option<u64>),
@@ -183,11 +240,12 @@ pub(crate) struct SessionSink {
 }
 
 impl SessionSink {
-    pub(crate) fn new(prefix: Vec<TranscriptItem>) -> Arc<Self> {
+    pub(crate) fn new(mut prefix: Vec<TranscriptItem>) -> Arc<Self> {
         let (events, _) = broadcast::channel(256);
         Arc::new(Self {
             generation: uuid::Uuid::now_v7(),
             state: Mutex::new(State {
+                changes: RecordedChanges::restore(&mut prefix),
                 prefix,
                 ..State::default()
             }),
@@ -212,12 +270,13 @@ impl SessionSink {
 
     /// Replace history under the publication fence, invalidating all replay
     /// before the restore and asking existing subscribers to resnapshot.
-    pub(crate) fn rewound(&self, transcript: Vec<TranscriptItem>) {
+    pub(crate) fn rewound(&self, mut transcript: Vec<TranscriptItem>) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.recorder.take();
+        state.changes = RecordedChanges::restore(&mut transcript);
         state.prefix = transcript;
         state.followups = None;
         state.inspections.clear();
@@ -963,6 +1022,7 @@ impl OutputSink for SessionSink {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.changes.result(&mut result);
         let timing = self.recorder.tool_result(id, result.clone());
         state.emit(
             &self.events,

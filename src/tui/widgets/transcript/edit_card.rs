@@ -66,7 +66,8 @@ pub(super) fn rows(
         };
         let continued = index > 0 && same(&tools[index - 1]);
         if !continued {
-            let mut stats = file.own_stats();
+            let mut change = crate::diff::NetChange::default();
+            change.push(file);
             let mut count = 1;
             for next in tools[index + 1..]
                 .iter()
@@ -74,8 +75,7 @@ pub(super) fn rows(
                 .filter_map(single_file)
             {
                 count += 1;
-                stats.added = stats.added.saturating_add(next.added_lines);
-                stats.removed = stats.removed.saturating_add(next.removed_lines);
+                change.push(next);
             }
             let verb = match (count, file.status) {
                 (1, DiffStatus::Created) => "created",
@@ -85,6 +85,7 @@ pub(super) fn rows(
             let name = project_path(&file.path, paths.root);
             let name = crate::redact::redact(name);
             let label = format!("{marker}✓ {verb} ");
+            let stats = change.stats().unwrap_or_default();
             let added = if stats.added == 0 {
                 String::new()
             } else {

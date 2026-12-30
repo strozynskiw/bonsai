@@ -181,8 +181,10 @@ reports, errors, and blue peer-message cards.
 - **Tool cards** show a status glyph (`?` awaiting permission, spinner,
   `✓`/`✗`), per-tool argument previews, live durations, and workflow
   classification (format/lint/test/build/check/git). Consecutive successful edits to
-  one file share a heading with the project-relative path and cumulative
-  line counts. Each preview shows a removed and added line when available.
+  one file share a heading with the project-relative path and the net line
+  change. Editing a new line twice still counts as one addition. If the
+  recorded previews cannot establish the net change, the total is unavailable.
+  Each preview shows a removed and added line when available.
   Click a preview for that call or use `/changes` to review the patch.
   Long commands are cut to the free width so duration and result stay on one line. A failed command
   can show an exit code, a timeout or an interruption. Only an explicit

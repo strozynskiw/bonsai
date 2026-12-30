@@ -1805,6 +1805,7 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
                 intent: "File edited successfully: src/_lib_.rs".into(),
                 added_lines: 2,
                 removed_lines: 1,
+                net_unavailable: false,
             }],
             ..Default::default()
         },

@@ -4,6 +4,7 @@
 import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, plural, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard, liveRegion, navigationKey, verticalStep } from './dom.js';
+import { netCount } from './store.js';
 import { FinishPanel } from './finish.js';
 import { openConflicts } from './conflicts.js';
 
@@ -122,7 +123,7 @@ const INCOMPLETE = new Map([
 /**
  * Files this session changed, in first-touched order, with every edit's
  * diff (several edits to one file stay separate, oldest first).
- * @returns {Map<string, {path: string, added: number, removed: number, edits: {key: string, anchor: string, diff: any}[]}>}
+ * @returns {Map<string, {path: string, added: number|null, removed: number|null, edits: {key: string, anchor: string, diff: any}[]}>}
  */
 export function collectChanges(items) {
   const files = new Map();
@@ -130,9 +131,8 @@ export function collectChanges(items) {
   for (const item of items) {
     if (item.kind !== 'tool') continue;
     editFiles(recordedDiff(item)).forEach((diff, index) => {
-      const file = files.get(diff.path) ?? { path: diff.path, added: 0, removed: 0, edits: [] };
-      file.added += diff.added_lines ?? 0;
-      file.removed += diff.removed_lines ?? 0;
+      const file = files.get(diff.path) ?? { path: diff.path, edits: [] };
+      Object.assign(file, netCount(diff, file.edits.length));
       file.edits.push({ key: `${item.key}:${index}`, anchor: `${anchors.get(item.key) ?? item.key}:${index}`, diff });
       files.set(diff.path, file);
     });
@@ -1016,6 +1016,7 @@ export class ReviewView {
     const append = (file, node, preview = true) => {
       const li = el('li');
       node.title = file.byCommand ? `${file.path} · changed by a command, no diff recorded`
+        : file.added === null ? file.path + ' · Net unavailable'
         : `${file.path} · +${file.added} −${file.removed}` + (preview ? '' : ' · binary or too large');
       rows.push({ li, path: file.path, button: preview ? node : null });
       li.append(node);

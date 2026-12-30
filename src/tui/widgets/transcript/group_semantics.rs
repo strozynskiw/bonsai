@@ -105,8 +105,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
     let mut has_verify = false;
     let mut all_summary = !group.tools.is_empty();
     let mut all_questions = !group.tools.is_empty();
-    let mut added_lines = 0usize;
-    let mut removed_lines = 0usize;
+    let mut changes = std::collections::BTreeMap::new();
 
     for activity in &group.tools {
         let class = classify_activity(activity);
@@ -126,13 +125,14 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         {
             read_files.insert(path);
         }
-        if let Some(diff) = activity.shown_diff() {
+        if let Some(diff) = activity.recorded_changes() {
             for file in diff.files() {
                 edited_files.insert(file.path.clone());
+                changes
+                    .entry(&file.path)
+                    .or_insert_with(crate::diff::NetChange::default)
+                    .push(file);
             }
-            let stats = diff.stats();
-            added_lines = added_lines.saturating_add(stats.added);
-            removed_lines = removed_lines.saturating_add(stats.removed);
         } else if succeeded_call
             && matches!(activity.name.as_str(), "edit" | "write")
             && let Some(path) = path_arg(&activity.arguments)
@@ -175,6 +175,8 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         ExecutionPhase::Inspect
     };
 
+    let totals = crate::diff::DiffStats::total(changes.values().map(crate::diff::NetChange::stats))
+        .unwrap_or_default();
     ExecutionGroupSemantics {
         phase,
         total,
@@ -184,8 +186,8 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         read_files,
         edited_files,
         command_labels,
-        added_lines,
-        removed_lines,
+        added_lines: totals.added,
+        removed_lines: totals.removed,
         duration: group_duration(group).and_then(meaningful_duration),
     }
 }

@@ -540,15 +540,17 @@ impl Catalog {
             }
             if let Some(&doc) = edits.last() {
                 catalog.work.push(doc);
-                if let Some((added, removed)) = app.transcript.changed_files().get(path) {
+                if let Some(stats) = app.transcript.changed_files().get(path) {
                     let count = if edits.len() > 1 {
                         format!("{} edits · ", edits.len())
                     } else {
                         String::new()
                     };
-                    catalog
-                        .totals
-                        .insert(doc, format!("{count}+{added} -{removed}"));
+                    let total = match stats {
+                        Some(stats) => format!("+{} -{}", stats.added, stats.removed),
+                        None => "net unavailable".into(),
+                    };
+                    catalog.totals.insert(doc, format!("{count}{total}"));
                 }
             }
         }

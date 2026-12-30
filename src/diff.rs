@@ -1,3 +1,6 @@
+mod net;
+pub(crate) use net::NetChange;
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -63,12 +66,28 @@ pub struct FileDiff {
     /// without flattening it into a text-only success message.
     #[serde(default)]
     pub additional_files: Box<[FileDiff]>,
+    /// Server projection only. On a repeated edit the cumulative total is
+    /// either known or explicitly unavailable. Never persist a derived value.
+    #[serde(skip)]
+    pub(crate) net: Option<Option<DiffStats>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct DiffStats {
     pub added: usize,
     pub removed: usize,
+}
+
+impl DiffStats {
+    /// Never report a subtotal as the total when one history is incomplete.
+    pub(crate) fn total(mut files: impl Iterator<Item = Option<Self>>) -> Option<Self> {
+        files.try_fold(Self::default(), |mut sum, stats| {
+            let stats = stats?;
+            sum.added = sum.added.saturating_add(stats.added);
+            sum.removed = sum.removed.saturating_add(stats.removed);
+            Some(sum)
+        })
+    }
 }
 
 impl FileDiff {
@@ -301,6 +320,7 @@ pub fn build_file_diff(path: String, old: Option<&str>, new: &str) -> FileDiff {
         added_lines: stats.added,
         removed_lines: stats.removed,
         additional_files: Box::default(),
+        net: None,
     }
 }
 

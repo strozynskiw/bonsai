@@ -169,6 +169,7 @@ pub(super) fn file_diff_with_wide_line(tail: &str, pad: usize) -> crate::diff::F
         added_lines: 1,
         removed_lines: 0,
         additional_files: Box::default(),
+        net: None,
     }
 }
 

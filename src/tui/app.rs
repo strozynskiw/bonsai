@@ -4652,6 +4652,7 @@ mod tests {
                         added_lines: 0,
                         removed_lines: 0,
                         additional_files: Box::default(),
+                        net: None,
                     }),
                 };
                 typed
