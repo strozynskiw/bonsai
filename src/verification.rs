@@ -732,12 +732,13 @@ fn package_scripts(project_root: &Path) -> Option<std::collections::BTreeSet<Str
     // npm accepts a leading UTF-8 BOM from Windows editors.
     let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
     let document = serde_json::from_str::<serde_json::Value>(content).ok()?;
+    // npm can exit successfully for a blank script without running a check.
+    let scripts = document.get("scripts")?.as_object()?;
     Some(
-        document
-            .get("scripts")?
-            .as_object()?
-            .keys()
-            .cloned()
+        scripts
+            .iter()
+            .filter(|(_, value)| value.as_str().is_some_and(|s| !s.trim().is_empty()))
+            .map(|(name, _)| name.clone())
             .collect(),
     )
 }
@@ -908,6 +909,40 @@ mod tests {
         assert!(prompt.contains("typed recovery event"));
         assert!(prompt.contains("stops repeated deterministic failures"));
         assert!(prompt.contains("executed and skipped check"));
+    }
+
+    #[test]
+    fn node_scripts_require_nonblank_commands_for_each_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("package.json");
+        std::fs::write(root.path().join("pnpm-lock.yaml"), "").unwrap();
+        let resolve = || VerificationProfile::resolve(root.path(), &VerificationConfig::default());
+        for value in [r#""""#, r#""  \t\r\n""#, "false", "null", "[]", "{}"] {
+            let scripts = format!(r#"{{"scripts":{{"test":{value},"build":" tsc "}}}}"#);
+            std::fs::write(&package, format!("\u{feff}{scripts}\r\n")).unwrap();
+            let profile = resolve();
+            assert!(profile.tests.is_empty(), "{value}");
+            assert_eq!(profile.builds[0].command, "pnpm build");
+        }
+
+        std::fs::write(
+            &package,
+            r#"{"scripts":{"test":"node --test","build":" "}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.path().join("go.mod"), "module example.test/x\n").unwrap();
+        let profile = resolve();
+        assert_eq!(profile.tests[0].command, "pnpm test");
+        assert_eq!(profile.tests[1].command, "go test ./...");
+        assert_eq!(profile.builds.len(), 1);
+        assert_eq!(profile.builds[0].command, "go build ./...");
+
+        let config = VerificationConfig {
+            build: Some(vec!["make compile".into()]),
+            ..Default::default()
+        };
+        let explicit = VerificationProfile::resolve(root.path(), &config);
+        assert_eq!(explicit.builds[0].command, "make compile");
     }
 
     #[test]

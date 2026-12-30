@@ -205,6 +205,10 @@ noninteractive surfaces. In headless mode, `bonsai -p /test` or
 `-p /build` expands to the same bounded workflow, and stale, failed,
 interrupted, or incomplete verification exits non-zero.
 
+For Node projects, Bonsai detects `test` and `build` independently in the
+`scripts` section of `package.json`. Each script needs a nonblank string.
+An empty placeholder can make npm exit successfully without running a check.
+
 Blank entries in a test or build list are ignored. Bonsai keeps significant
 spaces when selecting a configured command, including a final escaped
 space. For readability, quote arguments such as `'invoice '` in the
