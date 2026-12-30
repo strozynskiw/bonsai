@@ -131,14 +131,10 @@ tui_start() {
     return 1
   fi
   if [[ -n "$launch_output" ]]; then printf '%s\n' "$launch_output" >&2; fi
-  # A pristine state root opens onboarding. Surface tests exercise the chat,
-  # so take its documented "later" path instead of seeding private state.
-  if wait_for "Welcome to Bonsai|$ready" "$E2E_STARTUP_WAIT"; then
-    if [ "$onboarding" != keep ] && tui_text | grep -qaF "Welcome to Bonsai"; then
-      tx send-keys -t "$E2E_SESSION" Escape
-    fi
-  fi
-  if ! wait_for "$ready" "$E2E_STARTUP_WAIT"; then
+  # Keep both startup windows. On a busy host the first may expire
+  # before onboarding appears, so handle it while waiting for readiness.
+  wait_for "Welcome to Bonsai|$ready" "$E2E_STARTUP_WAIT" || true
+  if ! wait_for "$ready" "$E2E_STARTUP_WAIT" "$onboarding"; then
     echo "  ❌ startup: '$ready' never rendered within ${E2E_STARTUP_WAIT}s"
     echo "----- pane -----"; tui_text; echo "----------------"
     E2E_FAIL=$((E2E_FAIL + 1))
@@ -222,12 +218,24 @@ wait_for_screen_settle() {
   return 0
 }
 
-# wait_for <regex> [timeout_s]: poll the pane until the regex appears.
+# wait_for <regex> [timeout_s] [onboarding]: only startup requests "later".
 wait_for() {
   local re="$1" timeout="${2:-10}" i=0 max
+  local onboarding="${3:-keep}" dismissed=0 pane
   max=$(( timeout * 7 ))   # ~150ms per poll
   while [ "$i" -lt "$max" ]; do
-    tui_text | grep -qaE "$re" && return 0
+    if pane="$(tui_text)"; then
+      if [[ "$onboarding" == later && "$pane" == *"Welcome to Bonsai"* ]]; then
+        # Escape once, even if the old screen lingers across redraws.
+        if (( !dismissed )); then
+          tx send-keys -t "$E2E_SESSION" Escape || return 1
+          dismissed=1
+          continue
+        fi
+      elif grep -qaE "$re" <<<"$pane"; then
+        return 0
+      fi
+    fi
     sleep 0.15; i=$((i + 1))
   done
   return 1

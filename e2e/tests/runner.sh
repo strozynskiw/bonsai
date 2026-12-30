@@ -139,6 +139,43 @@ test "$(cat cargo.log)" = build
   test ! -e unsafe-socket
 )
 
+# A busy launch can reach onboarding only in the second startup window.
+# Advance the fake pane by poll count, including a delayed redraw after Escape.
+(
+  source e2e/lib.sh
+  E2E_RUN_EVIDENCE_ROOT="$work/startup"
+  E2E_STARTUP_WAIT=1
+  e2e_begin "late onboarding"
+  sleep() { ticks=$((ticks + 1)); }
+  tx() {
+    case "$1" in
+      new-session|kill-server) ;;
+      capture-pane)
+        if (( ticks < 7 )); then return 0; fi
+        if [[ "$screen" == chat ]] || [[ "$screen" == late && "$sent" == Escape && "$ticks" -ge 9 ]]; then
+          echo "Coding · mock-model"
+        else
+          echo "Welcome to Bonsai"
+        fi ;;
+      send-keys) sent+="$4" ;;
+      *) exit 1 ;;
+    esac
+  }
+  ticks=0 sent='' screen=late
+  tui_start
+  [[ "$sent" == Escape && "$ticks" -ge 9 && "$ticks" -lt 14 ]]
+  ticks=0 sent='' screen=welcome
+  tui_start 120 34 "Welcome to Bonsai" keep
+  [[ -z "$sent" ]]
+  ticks=0 sent='' screen=chat
+  tui_start
+  [[ -z "$sent" ]]
+  ticks=0 sent='' screen=stuck
+  if tui_start > stuck.log 2>&1; then exit 1; fi
+  [[ "$sent" == Escape && "$ticks" -eq 14 && "$E2E_FAIL" -eq 1 ]]
+  grep -qF 'never rendered' stuck.log
+)
+
 # Run a real case against a terminal that has settled but is still shutting
 # down. Only a second liveness check lets the simulated verifier release its
 # locks. Screen captures and elapsed time cannot advance the handshake.
