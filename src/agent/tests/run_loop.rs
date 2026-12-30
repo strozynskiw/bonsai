@@ -2166,16 +2166,21 @@ mod issue_work {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn restarted_issue_work_keeps_its_edits_in_a_linked_project() {
+    fn linked_issue_project() -> TestFixture {
         let mut fixture = TestFixture::new();
         let real = fixture.project_root.join("real");
         let linked = fixture.project_root.join("linked");
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, &linked).unwrap();
         fixture.project_root = linked;
+        fixture
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restarted_issue_work_keeps_its_edits_in_a_linked_project() {
         let (_fixture, mut agent) = reopen_issue_at(
-            fixture,
+            linked_issue_project(),
             false,
             renderer_edit(FIXED),
             vec![check()],
@@ -2185,6 +2190,43 @@ mod issue_work {
         .await;
         let result = say(&mut agent, "continue").await;
         assert_eq!(result, AgentRunResult::Completed(EARLY.into()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restarted_issue_work_binds_edits_to_the_physical_checkout() {
+        let (mut fixture, saved) = reopen_issue_at(
+            linked_issue_project(),
+            false,
+            renderer_edit(FIXED),
+            vec![],
+            None,
+            AgentMode::Coding,
+        )
+        .await;
+        let pending = saved.pending_issue().unwrap();
+        assert_ne!(pending, Default::default());
+        let alias = fixture.project_root.clone();
+        fixture.project_root = alias.canonicalize().unwrap();
+        let mut same = issue_process(&fixture, vec![]);
+        same.restore_pending_issue(&pending);
+        same.prepare_pending_issue().await;
+
+        // A different checkout has the same dirty bytes under the old name.
+        let other = fixture.temp_dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        init_repo(&other);
+        commit_file(&other, "markdown.js", OLD, "renderer");
+        std::fs::write(other.join("markdown.js"), FIXED).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        fixture.project_root = alias;
+        let mut redirected = issue_process(&fixture, vec![]);
+        redirected.restore_pending_issue(&pending);
+        redirected.prepare_pending_issue().await;
+
+        assert_eq!(redirected.pending_issue().unwrap(), Default::default());
+        assert_eq!(same.pending_issue(), Some(pending));
     }
 
     #[tokio::test]

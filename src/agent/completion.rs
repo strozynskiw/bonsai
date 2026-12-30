@@ -782,7 +782,8 @@ pub(super) struct CompletionGuardState {
 
 #[derive(Debug)]
 struct IssueEvidence {
-    before: Option<super::verification::workspace::WorktreeSnapshot>,
+    // The path that named this checkout when work started may be a link.
+    before: Option<(PathBuf, super::verification::workspace::WorktreeSnapshot)>,
     changed: std::collections::BTreeSet<String>,
     written: std::collections::BTreeMap<String, String>,
     inspected: bool,
@@ -793,11 +794,17 @@ impl IssueEvidence {
         if self.changed.is_empty() {
             return false;
         }
-        let Some(before) = &self.before else {
+        let Some((root, before)) = &self.before else {
             return false;
         };
+        if !tokio::fs::canonicalize(&agent.project_root)
+            .await
+            .is_ok_and(|current| current == *root)
+        {
+            return false;
+        }
         let current = super::verification::workspace::capture_worktree_snapshot_including(
-            &agent.project_root,
+            root,
             &before.paths(),
             agent.workspace_capture(),
         )
@@ -1041,8 +1048,8 @@ impl Agent {
             issue
                 .before
                 .as_ref()
-                .map_or_else(Default::default, |before| {
-                    before.pending_issue(&self.project_root, &issue.written)
+                .map_or_else(Default::default, |(root, before)| {
+                    before.pending_issue(root, &issue.written)
                 }),
         )
     }
@@ -1061,14 +1068,22 @@ impl Agent {
         let Some(pending) = &self.completion.pending_issue else {
             return;
         };
-        let mut before = super::verification::workspace::capture_worktree_snapshot(
-            &self.project_root,
-            self.workspace_capture(),
-        )
-        .await;
-        let written = before.as_mut().map_or_else(Default::default, |snapshot| {
-            snapshot.restore_issue_edits(&self.project_root, pending)
-        });
+        // Bind saved work to a physical project. An alias can change between
+        // launches, and a different checkout may have identical dirty bytes.
+        let mut before = match tokio::fs::canonicalize(&self.project_root).await {
+            Ok(root) => super::verification::workspace::capture_worktree_snapshot(
+                &root,
+                self.workspace_capture(),
+            )
+            .await
+            .map(|snapshot| (root, snapshot)),
+            Err(_) => None,
+        };
+        let written = before
+            .as_mut()
+            .map_or_else(Default::default, |(root, snapshot)| {
+                snapshot.restore_issue_edits(root, pending)
+            });
         self.completion.pending_issue = None;
         self.completion.workspace_mutated = !written.is_empty();
         self.completion.action_observed = self.completion.workspace_mutated;
@@ -1086,10 +1101,12 @@ impl Agent {
         let Some(issue) = &mut self.completion.issue else {
             return;
         };
-        let resolver = crate::tool::ProjectPathResolver::new(&self.project_root);
+        let Some((root, _)) = &issue.before else {
+            return;
+        };
+        // Look up writes under the same checkout as the original snapshot.
+        let resolver = crate::tool::ProjectPathResolver::new(root);
         for path in paths {
-            // The tracker stores real paths; the project may be open through
-            // a link, such as a managed worktree below a linked Bonsai home.
             let Ok(resolved) = resolver.resolve_existing(path) else {
                 continue;
             };
