@@ -71,8 +71,12 @@ async fn surface_acceptance_snapshot(surface: SurfaceKind) -> SurfaceAcceptanceS
         failed_tool_attempts: 3,
         ..CompletionEvidenceSnapshot::default()
     };
-    let completion_status =
-        classify_completion_status(CompletionStatus::Completed, &completion_evidence, None);
+    let completion_status = classify_completion_status(
+        CompletionStatus::Completed,
+        &completion_evidence,
+        None,
+        None,
+    );
     let completion_report = CompletionReport::from_evidence(
         completion_status,
         completion_evidence,

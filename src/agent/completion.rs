@@ -644,6 +644,19 @@ pub(crate) struct CompletionGuardTrace {
 }
 
 impl CompletionGuardTrace {
+    /// Only the human request and the final accepted evidence can establish
+    /// that a check was incidental to an answer. A missing edit is not enough.
+    pub(crate) fn accepted_read_only_answer(&self) -> bool {
+        self.disposition == CompletionGuardDisposition::Accepted
+            && self.contract.goal_kind == CompletionGoalKind::Informational
+            && !self.contract.verification_required
+            && self.attempts.last().is_some_and(|attempt| {
+                !attempt.evidence.workspace_mutated
+                    && !attempt.evidence.plan_mutated
+                    && attempt.evidence.verification == CompletionCheckEvidence::NotRequired
+            })
+    }
+
     pub(crate) fn verification_is_unresolved(&self) -> Option<bool> {
         self.attempts.last().map(|attempt| {
             matches!(
@@ -2225,6 +2238,15 @@ const OTHER_MUTATION_DIRECTIVES: &[&str] = &[
 /// Recognize explicit workflow names using the same vocabulary as /test
 /// and /build. Free-form prompts are for the model to interpret.
 fn names_verification_workflow(clause: &str) -> bool {
+    if let Some(target) = ["make sure ", "ensure ", "make "]
+        .iter()
+        .find_map(|prefix| clause.strip_prefix(prefix))
+    {
+        let target = target.strip_prefix("that ").unwrap_or(target);
+        let target = target.strip_prefix("all ").unwrap_or(target);
+        let target = target.strip_prefix("the ").unwrap_or(target);
+        return starts_with_command(target, &["tests pass", "checks pass"]);
+    }
     let label = if let Some(target) = clause.strip_prefix("run ") {
         let target = target.strip_prefix("the ").unwrap_or(target);
         let name = target.split_whitespace().next().unwrap_or_default();

@@ -1536,7 +1536,12 @@ async fn build_completion_report(
         _ => Vec::new(),
     };
     let evidence = context.sink.completion_evidence().unwrap_or_default();
-    let status = classify_completion_status(base_status, &evidence, verification.as_ref());
+    let status = classify_completion_status(
+        base_status,
+        &evidence,
+        verification.as_ref(),
+        completion_guard.as_ref(),
+    );
     Some(CompletionReport::from_evidence(
         status,
         evidence,
@@ -1773,6 +1778,7 @@ mod tests {
         let status = crate::completion_report::classify_completion_status(
             CompletionStatus::Unverified,
             &evidence,
+            None,
             None,
         );
         apply_completion_report_status(&mut outcome, status);

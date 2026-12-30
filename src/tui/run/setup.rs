@@ -857,7 +857,7 @@ mod tests {
 
     fn report_for(sink: &dyn OutputSink) -> CompletionReport {
         let evidence = sink.completion_evidence().unwrap();
-        let status = classify_completion_status(CompletionStatus::Completed, &evidence, None);
+        let status = classify_completion_status(CompletionStatus::Completed, &evidence, None, None);
         CompletionReport::from_evidence(
             status,
             evidence,

@@ -18,6 +18,7 @@ use crate::verification::{
 const MAX_INTENT_CHARS: usize = 240;
 const MAX_RENDERED_FILES: usize = 5;
 const FILES_UNCONFIRMED: &str = "Bonsai could not confirm which files the checks covered.";
+pub(crate) const PROJECT_CHECK_FAILED: &str = "A project check failed.";
 
 /// Terminal state described by a completion report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +324,15 @@ impl CompletionReport {
             // may have succeeded, so describe attempts without claiming the
             // task is still blocked.
             caveats.push(match evidence.failed_tool_attempts {
+                1 if project_check_failed(
+                    status,
+                    &evidence,
+                    session.verification.as_ref(),
+                    guard,
+                ) =>
+                {
+                    PROJECT_CHECK_FAILED.to_string()
+                }
                 1 => "One tool call failed or was interrupted.".to_string(),
                 count => format!("{count} tool calls failed or were interrupted."),
             });
@@ -745,6 +755,25 @@ fn format_session_alert(alert: crate::run_budget::SessionBudgetAlertState) -> St
     }
 }
 
+/// An optional check can reveal a problem in the project while answering
+/// a question. Keep its failure in the report, separate from the task result.
+fn project_check_failed(
+    status: CompletionStatus,
+    evidence: &CompletionEvidenceSnapshot,
+    verification: Option<&VerificationRunRecord>,
+    guard: Option<&crate::agent::CompletionGuardTrace>,
+) -> bool {
+    status == CompletionStatus::Completed
+        && evidence.changed_files.is_empty()
+        && guard.is_some_and(crate::agent::CompletionGuardTrace::accepted_read_only_answer)
+        && verification.is_some_and(|run| {
+            run.status == VerificationRunStatus::Failed
+                && run.checks.iter().any(|check| {
+                    check.status == crate::verification::VerificationCheckStatus::Failed
+                })
+        })
+}
+
 /// Promote a nominally completed run to failed only on strong evidence: a
 /// detected tool-call loop (the same invocation failing repeatedly) or a
 /// verification run that actually failed. Non-completion terminal states
@@ -766,6 +795,7 @@ pub(crate) fn classify_completion_status(
     status: CompletionStatus,
     evidence: &CompletionEvidenceSnapshot,
     verification: Option<&VerificationRunRecord>,
+    guard: Option<&crate::agent::CompletionGuardTrace>,
 ) -> CompletionStatus {
     if !matches!(
         status,
@@ -778,7 +808,9 @@ pub(crate) fn classify_completion_status(
             || (run.status == VerificationRunStatus::Incomplete
                 && run.terminal_reason_kind == Some(VerificationTerminalReason::CommandChainFailed))
     });
-    if evidence.repeated_tool_failure || verification_failed {
+    if evidence.repeated_tool_failure
+        || (verification_failed && !project_check_failed(status, evidence, verification, guard))
+    {
         CompletionStatus::Failed
     } else {
         status
@@ -1150,7 +1182,7 @@ mod tests {
     fn unverified_report_is_distinct_from_failure_but_does_not_hide_failed_checks() {
         let evidence = CompletionEvidenceSnapshot::default();
         assert_eq!(
-            classify_completion_status(CompletionStatus::Unverified, &evidence, None),
+            classify_completion_status(CompletionStatus::Unverified, &evidence, None, None),
             CompletionStatus::Unverified
         );
         assert_eq!(CompletionStatus::Unverified.headline(), "Unverified");
@@ -1163,7 +1195,7 @@ mod tests {
             ..evidence
         };
         assert_eq!(
-            classify_completion_status(CompletionStatus::Unverified, &looping, None),
+            classify_completion_status(CompletionStatus::Unverified, &looping, None, None),
             CompletionStatus::Failed
         );
     }
@@ -1253,7 +1285,7 @@ mod tests {
         assert!(snapshot.unresolved_tool_failure, "still surfaces as caveat");
         assert!(!snapshot.repeated_tool_failure);
         assert_eq!(
-            classify_completion_status(CompletionStatus::Completed, &snapshot, None),
+            classify_completion_status(CompletionStatus::Completed, &snapshot, None, None),
             CompletionStatus::Completed
         );
     }
@@ -1269,7 +1301,7 @@ mod tests {
         let snapshot = collector.snapshot();
         assert!(snapshot.repeated_tool_failure);
         assert_eq!(
-            classify_completion_status(CompletionStatus::Completed, &snapshot, None),
+            classify_completion_status(CompletionStatus::Completed, &snapshot, None, None),
             CompletionStatus::Failed
         );
     }
@@ -1292,7 +1324,7 @@ mod tests {
         let snapshot = collector.snapshot();
         assert!(!snapshot.repeated_tool_failure);
         assert_eq!(
-            classify_completion_status(CompletionStatus::Completed, &snapshot, None),
+            classify_completion_status(CompletionStatus::Completed, &snapshot, None, None),
             CompletionStatus::Completed
         );
     }
@@ -1319,7 +1351,8 @@ mod tests {
             classify_completion_status(
                 CompletionStatus::Completed,
                 &snapshot,
-                Some(&run(VerificationRunStatus::Failed))
+                Some(&run(VerificationRunStatus::Failed)),
+                None,
             ),
             CompletionStatus::Failed
         );
@@ -1334,7 +1367,8 @@ mod tests {
                 classify_completion_status(
                     CompletionStatus::Completed,
                     &snapshot,
-                    Some(&run(status))
+                    Some(&run(status)),
+                    None,
                 ),
                 CompletionStatus::Completed
             );

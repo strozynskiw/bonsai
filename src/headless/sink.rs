@@ -1018,8 +1018,12 @@ mod tests {
             "Error: denied",
             crate::output::ToolExecutionStatus::Failed,
         );
-        let noisy =
-            classify_headless_status(HeadlessStatus::Completed, &sink.completion_evidence(), None);
+        let noisy = classify_headless_status(
+            HeadlessStatus::Completed,
+            &sink.completion_evidence(),
+            None,
+            None,
+        );
         assert_eq!(noisy, HeadlessStatus::Completed);
 
         for call in ["call-2", "call-3"] {
@@ -1030,8 +1034,12 @@ mod tests {
                 crate::output::ToolExecutionStatus::Failed,
             );
         }
-        let status =
-            classify_headless_status(HeadlessStatus::Completed, &sink.completion_evidence(), None);
+        let status = classify_headless_status(
+            HeadlessStatus::Completed,
+            &sink.completion_evidence(),
+            None,
+            None,
+        );
         let outcome =
             HeadlessRunOutcome::from_status(status, crate::storage::SessionId::from_raw(1));
         assert_eq!(status, HeadlessStatus::Failed);
@@ -1067,7 +1075,7 @@ mod tests {
         );
 
         let evidence = sink.completion_evidence();
-        let status = classify_headless_status(HeadlessStatus::Completed, &evidence, None);
+        let status = classify_headless_status(HeadlessStatus::Completed, &evidence, None, None);
         let outcome =
             HeadlessRunOutcome::from_status(status, crate::storage::SessionId::from_raw(1));
         assert_eq!(evidence.failed_tool_attempts, 1);

@@ -38,10 +38,12 @@ impl TurnExecution<'_> {
             .get(admission.baseline.review..)
             .and_then(|runs| runs.last())
             .cloned();
+        let completion_guard = core.agent.completion_guard_trace();
         let status = crate::completion_report::classify_completion_status(
             status,
             &evidence,
             verification.as_ref(),
+            completion_guard.as_ref(),
         );
         let decisions = storage
             .recent_authorization_decisions(id, 500)
@@ -53,7 +55,7 @@ impl TurnExecution<'_> {
             status,
             evidence,
             crate::completion_report::CompletionSessionEvidence {
-                completion_guard: core.agent.completion_guard_trace(),
+                completion_guard,
                 verification,
                 review,
                 authorization_decisions: &decisions,

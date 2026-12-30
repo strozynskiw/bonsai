@@ -533,7 +533,7 @@ fn assert_chain_outcome(run: &crate::verification::VerificationRunRecord, failed
             initial
         };
         assert_eq!(
-            classify_completion_status(initial, &evidence, Some(run)),
+            classify_completion_status(initial, &evidence, Some(run), None),
             expected
         );
     }
@@ -2204,6 +2204,58 @@ async fn delivery_revalidation_binds_failed_checks_without_turning_them_into_pas
     let run = &agent.verification_runs()[0];
     assert_eq!(run.status, VerificationRunStatus::Failed);
     assert_eq!(run.observed_final_workspace, Some(false));
+}
+
+#[tokio::test]
+async fn failed_project_check_is_a_finding_only_for_an_unchanged_question() {
+    use crate::agent::completion::CompletionGuardVerdict;
+    use crate::completion_report::CompletionStatus::{Completed, Failed};
+
+    for (prompt, edited, expected) in [
+        ("explain @src/parser.py", false, Completed),
+        ("explain @src/parser.py", true, Failed),
+        ("Fix the parser", true, Failed),
+        ("Run the tests", false, Failed),
+        ("Make the tests pass", false, Failed),
+        ("Ensure all checks pass", false, Failed),
+    ] {
+        let fixture = TestFixture::new();
+        fixture.create_file("src/parser.py", "def parse(s): return s\n");
+        let agent = Arc::new(Mutex::new(verification_agent(&fixture)));
+        let report = crate::tui::task::resumed_completion_report(agent.clone(), async move {
+            let mut agent = agent.lock().await;
+            agent.begin_inferred_completion_task(prompt);
+            agent.note_completion_action();
+            if edited {
+                agent.note_completion_workspace_mutation();
+            }
+            let call = test_tool_call(
+                "tests",
+                "bash",
+                r#"{"command":"python3 -m unittest discover -s tests -v"}"#,
+            );
+            agent
+                .capture_pending_verification_bindings(std::slice::from_ref(&call))
+                .await;
+            agent
+                .record_verification_tool_result(
+                    &call,
+                    &command_failure("Ran 2 tests in 0.001s\n\nFAILED (failures=1)"),
+                    crate::output::ToolExecutionStatus::Failed,
+                )
+                .await;
+            let verdict = agent
+                .completion_guard_verdict("The parser keeps whitespace. One test failed.")
+                .await;
+            assert_eq!(verdict, CompletionGuardVerdict::Accept, "{prompt}");
+        })
+        .await;
+        assert_eq!(report.status, expected, "{prompt} (edited={edited})");
+        let run = report.verification.unwrap();
+        assert_eq!(run.status, VerificationRunStatus::Failed);
+        assert_eq!(run.checks[0].status, VerificationCheckStatus::Failed);
+        assert_eq!(run.checks[0].exit_code, Some(1));
+    }
 }
 
 #[tokio::test]

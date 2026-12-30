@@ -408,6 +408,13 @@ impl AppState {
         };
         self.activity.rejected_recovery = self.activity.rejected.as_ref().and(recovery);
         let (check_summary, fallback) = match self.activity.check_summary.take() {
+            Some(CheckNotice::Summary(
+                status @ crate::verification::VerificationRunStatus::Failed,
+                _,
+            )) if matches!(result, Ok(AgentRunOutcome::Completed)) => (
+                Some((status, crate::completion_report::PROJECT_CHECK_FAILED)),
+                None,
+            ),
             Some(CheckNotice::Summary(status, text)) => (Some((status, text)), None),
             Some(CheckNotice::Unconfirmed(detail)) => (None, Some(detail)),
             None => (None, None),

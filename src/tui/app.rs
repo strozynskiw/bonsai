@@ -3486,6 +3486,29 @@ mod tests {
     }
 
     #[test]
+    fn answered_question_shows_the_failed_project_check_without_a_retry_prompt() {
+        let mut app = app();
+        app.activity.check_summary = Some(super::state_groups::CheckNotice::Summary(
+            crate::verification::VerificationRunStatus::Failed,
+            "Checks failed · review the output before retrying.",
+        ));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
+        ))));
+
+        assert_eq!(app.session.status, SessionStatus::Completed);
+        assert!(matches!(
+            app.transcript.last(),
+            Some(TranscriptItem::CommandOutput { kind: CommandOutputKind::Status, text })
+                if text == "A project check failed."
+        ));
+        assert_eq!(
+            app.activity.reported_check.unwrap().2,
+            "A project check failed."
+        );
+    }
+
+    #[test]
     fn interrupted_outcome_adds_compact_status_and_preserves_session_status() {
         let mut app = app();
 

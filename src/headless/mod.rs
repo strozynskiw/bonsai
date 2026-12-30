@@ -203,11 +203,13 @@ fn classify_headless_status(
     run_status: HeadlessStatus,
     evidence: &crate::completion_report::CompletionEvidenceSnapshot,
     verification: Option<&crate::verification::VerificationRunRecord>,
+    guard: Option<&crate::agent::CompletionGuardTrace>,
 ) -> HeadlessStatus {
     match crate::completion_report::classify_completion_status(
         run_status.completion_status(),
         evidence,
         verification,
+        guard,
     ) {
         crate::completion_report::CompletionStatus::Blocked => HeadlessStatus::Blocked,
         crate::completion_report::CompletionStatus::Unverified => HeadlessStatus::Unverified,
@@ -2149,7 +2151,7 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(status).unwrap(), "unverified");
         assert_eq!(
-            classify_headless_status(status, &Default::default(), None),
+            classify_headless_status(status, &Default::default(), None, None),
             HeadlessStatus::Unverified
         );
     }

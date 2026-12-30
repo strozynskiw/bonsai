@@ -230,7 +230,13 @@ impl HeadlessRun {
             .cloned();
         let review = run_local_last(core.agent.self_review_runs(), baseline.self_review_runs);
         let evidence = self.sink.completion_evidence();
-        let status = classify_headless_status(status, &evidence, verification.as_ref());
+        let completion_guard = core.agent.completion_guard_trace();
+        let status = classify_headless_status(
+            status,
+            &evidence,
+            verification.as_ref(),
+            completion_guard.as_ref(),
+        );
         let (status, managed) =
             managed::final_outcome(status, &self.config.managed, &checks, retries, &output);
         let managed_detail = checks.failure_detail();
@@ -244,7 +250,7 @@ impl HeadlessRun {
             status.completion_status(),
             evidence,
             crate::completion_report::CompletionSessionEvidence {
-                completion_guard: core.agent.completion_guard_trace(),
+                completion_guard,
                 verification: verification.clone(),
                 review,
                 authorization_decisions: &decisions,
