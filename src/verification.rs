@@ -729,7 +729,9 @@ fn node_package_runner(project_root: &Path) -> NodePackageRunner {
 
 fn package_scripts(project_root: &Path) -> Option<std::collections::BTreeSet<String>> {
     let content = std::fs::read_to_string(project_root.join("package.json")).ok()?;
-    let document = serde_json::from_str::<serde_json::Value>(&content).ok()?;
+    // npm accepts a leading UTF-8 BOM from Windows editors.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    let document = serde_json::from_str::<serde_json::Value>(content).ok()?;
     Some(
         document
             .get("scripts")?
@@ -906,6 +908,27 @@ mod tests {
         assert!(prompt.contains("typed recovery event"));
         assert!(prompt.contains("stops repeated deterministic failures"));
         assert!(prompt.contains("executed and skipped check"));
+    }
+
+    #[test]
+    fn node_scripts_with_a_utf8_bom_still_run_alongside_go() {
+        let root = tempfile::TempDir::new().unwrap();
+        let package = root.path().join("package.json");
+        let scripts = r#"{"scripts":{"test":"node --test","build":"tsc"}}"#;
+        std::fs::write(&package, format!("\u{feff}{scripts}\r\n")).unwrap();
+        std::fs::write(root.path().join("go.mod"), "module example.test/x\n").unwrap();
+
+        let profile = VerificationProfile::resolve(root.path(), &VerificationConfig::default());
+        assert_eq!(profile.tests.len(), 2);
+        assert_eq!(profile.tests[0].command, "npm test");
+        assert_eq!(profile.tests[1].command, "go test ./...");
+        assert_eq!(profile.builds.len(), 2);
+        assert_eq!(profile.builds[0].command, "npm run build");
+        assert_eq!(profile.builds[1].command, "go build ./...");
+
+        // A byte-order mark is only valid at the start of the file.
+        std::fs::write(&package, format!(" \u{feff}{scripts}")).unwrap();
+        assert!(package_scripts(root.path()).is_none());
     }
 
     #[test]
