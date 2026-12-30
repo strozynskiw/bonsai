@@ -1017,6 +1017,13 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .connect h1, .provider-dialog h2 { margin: 0 0 8px; font-size: 1.125rem; }
 .connect p { color: var(--muted); font-size: var(--type-small); }
 .connect input { width: 100%; height: 36px; margin: 6px 0 4px; border-radius: 6px; border: 1px solid var(--control-border); background: var(--bg); padding: 0 10px; font-family: var(--mono); }
+.history label { min-height:48px; gap:12px; overflow-wrap:anywhere; }
+.history .checks input { flex:none; width:16px; height:16px; padding:0; margin:0; }
+.history input[type=search] { font:inherit; }
+.history footer { flex-wrap:wrap; padding-inline:12px; }
+.history footer .button { padding-inline:10px; font-size:var(--type-small); }
+.confirm form { display:flex; flex-direction:column; max-height:calc(100dvh - 100px); overflow-wrap:anywhere; }
+.confirm p { margin:0; overflow:auto; white-space:pre-line; }
 .connect .error { color: var(--error); min-height: 1em; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .button.danger:not(:disabled) { border-color: var(--error); color: var(--error); }

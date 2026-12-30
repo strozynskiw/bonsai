@@ -159,6 +159,14 @@ the goal. Review any saved worktree results first, then resume the goal.
 Try the same prompt with “Work solo” to keep it in one agent. For an explicit
 plan you can review before starting, use experimental `/batch`.
 
+## Review chats before deleting them (next release)
+
+In a disposable project with three idle chats, open **⋯ → Delete chats**
+in the browser or desktop sidebar. Check that nothing is selected. Tick
+one chat, search for another by `#number` and tick that one too. Choose
+**Review 2 chats**. Check both names and the folder, then press **Esc**.
+All three chats should still be there.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

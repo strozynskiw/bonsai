@@ -328,6 +328,7 @@ pub(super) struct DeleteHistory {
     request_id: String,
     sessions: Vec<i64>,
     project: bool,
+    selected_count: Option<usize>,
 }
 
 /// Only an unrestricted workspace operator can remove history. The caller
@@ -343,7 +344,12 @@ pub(super) async fn delete_history(
     authorize(api, id, "control", None).await?;
     authorize(api, id, "read", None).await?;
     let ids = &input.sessions;
-    if ids.is_empty() || (!input.project && ids.len() != 1) || ids.iter().any(|i| *i <= 0) {
+    // A legacy single-chat request must not silently become a bulk deletion.
+    let valid_scope = match input.selected_count {
+        Some(n) => !input.project && n > 1 && n == ids.len(),
+        None => input.project || ids.len() == 1,
+    };
+    if !valid_scope || ids.is_empty() || ids.iter().any(|i| *i <= 0) {
         return Err(Failure(StatusCode::BAD_REQUEST, "invalid_history"));
     }
     let content = serde_json::to_string(&(input.project, ids)).map_err(|_| Failure::internal())?;
@@ -395,16 +401,19 @@ pub(super) async fn delete_history(
         pool.release_idle(sid).await.map_err(pool_failure)?;
     }
     authorize(api, id, "control", None).await?;
-    let scope = input
-        .project
-        .then_some(crate::storage::SessionListScope::All);
-    if !api
-        .0
-        .storage
-        .forget_history(&api.0.root, ids, scope)
-        .await
-        .map_err(|_| Failure::internal())?
-    {
+    let storage = &api.0.storage;
+    let deleted = if input.project {
+        storage
+            .forget_history(
+                &api.0.root,
+                ids,
+                Some(crate::storage::SessionListScope::All),
+            )
+            .await
+    } else {
+        storage.forget_selected_history(&api.0.root, ids).await
+    };
+    if !deleted.map_err(|_| Failure::internal())? {
         return Err(changed());
     }
     let result = json!({"deleted": ids.len()});

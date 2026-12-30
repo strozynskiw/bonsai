@@ -452,8 +452,17 @@ async function check() {
     const openHistory = async query => {
       await click('#sidebar-more');
       await click('#manage-history');
-      await page.fill('#palette-input', query);
+      const dialog = page.getByRole('dialog', { name:'Delete chats' });
+      const review = dialog.getByRole('button', { name:/Review/ });
+      await dialog.waitFor();
+      assert.equal(await dialog.locator(':checked').count(), 0);
+      assert.ok(await review.isDisabled());
       await key('Enter');
+      assert.ok(!await page.locator('#confirm').isVisible());
+      if (query !== 'All project history') await dialog.getByRole('searchbox').fill(query);
+      await dialog.getByRole('checkbox', {name:new RegExp(query)}).check();
+      assert.match(await review.innerText(), /1 chat\b/);
+      await review.click();
       await visible('#confirm');
       assert.equal(await page.evaluate(() => document.activeElement.value), 'cancel');
     };
@@ -819,8 +828,17 @@ async function check() {
       assert.ok(attempts[0].queued_after);
     }
     await openHistory('First task');
-    assert.match(await page.innerText('#confirm-title'), /First task/);
+    assert.match(await page.innerText('#confirm-title'), /1 chat\b/);
+    assert.match(await page.innerText('#confirm-text'), /First task/);
+    const previousSize = page.viewportSize();
+    await page.setViewportSize({width:320,height:320});
+    // Even an unbroken title should leave the count and Cancel in view.
+    await page.locator('#confirm-text').evaluate(n => { n.textContent += 'x'.repeat(300); });
+    assert.ok(await page.locator('#confirm').evaluate(n =>
+      n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight &&
+      n.querySelector('p').scrollHeight > n.querySelector('p').clientHeight));
     await key('Escape');
+    await page.setViewportSize(previousSize);
     await count(2);
     await openHistory('First task');
     await click('#confirm-ok');
@@ -843,7 +861,8 @@ async function check() {
     await visible('#inbox-open:focus');
     await click('#sessions-open');
     await openHistory('All project history');
-    assert.match(await page.innerText('#confirm-text'), /1 session\b/);
+    assert.match(await page.innerText('#confirm-title'), /1 chat\b/);
+    assert.match(await page.innerText('#confirm-text'), /All project history/);
     await click('#confirm-ok');
     await visible('#new-chat');
     await count(0);

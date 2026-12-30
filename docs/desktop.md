@@ -167,10 +167,12 @@ A **chat** is your conversation with Bonsai. An **agent** in **Settings →
 Agents** is a helper that a chat can hand work to.
 
 Open **⋯** at the bottom of the sidebar for **Saved plans** and
-**Manage history**. You can also use **⋯** beside a folder in the switcher
-to manage its history. Choose a session or **All project history** and
-check the folder and session count before confirming. Deletion permanently
-removes the selected history and keeps project files, settings and saved plans.
+**Delete chats**. You can also use **⋯** beside a folder in the switcher.
+Nothing starts selected. Find chats by title, model or `#number`. Tick
+individual chats or choose **All project history**. Filtering keeps your
+selection. Check the count, choose **Review** and confirm the folder and
+chats. Deletion permanently removes the selected transcripts and drafts.
+Project files, settings and saved plans stay.
 
 ### Steps in a finished turn
 

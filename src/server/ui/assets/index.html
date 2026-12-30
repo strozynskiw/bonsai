@@ -75,7 +75,7 @@
     </div>
     <div id="sidebar-options" hidden>
       <button class="all-sessions" id="saved-plans" type="button">Saved plans</button>
-      <button id="manage-history" class="all-sessions" type="button">Manage history</button>
+      <button id="manage-history" class="all-sessions" type="button">Delete chats</button>
     </div>
     <div class="side-footer">
       <a id="all-sessions" class="all-sessions" href="/"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z"/></svg>Mission Control<span class="meta" id="running-count"></span></a>
@@ -232,7 +232,7 @@
 <dialog id="confirm" class="connect confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
   <form method="dialog">
     <h1 id="confirm-title"></h1>
-    <p id="confirm-text"></p>
+    <p id="confirm-text" tabindex="0"></p>
     <div class="confirm-actions">
       <button class="button" value="cancel" autofocus>Cancel</button>
       <button class="button danger" value="ok" id="confirm-ok"></button>

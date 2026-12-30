@@ -268,8 +268,10 @@ workspace isolation and approvals in the chat. Click the model to filter by
 provider or model name. Use the arrow keys and Enter to choose a result.
 The session is created when you send the first message.
 
-Hover over a project or tab to its actions. Choose **⋯** to search by title, model or
-`#number`. Choose a session or **All project history**, then confirm deletion.
+Choose **⋯ → Delete chats** in the sidebar. Search by title, model or
+`#number`. Tick individual chats by title and date, or explicitly choose
+**All project history**. Check the count, then review the deletion.
+**Cancel** keeps every chat.
 In the TUI, run `/sessions` and press **/** to filter by title, model or
 `#ID`. Press **Tab** to switch between Recent and Archived, **a** to
 [archive or restore](docs/sessions.md#browse-and-archive), or **Enter** to resume.

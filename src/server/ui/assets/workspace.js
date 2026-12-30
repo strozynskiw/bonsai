@@ -21,6 +21,7 @@ import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, se
 import { createConsole, MODE_LABELS } from './console.js';
 import { createLanding, createConfirmation } from './landing.js';
 import { createSpawn } from './spawn.js';
+import { showHistory } from './history.js';
 import { showWhatsNew } from './whats-new.js';
 
 export function createWorkspace({ state, dom, $ }) {
@@ -757,9 +758,11 @@ export function createWorkspace({ state, dom, $ }) {
   async function removeChats(rows, project = false) {
     if (!rows[0]) return;
     const ids = rows.map(s => s.id);
-    const name = project ? 'all project history' : '#' + ids[0] + ' ' + sessionTitle(rows[0]);
+    const count = plural(ids.length, 'chat');
+    const names = project ? 'All project history' : rows.map(row => '#' + row.id + ' ' + sessionTitle(row)).join('\n');
     const path = state.about?.workspace?.path || projects?.name || dom.project.title;
-    if (!await confirmInPage('Delete ' + name + '?', path + ' · Permanently delete ' + plural(ids.length, 'session') + ', including transcripts and drafts. Project files and saved plans stay.', 'Delete')) return;
+    if (!await confirmInPage('Delete ' + count + '?', path + '\n' + names +
+      '\n\nTranscripts and drafts will be permanently deleted. Project files and saved plans stay.', 'Delete')) return;
     try {
       await state.api.deleteHistory(ids, project);
       if (ids.includes(state.session?.id)) newAgent();
@@ -777,15 +780,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function manageHistory() {
     panels.close(false);
-    const all = state.sessions;
-    if (!all.length) return;
-    const items = all.map(s => ({
-      id: 'session-' + s.id, group: 'Delete', label: sessionTitle(s), keywords: s.model,
-      detail: '#' + s.id + ' · ' + sessionMeta(s, null).text,
-      run: () => removeChats([s])
-    }));
-    items.unshift({ id:'project', group:'Delete', label:'All project history', detail:String(all.length), keywords:'project', run: () => removeChats(all, true) });
-    palette.open(items, 'Delete a session or all project history');
+    if (state.sessions.length) showHistory(state.sessions, removeChats);
   }
 
   function commands() {
@@ -874,7 +869,7 @@ export function createWorkspace({ state, dom, $ }) {
       shortcuts.push({id:'recover', group:'Run', label:'Continue last request', keywords:'retry resume interrupted failed', run:chat.recover});
     }
     shortcuts.push(...commands());
-    if (state.sessions.length) shortcuts.push({id:'history', group:'Go to', label:'Manage history', keywords:'delete remove project agent sessions', run:manageHistory});
+    if (state.sessions.length) shortcuts.push({id:'history', group:'Go to', label:'Delete chats', keywords:'manage history remove project agent sessions', run:manageHistory});
     palette.open(arrangeCommands([...shortcuts, ...projects?.commands?.(true) ?? []]));
   }
 

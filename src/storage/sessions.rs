@@ -1262,7 +1262,25 @@ impl Storage {
         ids: &[i64],
         scope: Option<SessionListScope>,
     ) -> Result<bool> {
-        if ids.is_empty() || (scope.is_none() && ids.len() != 1) {
+        if scope.is_none() && ids.len() != 1 {
+            return Ok(false);
+        }
+        self.delete_reviewed_history(path, ids, scope).await
+    }
+
+    /// Remove exactly the chats selected in the history picker, atomically.
+    /// No implicit project scope, even if the selection is empty.
+    pub(crate) async fn forget_selected_history(&self, path: &str, ids: &[i64]) -> Result<bool> {
+        self.delete_reviewed_history(path, ids, None).await
+    }
+
+    async fn delete_reviewed_history(
+        &self,
+        path: &str,
+        ids: &[i64],
+        scope: Option<SessionListScope>,
+    ) -> Result<bool> {
+        if ids.is_empty() {
             return Ok(false);
         }
         let targets = serde_json::to_string(ids)?;

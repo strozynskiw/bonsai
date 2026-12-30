@@ -7914,3 +7914,29 @@ async fn session_archive_is_restored_only_if_the_entire_switch_commits() -> Resu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn forget_selected_history_is_atomic_and_does_not_expand_scope() {
+    let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
+    let path = canonical_project_path(fixture.project_path());
+    let first = fixture.start_session().await;
+    let second = fixture.start_session().await;
+    let unselected = fixture.start_session().await;
+    let ids = [first.as_i64(), second.as_i64()];
+    assert!(!storage.forget_history(&path, &ids, None).await.unwrap());
+    assert!(!storage.forget_selected_history(&path, &[]).await.unwrap());
+    let owner = storage.try_session_owner(second).unwrap().unwrap();
+    assert!(!storage.forget_selected_history(&path, &ids).await.unwrap());
+    drop(owner);
+    assert!(
+        !storage
+            .forget_selected_history(&path, &[ids[0], i64::MAX])
+            .await
+            .unwrap()
+    );
+    assert!(storage.forget_selected_history(&path, &ids).await.unwrap());
+    assert!(storage.session_summary(first).await.unwrap().is_none());
+    assert!(storage.session_summary(second).await.unwrap().is_none());
+    assert!(storage.session_summary(unselected).await.unwrap().is_some());
+}

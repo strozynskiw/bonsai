@@ -184,7 +184,8 @@ export class Api {
   }
 
   deleteHistory(sessions, project) {
-    return this.#call('DELETE', '/sessions', { request_id: requestId(), sessions, project });
+    const selected_count = !project && sessions.length > 1 ? sessions.length : undefined;
+    return this.#call('DELETE', '/sessions', { request_id: requestId(), sessions, project, selected_count });
   }
 
   queueStart(id, spec) {

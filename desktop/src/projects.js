@@ -311,7 +311,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       const pin = control('pin', p.pinned ? 'Unpin' : 'Pin', p.pinned ? '★' : '☆',
         () => act({type:'pin', label:p.label, pinned:!p.pinned}));
       pin.setAttribute('aria-pressed', String(!!p.pinned));
-      const manage = control('history', 'Manage history', '⋯', () => {
+      const manage = control('history', 'Delete chats', '⋯', () => {
         if (p.current) {
           document.querySelector('#sidebar-back').click();
           manageHistory();
@@ -409,7 +409,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       }
       const actions = node('div', 'project-row');
       actions.append(header);
-      for (const [action, icon, title] of [['history', '⋯', 'Manage history'], ['new', '+', 'New chat']]) {
+      for (const [action, icon, title] of [['history', '⋯', 'Delete chats'], ['new', '+', 'New chat']]) {
         const control = button('icon-button', icon, () => switchTo(p, action));
         control.dataset.key = p.label + ':' + action;
         control.disabled = p.loading || (action === 'history' && !p.agents?.length);
