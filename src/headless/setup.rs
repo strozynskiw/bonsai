@@ -466,8 +466,8 @@ impl SessionPreparation<'_> {
                 selected_reasoning,
             )
             .await?;
-        if let Some(title) = crate::persistence::derive_session_title(prompt)
-            && let Err(err) = self.storage.set_session_summary(session_id, &title).await
+        if let Some(title) = crate::persistence::derive_chat_title(prompt)
+            && let Err(err) = self.storage.seed_session_summary(session_id, &title).await
         {
             tracing::warn!(
                 session_id = %session_id,

@@ -490,6 +490,34 @@ async fn goal_snapshot_and_events_preserve_every_transition_in_order() {
 }
 
 #[tokio::test]
+async fn fallback_title_names_the_first_answer_without_another_request() {
+    let f = Fixture::new().await;
+    f.resume().await;
+    f.mock.immediate.store(true, Ordering::SeqCst);
+    for (number, prompt) in ["Please explain cart.rs, then summarize", "What about fees?"]
+        .iter()
+        .enumerate()
+    {
+        f.controller
+            .message(f.id, &format!("title-{number}"), prompt)
+            .await
+            .unwrap();
+        f.wait_idle().await;
+        assert_eq!(f.mock.calls.load(Ordering::SeqCst), number + 1);
+        assert_eq!(
+            f.db.storage
+                .session_summary(f.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .summary,
+            "explain cart.rs"
+        );
+    }
+    f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn goal_launch_titles_use_the_objective_without_renaming_other_prompts() {
     const START: &str = "Start working on the current goal.";
     let objective = "Explain  the\n parser";

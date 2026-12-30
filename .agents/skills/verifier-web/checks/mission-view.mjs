@@ -96,8 +96,12 @@ assert.equal(view.range.hidden, false);
 assert.equal(view.current, 1);
 view.tabs.get('board').click();
 assert.deepEqual(sections(), ['Done']);
+const heading = node => node.children.find(child => child.className === 'card-head')
+  .children.find(child => child.className === 'card-title');
+assert.equal(heading(view.cards[0]).title, sessions[0].title, 'Hovering a board card reveals the full chat name');
 assert.ok(view.timing.hidden && view.range.hidden);
 view.tabs.get('desk').click();
+assert.equal(heading(view.info.children[0]).title, sessions[0].title, 'The detail heading exposes the full chat name');
 assert.equal(view.range.hidden, false, 'returning to List keeps the timeline');
 view.timing.click();
 view.more.focus();

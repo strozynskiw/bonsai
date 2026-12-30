@@ -210,6 +210,7 @@ impl SessionSnapshotData<'_> {
     }
 }
 
+/// Normalize a title copied from existing plan content.
 pub(crate) fn derive_session_title(input: &str) -> Option<String> {
     const MAX_CHARS: usize = 60;
     let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -225,4 +226,155 @@ pub(crate) fn derive_session_title(input: &str) -> Option<String> {
         _ => truncated.trim_end(),
     };
     Some(format!("{}…", head.trim_end()))
+}
+
+/// Derive a compact fallback from a human request without another model call.
+pub(crate) fn derive_chat_title(input: &str) -> Option<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    // Prefer a complete short request. Don't turn an entire pasted task into
+    // a sidebar label, or borrow text from an attachment or the model's reply.
+    let text = input
+        .split_whitespace()
+        .take(96)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut subject = text.as_str();
+    while let Some(task) = [
+        "could you",
+        "can you",
+        "please",
+        "work through this with a todo list",
+        "work through this",
+    ]
+    .iter()
+    .find_map(|prefix| {
+        let (head, tail) = subject.split_at_checked(prefix.len())?;
+        if head.eq_ignore_ascii_case(prefix) && tail.starts_with([' ', ',', ':']) {
+            let tail = tail.trim_start_matches([' ', ',', ':']);
+            (!tail.is_empty()).then_some(tail)
+        } else {
+            None
+        }
+    }) {
+        subject = task;
+    }
+    let words = subject.split_whitespace().collect::<Vec<_>>();
+    let task = checklist_subject(&words).join(" ");
+    let subject = task
+        .split_once(", then ")
+        .map_or(task.as_str(), |(task, _)| task);
+    let mut words = subject.split_whitespace();
+    let mut title = words.by_ref().take(8).collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        return None;
+    }
+    if let Some((limit, _)) = title.char_indices().nth(51) {
+        // Keep identifiers intact when possible, and never split an emoji.
+        let end = title[..limit]
+            .rfind(' ')
+            .filter(|i| *i >= limit / 2)
+            .unwrap_or_else(|| {
+                title
+                    .grapheme_indices(true)
+                    .take_while(|(i, _)| *i <= limit)
+                    .last()
+                    .map_or(0, |(i, _)| i)
+            });
+        title.truncate(end);
+    } else if words.next().is_none() {
+        return Some(title);
+    }
+    Some(format!("{}…", title.trim_end_matches([' ', ',', ';'])))
+}
+
+// Split only on the next step number. A number inside a task may be a
+// reference, a version, or part of the command the user asked us to run.
+fn checklist_subject<'a>(words: &'a [&str]) -> &'a [&'a str] {
+    let ["1." | "1)", first @ ..] = words else {
+        return words;
+    };
+    if first.is_empty() {
+        return words;
+    }
+    let Some(next) = first
+        .iter()
+        .position(|word| matches!(*word, "2." | "2)"))
+        .filter(|&next| next > 0 && next + 1 < first.len())
+    else {
+        return first;
+    };
+    let (first, rest) = first.split_at(next);
+    // Keep an initial test run when it's the only task. Otherwise the next
+    // item usually says what's being changed.
+    if first[0].eq_ignore_ascii_case("run")
+        && first
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case("test") || word.eq_ignore_ascii_case("tests"))
+    {
+        let second = &rest[1..];
+        let end = second
+            .iter()
+            .position(|word| matches!(*word, "3." | "3)"))
+            .filter(|&end| end > 0)
+            .unwrap_or(second.len());
+        return &second[..end];
+    }
+    first
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::derive_chat_title;
+
+    #[test]
+    fn derive_chat_title_finds_the_task_behind_a_checklist() {
+        for subject in ["fix cart rounding", "repair parser.rs"] {
+            let prompt = format!(
+                "Please work through this with a todo list: 1) run the whole test suite \
+                 2) {subject} 3) rerun the tests"
+            );
+            assert_eq!(derive_chat_title(&prompt).as_deref(), Some(subject));
+        }
+    }
+
+    #[test]
+    fn derive_chat_title_keeps_identifiers_and_the_only_task() {
+        for (request, subject) in [
+            (
+                "PLEASE,  explain  parse_amount()\n",
+                "explain parse_amount()",
+            ),
+            ("Please fix cart.rs, then verify the change", "fix cart.rs"),
+            ("Please can you explain cart.rs?", "explain cart.rs?"),
+            ("Could you please explain cart.rs?", "explain cart.rs?"),
+            (
+                "Work through this with a todo list:\n1) fix issue 23) edge handling\n2) test",
+                "fix issue 23) edge handling",
+            ),
+            ("Work through this:\n1. run the tests", "run the tests"),
+            (
+                "Work through this: fix résumé parsing",
+                "fix résumé parsing",
+            ),
+            ("Please", "Please"),
+            ("PleaseWait() in Rust", "PleaseWait() in Rust"),
+            ("版本 2.0 支持", "版本 2.0 支持"),
+        ] {
+            assert_eq!(
+                derive_chat_title(request).as_deref(),
+                Some(subject),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn derive_chat_title_bounds_long_words_without_splitting_graphemes() {
+        let title = derive_chat_title(&"👩‍💻".repeat(80)).unwrap();
+        let body = title.strip_suffix('…').unwrap();
+        assert!(title.chars().count() <= 52);
+        assert!(body.len() >= "👩‍💻".len());
+        assert_eq!(body.replace("👩‍💻", ""), "");
+    }
 }

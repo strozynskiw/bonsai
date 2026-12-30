@@ -145,6 +145,10 @@ reset and then continues once. **Stop** ends the wait and keeps the work.
 After an interruption, check the recap in chat and select **Resume** to
 continue with existing changes.
 
+If the first answer leaves a chat unnamed, Bonsai gives it a short title
+from your request without an extra model call. Hover over the title in
+the sidebar, the chat header or Mission Control to see the full name.
+
 Use the magnifying glass to search across projects by name, chat title,
 model or session number. Type `#2` to find session 2 in each project.
 In the open project it also finds text inside messages: the matching line

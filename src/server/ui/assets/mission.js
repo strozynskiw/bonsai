@@ -911,10 +911,12 @@ export class MissionView {
     const title = sessionTitle(summary);
     const heading = !detail && title.endsWith('…') && card.brief?.startsWith(title.slice(0, -1))
       ? card.brief : title;
-    head.append(el(detail ? 'h2' : 'span', 'card-title', heading));
+    const label = el(detail ? 'h2' : 'span', 'card-title', heading);
+    label.title = heading;
+    head.append(label);
     if (standalone) head.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     if (detail) {
-      node.setAttribute('aria-label', sessionTitle(summary));
+      node.setAttribute('aria-label', title);
       open.textContent = 'Open chat';
       node.append(head);
     } else open.append(head);

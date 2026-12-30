@@ -28,6 +28,34 @@ async fn wait_image_idle(h: &HttpFixture) {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn fallback_title_names_a_captionless_first_answer() {
+    let h = HttpFixture::new().await;
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    h.resume().await;
+    let path = format!("/sessions/{}/messages", h.f.id);
+    h.post(
+        &path,
+        json!({"request_id":"captionless-first","text":"","images":[image()]}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    wait_image_idle(&h).await;
+    let title =
+        h.f.db
+            .storage
+            .session_summary(h.f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(title.summary, "Image message");
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn image_turn_checkpoints_keep_the_prior_context_and_attachment_prefix() {
     let h = HttpFixture::new().await;
     h.f.mock.immediate.store(true, Ordering::SeqCst);

@@ -20,6 +20,8 @@ mod admission;
 mod completion;
 mod dispatch;
 
+const IMAGE_MESSAGE: &str = "Image message";
+
 /// Controller-owned input and follow-up channels retained for one turn.
 pub(super) struct ServerTurn<'a> {
     pub(super) keep_alive: RunKeepAlive,
@@ -164,6 +166,11 @@ fn title_source(
         TurnInput::QueuedGoal { objective: display }
         | TurnInput::Review { display, .. }
         | TurnInput::PlanComment { display, .. } => Some(display.clone()),
+        TurnInput::Images(images) | TurnInput::Resume(images)
+            if !images.is_empty() && prompt.trim().is_empty() =>
+        {
+            Some(IMAGE_MESSAGE.to_owned())
+        }
         TurnInput::Resume(_) => sink
             .transcript()
             .into_iter()
@@ -199,7 +206,7 @@ impl TurnExecution<'_> {
     /// Many models never call `set_session_title`, so fall back to the request
     /// like the terminal does. A title the model did set stays.
     async fn name_untitled(&self, source: &str) {
-        let Some(title) = crate::persistence::derive_session_title(source) else {
+        let Some(title) = crate::persistence::derive_chat_title(source) else {
             return;
         };
         if let Err(error) = self.storage.seed_session_summary(self.id, &title).await {

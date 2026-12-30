@@ -12119,18 +12119,41 @@ fn session_end_usage_summary_includes_tokens_and_cost() {
     );
 }
 
-#[test]
-fn derive_session_title_collapses_whitespace_and_keeps_short_prompts() {
+#[tokio::test]
+async fn fallback_title_preserves_a_name_saved_during_the_turn() {
+    let db = crate::storage::test_utils::TestStorage::new().await;
+    let id = db.start_session().await;
+    let mut app = AppState::new("mock", "model".into(), ".".into(), None);
+    app.set_session_identity(id, "project", "");
+    db.storage
+        .set_session_summary(id, "My parser")
+        .await
+        .unwrap();
+    maybe_seed_session_title(&mut app, &db.storage, "Generated title".into()).await;
     assert_eq!(
-        super::derive_session_title("  fix\tthe   resume\nhandling  "),
+        db.storage
+            .session_summary(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .summary,
+        "My parser"
+    );
+    assert_eq!(app.current_session_title().as_deref(), Some("My parser"));
+}
+
+#[test]
+fn derive_chat_title_collapses_whitespace_and_keeps_short_prompts() {
+    assert_eq!(
+        super::derive_chat_title("  fix\tthe   resume\nhandling  "),
         Some("fix the resume handling".to_string())
     );
 }
 
 #[test]
-fn derive_session_title_truncates_long_prompts_on_a_word_boundary() {
+fn derive_chat_title_truncates_long_prompts_on_a_word_boundary() {
     let input = "Refactor the session picker so the title column reflects the AI-generated label instead of the project name";
-    let title = super::derive_session_title(input).expect("non-blank input yields a title");
+    let title = super::derive_chat_title(input).expect("non-blank input yields a title");
     assert!(title.ends_with('…'), "expected an ellipsis: {title}");
     assert!(
         title.chars().count() <= 61,
@@ -12144,8 +12167,8 @@ fn derive_session_title_truncates_long_prompts_on_a_word_boundary() {
 }
 
 #[test]
-fn derive_session_title_rejects_blank_input() {
-    assert_eq!(super::derive_session_title("   \n\t  "), None);
+fn derive_chat_title_rejects_blank_input() {
+    assert_eq!(super::derive_chat_title("   \n\t  "), None);
 }
 
 #[test]

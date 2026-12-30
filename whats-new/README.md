@@ -94,6 +94,14 @@ To verify, upgrade a disposable database and run both commands from a
 temporary `BONSAI_HOME`. Check that unrelated files and the newest usable
 backup are still present.
 
+## Find chats by task (next release)
+
+When the first answer leaves a chat unnamed, Bonsai uses the task in
+your request. With the web verifier's mock model, send
+`Please explain cart.rs, then summarize`. Look for **explain cart.rs** in
+the sidebar. Send a follow-up and reopen the chat. The title should
+stay the same. Hover over it in Mission Control to read the full name.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

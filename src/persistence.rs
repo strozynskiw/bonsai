@@ -11,7 +11,8 @@ pub(crate) use signatures::{
     SessionSnapshotSignatures, plan_signature, todo_signature, transcript_signature,
 };
 pub(crate) use snapshot::{
-    AgentStateSnapshot, SessionSnapshotData, UsageStateSnapshot, derive_session_title,
+    AgentStateSnapshot, SessionSnapshotData, UsageStateSnapshot, derive_chat_title,
+    derive_session_title,
 };
 pub(crate) use writer::SnapshotWriteOutcome;
 

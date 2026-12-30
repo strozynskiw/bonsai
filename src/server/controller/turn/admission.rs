@@ -19,7 +19,7 @@ impl TurnExecution<'_> {
                 if self.turn.prompt.trim().is_empty()
                     && matches!(input, TurnInput::Images(_) | TurnInput::Resume(_))
                 {
-                    "Image message".to_owned()
+                    super::IMAGE_MESSAGE.to_owned()
                 } else {
                     self.turn.prompt.to_owned()
                 },

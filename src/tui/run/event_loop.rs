@@ -4,6 +4,7 @@ use super::ctrl_c::{
     CtrlCAction, CtrlCExitPrompt, CtrlCExitPromptKind, clear_ctrl_c_prompt,
     clear_stale_ctrl_c_prompt, clears_ctrl_c_prompt, next_ctrl_c_action, set_ctrl_c_prompt,
 };
+use crate::persistence::derive_chat_title;
 use crate::tui::event::{
     CommandEvent, PeerEvent, ResolvedSubmission, RunEvent, SubmissionRoute, SubmissionSource,
     UpdateEvent, WorkspaceEvent,
@@ -1107,7 +1108,7 @@ async fn submit_and_start_run(
         .summary
         .trim()
         .is_empty()
-        .then(|| derive_session_title(input))
+        .then(|| derive_chat_title(input))
         .flatten();
     sync_agent_self_review_mode(app.modes.self_review_mode, &deps.agent).await;
     if let Some(report) = repo_map.apply_before_turn(&deps.agent).await {
@@ -3046,10 +3047,17 @@ async fn maybe_seed_session_title(app: &mut AppState, storage: &Storage, title: 
     let Some(session_id) = app.session.id else {
         return;
     };
-    if let Err(err) = storage.set_session_summary(session_id, &title).await {
+    // A name may have been saved since the prompt was sent. Read back the
+    // winner so the header and the session picker always agree.
+    if let Err(err) = storage.seed_session_summary(session_id, &title).await {
         tracing::warn!(session_id = %session_id, error = %err, "failed to seed session title");
+        return;
     }
-    app.session.summary = title;
+    match storage.session_summary(session_id).await {
+        Ok(Some(saved)) => app.session.summary = saved.summary,
+        Ok(None) => {}
+        Err(err) => tracing::warn!(%session_id, %err, "failed to read session title"),
+    }
 }
 
 fn record_changed_files(storage: &Storage, session_id: SessionId, changed_files: Vec<String>) {
