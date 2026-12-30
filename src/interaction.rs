@@ -288,6 +288,8 @@ pub struct InteractionService {
     question_results: Arc<Mutex<QuestionResults>>,
     question_changed: Arc<Notify>,
     goal_question_timeout: Arc<AtomicU64>,
+    /// The user's own `[questions] timeout_seconds`; 0 waits for the answer.
+    question_timeout: Arc<AtomicU64>,
     sender: mpsc::UnboundedSender<InteractionRequest>,
     pending: Arc<Mutex<PendingState>>,
     noninteractive: bool,
@@ -386,6 +388,7 @@ impl InteractionService {
                 question_results: Arc::new(Mutex::new(QuestionResults::default())),
                 question_changed: Arc::new(Notify::new()),
                 goal_question_timeout: Arc::new(AtomicU64::new(0)),
+                question_timeout: Arc::new(AtomicU64::new(0)),
                 sender: tx,
                 pending: Arc::new(Mutex::new(PendingState::default())),
                 noninteractive: false,
@@ -404,6 +407,7 @@ impl InteractionService {
             question_results: Arc::new(Mutex::new(QuestionResults::default())),
             question_changed: Arc::new(Notify::new()),
             goal_question_timeout: Arc::new(AtomicU64::new(0)),
+            question_timeout: Arc::new(AtomicU64::new(0)),
             sender: tx,
             pending: Arc::new(Mutex::new(PendingState::default())),
             noninteractive: true,
@@ -500,6 +504,20 @@ impl InteractionService {
 
     pub(crate) fn goal_question_timeout(&self) -> Option<u64> {
         match self.goal_question_timeout.load(Ordering::Relaxed) {
+            0 => None,
+            seconds => Some(seconds),
+        }
+    }
+
+    /// Let every question assume its recommendation after `seconds`, also
+    /// outside a goal. Approvals never look at this.
+    pub(crate) fn set_question_timeout(&self, seconds: Option<u64>) {
+        self.question_timeout
+            .store(seconds.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub(crate) fn question_timeout(&self) -> Option<u64> {
+        match self.question_timeout.load(Ordering::Relaxed) {
             0 => None,
             seconds => Some(seconds),
         }

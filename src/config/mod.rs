@@ -158,6 +158,9 @@ pub(crate) struct Config {
     pub vim_mode: Option<bool>,
     /// The approval reviewer's model, from the global file only.
     pub approval_reviewer: Option<String>,
+    /// When an open question assumes its recommendation, from the global file
+    /// only.
+    pub question_timeout: Option<u64>,
     pub diagnostics: Vec<ConfigDiagnostic>,
     pub layers: ConfigLayers,
 }
@@ -288,6 +291,7 @@ fn load_with_env_override_and_project_trust(
             .reviewer
             .map(|model| model.trim().to_owned())
             .filter(|model| !model.is_empty()),
+        question_timeout: global_file.questions.timeout_seconds,
         diagnostics,
         layers: ConfigLayers {
             include_project: trust_project_config,
@@ -337,6 +341,7 @@ const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
     "keys",
     "composer",
     "permissions",
+    "questions",
 ];
 const RESERVED_TOP_LEVEL_KEYS: &[&str] = &["skills", "commands", "providers"];
 
@@ -482,6 +487,7 @@ fn parse_config_file(
             message: "permission settings are global only, ignoring this section".into(),
         });
     }
+    let questions = parse_questions(&root, source, path, &mut diagnostics);
 
     (
         ConfigFile {
@@ -496,10 +502,39 @@ fn parse_config_file(
             update,
             composer,
             permissions,
+            questions,
             keys,
         },
         diagnostics,
     )
+}
+
+/// `[questions]`: without a usable limit, questions wait for the user.
+fn parse_questions(
+    root: &toml::Table,
+    source: ConfigSource,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) -> schema::QuestionsSection {
+    let section: schema::QuestionsSection =
+        parse_section_lenient(root, "questions", source, path, diagnostics);
+    let problem = if source != ConfigSource::Global && root.contains_key("questions") {
+        "question settings are global only, ignoring this section"
+    } else if section
+        .timeout_seconds
+        .is_some_and(|seconds| !(10..=3600).contains(&seconds))
+    {
+        "timeout_seconds must be between 10 and 3600, ignoring it"
+    } else {
+        return section;
+    };
+    diagnostics.push(ConfigDiagnostic {
+        source,
+        path: path.to_path_buf(),
+        scope: "[questions]".into(),
+        message: problem.into(),
+    });
+    schema::QuestionsSection::default()
 }
 
 /// `[keys]`: a bad entry keeps its default shortcut.

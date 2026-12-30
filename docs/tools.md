@@ -337,10 +337,12 @@ tool reports dropped unfinished work and skips identical updates.
 ### `question`
 Supply `question` and 2–4 `options` with distinct, nonblank `label` values
 and optional `description` text. Use `header` for a short title and
-`multi_select` for multiple answers. `wait_for_answer` defaults to true
-outside goal mode. On timeout, Bonsai assumes `recommended_index` (zero-based,
-default 0). `timeout_seconds` accepts 1–3600 and defaults to 60 in goal mode.
-An assumed answer never grants permission.
+`multi_select` for multiple answers. `wait_for_answer` defaults to false, so
+independent work goes on, and to true while planning and for delegated agents.
+On timeout, Bonsai assumes `recommended_index` (zero-based, default 0).
+`timeout_seconds` accepts 1–3600 and defaults to 60 in goal mode. Outside it,
+only the user can [turn timeouts on](configuration.md#questions). An assumed
+answer never grants permission.
 
 ### `set_session_title`
 Set a distinct, nonempty `title` of at most 80 characters, usually 3–8 words.

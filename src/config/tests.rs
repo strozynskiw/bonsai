@@ -703,6 +703,30 @@ fn vim_mode_comes_from_the_global_file_only() {
 }
 
 #[test]
+fn only_the_global_file_can_let_questions_answer_themselves() {
+    let layers = Layers::new();
+    assert_eq!(layers.load().question_timeout, None, "off by default");
+
+    layers.write_project("[questions]\ntimeout_seconds = 60");
+    let load = layers.load();
+    assert_eq!(load.question_timeout, None);
+    assert!(load.diagnostics.iter().any(|d| d.scope == "[questions]"));
+
+    layers.write_project("");
+    layers.write_global("[questions]\ntimeout_seconds = 300");
+    let load = layers.load();
+    assert_eq!(load.question_timeout, Some(300));
+    assert!(load.diagnostics.is_empty());
+
+    for unusable in ["0", "9", "3601", "\"soon\""] {
+        layers.write_global(format!("[questions]\ntimeout_seconds = {unusable}"));
+        let load = layers.load();
+        assert_eq!(load.question_timeout, None, "{unusable}");
+        assert!(!load.diagnostics.is_empty(), "{unusable}");
+    }
+}
+
+#[test]
 fn only_the_global_file_can_name_an_approval_reviewer() {
     let layers = Layers::new();
     assert_eq!(layers.load().approval_reviewer, None, "off by default");

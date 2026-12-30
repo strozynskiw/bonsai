@@ -489,7 +489,8 @@ ledger and summarized in the [completion report](headless.md#the-completion-repo
 
 Headless runs cannot answer prompts: any action that would prompt is
 **denied** with a message pointing at `--autonomy`, `BONSAI_AUTONOMY`, or a
-project allow rule, and the `question` tool fails instead of blocking.
+project allow rule. The `question` tool fails instead of blocking and tells
+the agent to take the recommended option when the choice can be undone.
 Sandbox escapes remain prompt-gated in headless mode at every autonomy level;
 the interactive safe-retry exception never applies.
 

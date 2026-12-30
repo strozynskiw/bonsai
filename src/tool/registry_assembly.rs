@@ -646,7 +646,7 @@ pub(crate) fn build_tool_registries(
             Arc::new(PeersTool::new(peer_bus.clone(), waits.can_park())),
         );
     }
-    coding_instances.insert(ToolFactoryKey::Question, question_tool.clone());
+    coding_instances.insert(ToolFactoryKey::Question, question_tool);
     // Memory capture: one shared instance for the two write surfaces,
     // coding and planning. Appended last in each so the existing tool arrays
     // stay byte-stable for prompt caching. Ungated like `todowrite` (confined
@@ -737,7 +737,10 @@ pub(crate) fn build_tool_registries(
     let mut planning_instances = ToolInstances::default();
     core.insert_into(&mut planning_instances, project_info_tool, reads);
     planning_instances.insert(ToolFactoryKey::Bash, Arc::new(bash_tool.for_planning()));
-    planning_instances.insert(ToolFactoryKey::Question, question_tool);
+    planning_instances.insert(
+        ToolFactoryKey::Question,
+        Arc::new(QuestionTool::new(interaction.clone()).waiting()),
+    );
     planning_instances.insert(ToolFactoryKey::Skill, skill_tool);
     if let Some(agent_tool) = agent_tool {
         planning_instances.insert(ToolFactoryKey::Agent, agent_tool);

@@ -359,6 +359,7 @@ impl RuntimeBuilder {
         let builtin_subagent_settings = crate::subagent::SharedBuiltinSubagentSettings::new(
             storage.load_builtin_subagent_settings().await?,
         );
+        interaction.set_question_timeout(config.question_timeout);
         let authorization_ledger = crate::tool::AuthorizationLedger::new(
             storage.clone(),
             active_session_id.clone(),

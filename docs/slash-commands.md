@@ -85,11 +85,13 @@ report alone does not complete a goal. If repeated reports add no new progress,
 Bonsai pauses the goal with a reason; inspect it with `/goal status` and use
 `/goal resume` to try again.
 
-In goal mode the `question` tool normally returns immediately so independent
-work can continue. Unanswered questions assume the recommended option after
+A question does not stop the agent: it goes on with work that does not depend
+on the answer, with or without a goal. Questions while planning wait for you.
+In goal mode, unanswered questions assume the recommended option after
 60 seconds; the model may specify a timeout from 1 to 3600 seconds and a
-different recommended option. The result states whether the user answered or
-the deadline selected an assumption. Press **Tab** to hide a question and
+different recommended option. Without a goal they wait for you, unless you set
+[a limit yourself](configuration.md#questions). The result states whether you
+answered or the deadline selected an assumption. Press **Tab** to hide a question and
 continue typing; `/questions` reopens it without restarting the timer. **Esc**
 cancels the question. Before delivering a final answer, the agent waits for any
 outstanding background questions. Permission and sandbox prompts always keep

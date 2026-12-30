@@ -37,6 +37,7 @@ Merge rules per section:
 | `[[hooks]]` | concatenated global-first then project, in fire order; a same-**named** project hook shadows the global one (so `enabled = false` in the project disables a global hook) |
 | `[sandbox]` | `writable_roots` union, `deny_network` scalar with higher layer winning, `auto_https_hosts` global only |
 | `[permissions]` | global only |
+| `[questions]` | global only |
 | `[verification]` | `test`/`build` whole-list, higher layer wins; same for `after_edit` |
 | `[worktree]` | `setup` whole-list and `first_port`, higher layer wins; `env` and `exclusive` merge by name |
 
@@ -95,6 +96,10 @@ vim_mode = false          # see tui.md#vim-mode
 [permissions]             # global file only
 # reviewer = "openai:gpt-5-mini"  # a model that looks at approval requests first;
                           # off when unset, see autonomy-and-permissions.md
+
+[questions]               # global file only
+# timeout_seconds = 300   # assume the recommended option after this time;
+                          # when unset, questions wait for you
 
 [mcp.servers.<name>]      # see docs/mcp.md for the full field reference
 transport = "stdio"       # or "http"
@@ -194,6 +199,20 @@ disables automatic reads. The project configuration cannot add destinations.
 Omit `deny_network` and leave `BONSAI_SANDBOX_NETWORK` unset to restore your
 saved network mode at startup. A saved block remains `deny` until you choose
 `/sandbox net auto`.
+
+### Questions
+
+A question from the agent waits for your answer while other work goes on. To
+let the recommended option stand in for you after a while, set a limit between
+10 and 3600 seconds in the **global** `~/.bonsai/config.toml`:
+
+```toml
+[questions]
+timeout_seconds = 300
+```
+
+A shorter limit from the model does not count. [Goals](slash-commands.md#persistent-goals)
+have their own limit. No limit ever answers a permission prompt.
 
 ### Verification
 

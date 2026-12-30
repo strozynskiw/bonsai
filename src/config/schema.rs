@@ -45,6 +45,8 @@ pub(crate) struct ConfigFile {
     pub composer: ComposerSection,
     #[serde(default)]
     pub permissions: PermissionsSection,
+    #[serde(default)]
+    pub questions: QuestionsSection,
     /// `[keys]`, already checked. Global only: a project cannot change them.
     #[serde(skip)]
     pub keys: crate::tui::keymap::bindings::KeyBindings,
@@ -116,6 +118,17 @@ pub(crate) struct PermissionsSection {
     /// `/model` shortcut letter or `connection:model`. Unset means off.
     #[serde(default)]
     pub reviewer: Option<String>,
+}
+
+/// `[questions]`, what the agent asks the user. Global only: a project must not
+/// answer for the user.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QuestionsSection {
+    /// After this many seconds the recommended option stands in for an answer.
+    /// Unset waits for the user. A goal has its own limit.
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
 }
 
 /// `[mcp]` — currently just the server table; `servers` is populated entry by

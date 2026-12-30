@@ -35,13 +35,50 @@ struct RawOption {
     description: String,
 }
 
+/// What the agent does while a question is open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum WhileOpen {
+    /// Go on with work that does not depend on the answer.
+    #[default]
+    KeepWorking,
+    /// Wait for the answer: a plan builds on every decision before it.
+    Wait,
+}
+
 pub struct QuestionTool {
     interaction: Arc<InteractionService>,
+    while_open: WhileOpen,
 }
 
 impl QuestionTool {
     pub fn new(interaction: Arc<InteractionService>) -> Self {
-        Self { interaction }
+        Self {
+            interaction,
+            while_open: WhileOpen::default(),
+        }
+    }
+
+    /// Wait for each answer unless the call says otherwise.
+    #[must_use]
+    pub(crate) fn waiting(mut self) -> Self {
+        self.while_open = WhileOpen::Wait;
+        self
+    }
+
+    fn waits_by_default(&self) -> bool {
+        self.while_open == WhileOpen::Wait && self.interaction.goal_question_timeout().is_none()
+    }
+
+    /// After how many seconds the recommendation stands in for an answer.
+    /// Only a goal or the user's own setting allows that, never the model.
+    fn answer_deadline(&self, requested: Option<u64>) -> Option<u64> {
+        match self.interaction.goal_question_timeout() {
+            Some(goal) => Some(requested.unwrap_or(goal)),
+            None => self
+                .interaction
+                .question_timeout()
+                .map(|setting| requested.map_or(setting, |seconds| seconds.max(setting))),
+        }
     }
 
     async fn run(
@@ -51,13 +88,11 @@ impl QuestionTool {
     ) -> anyhow::Result<ToolOutput> {
         let args: QuestionArgs = parse_args("question tool", args)?;
         Self::validate_question(&args)?;
-        let timeout = args
-            .timeout_seconds
-            .or_else(|| self.interaction.goal_question_timeout());
+        let timeout = self.answer_deadline(args.timeout_seconds);
         let recommended = args.recommended_index;
         let wait_for_answer = args
             .wait_for_answer
-            .unwrap_or(origin.is_some() || self.interaction.goal_question_timeout().is_none());
+            .unwrap_or(origin.is_some() || self.waits_by_default());
         anyhow::ensure!(
             wait_for_answer || origin.is_none(),
             "Delegated questions must wait for their own answer"
@@ -108,9 +143,9 @@ impl QuestionTool {
                     format!("{question_text}\n{answer}")
                 })
                 .await
-                .map_err(|status| anyhow::anyhow!("Question unavailable: {status:?}"))?;
+                .or_else(|status| render_answer(Err(status), &[]).map(|_| 0))?;
             return Ok(ToolOutput::Text(format!(
-                "Question #{id} pending. Continue independent work; the response or timed recommendation will be delivered automatically. Use /questions to reopen it."
+                "Question #{id} pending. Continue only with work that does not depend on the answer; it is delivered automatically. If nothing is left to do, end your turn: the run waits for the answer. The user can reopen it with /questions."
             )));
         }
         let outcome = self
@@ -194,7 +229,9 @@ fn render_answer(
             anyhow::bail!("Question prompt cancelled by user");
         }
         Err(InteractionStatus::Noninteractive) => {
-            anyhow::bail!("Question prompts are unavailable in noninteractive mode");
+            anyhow::bail!(
+                "Question prompts are unavailable in noninteractive mode. If the choice can be undone, take the recommended option, carry on and list it as an assumption in the final answer; otherwise stop and report what needs a decision."
+            );
         }
     }
 }
@@ -210,7 +247,7 @@ impl Tool for QuestionTool {
     }
 
     fn description(&self) -> &str {
-        "Ask the user a multiple-choice question. Suggest 2-4 choices with the recommended option first. In goal mode, unanswered questions automatically assume the recommendation after 60 seconds. Never use a question timeout as permission for an external or destructive action."
+        "Ask the user a multiple-choice question. Suggest 2-4 choices with the recommended option first. Ask only when the choice changes the product, cannot be undone or reaches other people; otherwise take a sensible default and list it in the final answer. In goal mode, unanswered questions automatically assume the recommendation after 60 seconds. Never use a question timeout as permission for an external or destructive action."
     }
 
     fn parallel_policy(&self) -> crate::tool::ParallelPolicy {
@@ -223,7 +260,7 @@ impl Tool for QuestionTool {
                 (
                     "wait_for_answer",
                     boolean_property(
-                        "Wait for the answer before doing other work. Defaults to false in goal mode; true otherwise.",
+                        "Wait for the answer before doing other work. Defaults to false for coding, so independent work continues, and to true for planning and delegated agents.",
                     ),
                 ),
                 (
@@ -232,7 +269,7 @@ impl Tool for QuestionTool {
                 ),
                 (
                     "timeout_seconds",
-                    serde_json::json!({"type":"integer", "minimum":1, "maximum":3600, "description":"Optional question timeout; goal mode defaults to 60 seconds. Timeout assumes the recommended option."}),
+                    serde_json::json!({"type":"integer", "minimum":1, "maximum":3600, "description":"When to assume the recommended option. Applies only in goal mode (default 60) or when the user turned on question timeouts; ignored otherwise."}),
                 ),
                 (
                     "question",
@@ -390,6 +427,105 @@ mod tests {
         assert!(service.pending_questions().await.is_empty());
     }
 
+    fn pick(extra: serde_json::Value) -> serde_json::Value {
+        let mut args =
+            serde_json::json!({"question":"Pick", "options":[{"label":"A"},{"label":"B"}]});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn work_goes_on_while_a_question_waits_for_the_user_alone() {
+        let (service, mut rx) = InteractionService::new();
+        let service = Arc::new(service);
+        let tool = QuestionTool::new(service.clone());
+        // The model cannot answer for the user by setting its own limit.
+        let output = tool
+            .execute(pick(serde_json::json!({"timeout_seconds": 1})))
+            .await
+            .unwrap();
+        assert!(matches!(output, ToolOutput::Text(text) if text.contains("pending")));
+        let InteractionRequest::Question {
+            request_id,
+            header,
+            options,
+            ..
+        } = rx.recv().await.unwrap()
+        else {
+            panic!("question expected")
+        };
+        assert_eq!(header, None);
+        assert_eq!(options[0].label, "A");
+        tokio::time::advance(std::time::Duration::from_secs(24 * 3600)).await;
+        assert!(service.is_pending(request_id).await);
+        assert!(service.has_question_work().await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_users_own_setting_lets_questions_answer_themselves() {
+        let (service, mut rx) = InteractionService::new();
+        service.set_question_timeout(Some(300));
+        let service = Arc::new(service);
+        let tool = QuestionTool::new(service.clone());
+        // Asking for less than the user allowed changes nothing.
+        tool.execute(pick(
+            serde_json::json!({"timeout_seconds": 5, "recommended_index": 1}),
+        ))
+        .await
+        .unwrap();
+        let InteractionRequest::Question { request_id, .. } = rx.recv().await.unwrap() else {
+            panic!("question expected")
+        };
+        tokio::time::advance(std::time::Duration::from_secs(299)).await;
+        assert!(service.is_pending(request_id).await);
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        let results = service
+            .wait_question_results(&tokio_util::sync::CancellationToken::new())
+            .await;
+        assert!(results[0].contains("recommended option: B"), "{results:?}");
+    }
+
+    #[tokio::test]
+    async fn without_a_user_the_agent_is_told_how_to_go_on() {
+        let service = Arc::new(InteractionService::noninteractive());
+        for tool in [
+            QuestionTool::new(service.clone()),
+            QuestionTool::new(service.clone()).waiting(),
+        ] {
+            let error = tool
+                .execute(pick(serde_json::json!({})))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("take the recommended option"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn planning_and_delegated_questions_wait() {
+        let (service, mut rx) = InteractionService::new();
+        let service = Arc::new(service);
+        let planning = QuestionTool::new(service.clone()).waiting();
+        let coding = QuestionTool::new(service.clone());
+        for (tool, origin) in [(&planning, None), (&coding, Some("explore"))] {
+            let answer = async {
+                let InteractionRequest::Question { request_id, .. } = rx.recv().await.unwrap()
+                else {
+                    panic!("question expected")
+                };
+                let choice = InteractionAnswer::Choices(vec![1]);
+                service
+                    .respond(request_id, InteractionOutcome::Question(Some(choice)))
+                    .await
+                    .unwrap();
+            };
+            let (output, ()) = tokio::join!(tool.run(pick(serde_json::json!({})), origin), answer);
+            assert!(matches!(output.unwrap(), ToolOutput::Text(text) if text == "Selected: B"));
+        }
+    }
+
     #[tokio::test]
     async fn question_rejects_invalid_recommendation_and_timeout() {
         let tool = QuestionTool::new(Arc::new(InteractionService::noninteractive()));
@@ -464,7 +600,7 @@ mod tests {
     async fn execute_returns_selected_option_labels() {
         let (service, mut rx) = InteractionService::new();
         let service = std::sync::Arc::new(service);
-        let tool = QuestionTool::new(service.clone());
+        let tool = QuestionTool::new(service.clone()).waiting();
         let responder = tokio::spawn(async move {
             let request = rx.recv().await.expect("request");
             let id = match request {

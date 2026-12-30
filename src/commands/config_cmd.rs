@@ -76,6 +76,10 @@ pub(crate) fn format_config_view(config: &Config) -> String {
         "Approval reviewer: {}",
         config.approval_reviewer.as_deref().unwrap_or("off"),
     ));
+    lines.push(match config.question_timeout {
+        Some(seconds) => format!("Questions: assume the recommendation after {seconds} s"),
+        None => "Questions: wait for your answer".to_string(),
+    });
     lines.push(format!(
         "Verification: test={}, build={}, after_edit={}",
         configured_lane_label(config.verification.test.as_deref()),
