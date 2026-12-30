@@ -10,7 +10,7 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
-## Trust a workspace without losing your chat (next release)
+## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open
 `/finish` once the session is idle. Your conversation and draft stay in
