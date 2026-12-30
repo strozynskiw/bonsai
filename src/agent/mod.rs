@@ -419,9 +419,7 @@ pub(crate) struct Advisories {
     pub(crate) last_execution_policy_snapshot: Option<String>,
 }
 
-/// Cached prompt estimates, performance snapshots, and provider-cache warnings
-/// that are invalidated across turns/mode-switches.
-/// Five fields; grouped into a sub-struct following the `ToolRegistrySet` pattern.
+/// Cached prompt estimates and performance snapshots for the active conversation.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PerfCaches {
     pub(crate) last_prompt_estimate: Option<PromptEstimate>,
@@ -429,7 +427,6 @@ pub(crate) struct PerfCaches {
     pub(crate) last_sent_prompt_estimate: Option<PromptEstimate>,
     pub(crate) last_perf_report: Option<PerfReport>,
     pub(crate) previous_request_body: Option<Vec<u8>>,
-    pub(crate) cache_warning_lanes: HashSet<(ExecutionLaneKind, String)>,
 }
 
 /// State for verification workflows (`/test`, `/build`, post-edit verification).
@@ -970,53 +967,6 @@ impl Agent {
             self.prompt_estimator.pricing(),
             diagnostics,
         );
-    }
-
-    fn new_cache_warning(&mut self) -> Option<String> {
-        const WINDOW: usize = 2;
-        const REGRESSION_GAP_PERCENT: u64 = 10;
-
-        let lane = &self.execution_lane;
-        let samples = self
-            .usage
-            .usage_turns
-            .iter()
-            .rev()
-            .filter(|turn| {
-                turn.lane_kind == lane.kind
-                    && turn.lane_id == lane.id
-                    && turn.lane_seq > 1
-                    && turn.status == UsageTurnStatus::Reported
-                    && turn.rewrite_kind == ContextRewriteKind::None
-            })
-            .filter_map(|turn| {
-                let expected = turn
-                    .local_reusable_prefix_percent
-                    .or(turn.expected_cacheable_percent)?;
-                let actual = turn.actual_cache_read_percent?;
-                Some((expected, actual))
-            })
-            .take(WINDOW)
-            .collect::<Vec<_>>();
-        if samples.len() < WINDOW {
-            return None;
-        }
-        if !samples
-            .iter()
-            .all(|(expected, actual)| *actual < expected.saturating_sub(REGRESSION_GAP_PERCENT))
-        {
-            return None;
-        }
-        let expected = samples.iter().map(|sample| sample.0).sum::<u64>() / WINDOW as u64;
-        let actual = samples.iter().map(|sample| sample.1).sum::<u64>() / WINDOW as u64;
-        let key = (lane.kind, lane.id.clone());
-        if !self.caches.cache_warning_lanes.insert(key) {
-            return None;
-        }
-        Some(format!(
-            "prompt cache regression on {} for 2 consecutive turns: expected ~{expected}%, provider read {actual}% (see /ctx)",
-            lane.label()
-        ))
     }
 
     fn record_context_rewrite(

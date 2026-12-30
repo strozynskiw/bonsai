@@ -475,7 +475,6 @@ function updateReadSummary(summary, entries) {
   summary.replaceChildren(el('span', 'group-action', label));
   if (files) summary.append(fileTotals(edits));
   if (elapsed) summary.append(el('span', 'group-duration', tools.length === commands.length ? elapsed : 'commands ' + elapsed));
-  if (tools.some(tool => activityDetails(tool)?.untrusted)) summary.append(el('span', 'tool-state', 'Untrusted'));
 }
 
 function renderReads(item) {

@@ -394,9 +394,6 @@ impl Agent {
         if let Some(timing) = invocation_timing {
             self.apply_last_usage_invocation_timing(timing);
         }
-        if let Some(warning) = self.new_cache_warning() {
-            sink.status(&warning);
-        }
         self.emit_context_updated(sink);
 
         if let Some(exhaustion) = terminal_budget_exhaustion {

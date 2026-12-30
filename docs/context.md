@@ -208,6 +208,12 @@ Nothing here deletes the saved chat. The header's context meter is the
 always-visible summary; click it to open `/ctx`. `Tab` opens the technical
 views: the ledger, the request as sent, and per-turn cache figures.
 
+When cache reuse is low for two turns in a row, those views and
+`bonsai -p /ctx` show the average read rate. In the browser or desktop app,
+open **Context → Details**. The matching prefix measures shared request
+bytes. The read rate counts input tokens served from cache. These figures
+can differ.
+
 Leaving out a tool row removes its complete call and result for the next
 request, including reuse pointers that depend on those bytes.
 

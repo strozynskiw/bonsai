@@ -621,7 +621,6 @@ option { background: var(--surface); color: var(--text); }
 .activity-card.background_task { border-color: var(--accent); }
 .activity-card[data-state="running"] .tool-state { color: var(--accent); }
 .activity-card:is([data-state="failed"],[data-state="timed_out"]) .tool-state { color: var(--error); }
-.activity-card[data-trust="untrusted"] .tool-state { color: var(--attention); }
 .activity-intro { display: flex; gap: 12px; align-items: baseline; margin: 8px 0; color: var(--muted); font-size: var(--type-small); }
 .activity-intro p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .activity-intro code { color: var(--meta); overflow-wrap: anywhere; }
@@ -782,7 +781,6 @@ button.file-count:hover { color: var(--link); }
 .prompt .option-desc { color: var(--meta); font-size: var(--type-small); }
 .answered { color: var(--meta); font-size: var(--type-meta); }
 .reads summary { min-height: 32px; align-items: center; }
-.reads > summary .tool-state { color: var(--attention); }
 .reads-list { margin: 4px 0 0 4px; padding-left: 18px; border-left: 1px solid var(--border); }
 .reads-list > .item { position: relative; margin-bottom: 8px; overflow: visible; }
 .reads-list > .item::before { content: ""; position: absolute; top: 14px; left: -22px; width: 7px; height: 7px; border-radius: 50%; background: var(--control-border); box-shadow: 0 0 0 4px var(--bg); }

@@ -133,7 +133,7 @@ const items = [first, {...second, version:2}, grep, glob];
 render(items);
 assert.equal(transcript.firstChild, group);
 assert.equal(document.activeElement, original.firstChild);
-assert.deepEqual(group.firstChild.children.map(n => n.textContent), ['Read 2 files, searched 2 patterns', 'Untrusted']);
+assert.deepEqual(group.firstChild.children.map(n => n.textContent), ['Read 2 files, searched 2 patterns']);
 const search = cache.get('c').node;
 assert.equal(search.dataset.trust, 'untrusted');
 assert.equal(search.firstChild.children[1].textContent, '"def " in calc.py');

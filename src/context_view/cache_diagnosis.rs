@@ -167,52 +167,56 @@ pub(crate) fn last_turn_verdict(report: &ContextReport) -> Option<String> {
         }
         TurnCacheAssessment::NoUsage => unreachable!("filtered above"),
     };
-    if let Some((expected, actual)) = consecutive_cache_regression(report) {
-        return Some(format!(
-            "CACHE ALERT — 2 consecutive misses (expected ~{expected}%, read {actual}%) · {verdict}"
-        ));
+    if let Some(summary) = consecutive_cache_regression(report) {
+        return Some(format!("{summary} · {verdict}"));
     }
     Some(verdict)
 }
 
-fn consecutive_cache_regression(report: &ContextReport) -> Option<(u64, u64)> {
-    const WINDOW: usize = 2;
-    const REGRESSION_GAP_PERCENT: u64 = 10;
-
-    let latest = report.usage_turns.iter().rev().find(|turn| {
-        turn.status == UsageTurnStatus::Reported
-            && turn.expected_cacheable_percent.is_some()
-            && turn.actual_cache_read_percent.is_some()
-    })?;
-    let samples = report
-        .usage_turns
-        .iter()
-        .rev()
-        .filter(|turn| {
-            turn.lane_kind == latest.lane_kind
-                && turn.lane_id == latest.lane_id
-                && turn.status == UsageTurnStatus::Reported
-                && turn.rewrite_kind == ContextRewriteKind::None
+/// Compare adjacent requests in one conversation. A rewrite or missing sample
+/// breaks the streak, and a cold first request has no earlier prompt to reuse.
+pub(super) fn consecutive_cache_regression(report: &ContextReport) -> Option<String> {
+    const GAP_PERCENT: u64 = 10;
+    let mut turns = report.usage_turns.iter().rev();
+    let last = turns.next()?;
+    let prev =
+        turns.find(|turn| turn.lane_kind == last.lane_kind && turn.lane_id == last.lane_id)?;
+    if prev.lane_seq <= 1
+        || prev.lane_seq.checked_add(1) != Some(last.lane_seq)
+        || [prev, last].iter().any(|turn| {
+            turn.status != UsageTurnStatus::Reported
+                || turn.rewrite_kind != ContextRewriteKind::None
         })
-        .filter_map(|turn| {
-            Some((
-                turn.expected_cacheable_percent?,
-                turn.actual_cache_read_percent?,
-            ))
-        })
-        .take(WINDOW)
-        .collect::<Vec<_>>();
-    if samples.len() != WINDOW
-        || !samples
-            .iter()
-            .all(|(expected, actual)| *actual < expected.saturating_sub(REGRESSION_GAP_PERCENT))
     {
         return None;
     }
-    Some((
-        samples.iter().map(|sample| sample.0).sum::<u64>() / WINDOW as u64,
-        samples.iter().map(|sample| sample.1).sum::<u64>() / WINDOW as u64,
-    ))
+
+    // Shared request bytes are not a token estimate. Compare like samples
+    // and label the observation separately from the provider's read rate.
+    let prefix = prev
+        .local_reusable_prefix_percent
+        .zip(last.local_reusable_prefix_percent);
+    let (previous_baseline, last_baseline) = prefix.or_else(|| {
+        prev.expected_cacheable_percent
+            .zip(last.expected_cacheable_percent)
+    })?;
+    let (previous_read, last_read) = (
+        prev.actual_cache_read_percent?,
+        last.actual_cache_read_percent?,
+    );
+    if previous_read >= previous_baseline.saturating_sub(GAP_PERCENT)
+        || last_read >= last_baseline.saturating_sub(GAP_PERCENT)
+    {
+        return None;
+    }
+    let baseline = previous_baseline.midpoint(last_baseline);
+    let read = previous_read.midpoint(last_read);
+    let comparison = if prefix.is_some() {
+        format!("matching prefix {baseline}% of bytes")
+    } else {
+        format!("expected ~{baseline}%")
+    };
+    Some(format!("Cache · 2 turns · read {read}% · {comparison}"))
 }
 
 fn diagnose_turn(
@@ -784,35 +788,88 @@ mod tests {
     }
 
     #[test]
+    fn ctx_reports_matching_bytes_and_cache_reads_without_mixing_lanes() {
+        let mut first = turn(2, Some(250), Some(1_000));
+        first.local_reusable_prefix_percent = Some(75);
+        first.actual_cache_read_percent = Some(25);
+        let mut child = turn(3, Some(1_000), Some(1_000));
+        child.lane_kind = crate::agent::ExecutionLaneKind::Subagent;
+        child.lane_id = "child".into();
+        child.actual_cache_read_percent = Some(100);
+        let mut last = turn(4, Some(270), Some(1_000));
+        last.lane_seq = 3;
+        last.local_reusable_prefix_percent = Some(77);
+        last.actual_cache_read_percent = Some(27);
+        let report = report_with(vec![first, child, last], Vec::new());
+        let verdict = last_turn_verdict(&report).unwrap();
+        assert!(verdict.contains("read 26%"), "{verdict}");
+        assert!(report.summary_text().contains("read 26%"));
+        assert!(
+            verdict.contains("76%") && verdict.contains("bytes"),
+            "{verdict}"
+        );
+    }
+
+    #[test]
+    fn ctx_does_not_skip_an_intervening_rewrite_or_missing_sample() {
+        let mut first = turn(2, Some(0), Some(1_000));
+        first.expected_cacheable_percent = Some(90);
+        first.actual_cache_read_percent = Some(0);
+        let mut rewritten = turn(3, Some(0), Some(1_000));
+        rewritten.expected_cacheable_percent = Some(90);
+        rewritten.actual_cache_read_percent = Some(0);
+        rewritten.rewrite_kind = ContextRewriteKind::Gc;
+        let mut last = turn(4, Some(0), Some(1_000));
+        last.expected_cacheable_percent = Some(90);
+        last.actual_cache_read_percent = Some(0);
+        for gap in [turn(3, None, None), rewritten] {
+            let report = report_with(vec![first.clone(), gap, last.clone()], Vec::new());
+            assert!(consecutive_cache_regression(&report).is_none());
+        }
+    }
+
+    #[test]
+    fn ctx_starts_comparing_after_the_cold_first_turn() {
+        let turns = (1..=2)
+            .map(|seq| {
+                let mut sample = turn(seq, Some(0), Some(1_000));
+                sample.expected_cacheable_percent = Some(90);
+                sample.actual_cache_read_percent = Some(0);
+                sample
+            })
+            .collect();
+        assert!(consecutive_cache_regression(&report_with(turns, Vec::new())).is_none());
+    }
+
+    #[test]
     fn ctx_alerts_after_two_consecutive_expected_cache_regressions() {
-        let mut first = turn(1, Some(900), Some(1_000));
+        let mut first = turn(2, Some(900), Some(1_000));
         first.expected_cacheable_percent = Some(90);
         first.actual_cache_read_percent = Some(75);
-        let mut second = turn(2, Some(800), Some(1_000));
+        let mut second = turn(3, Some(800), Some(1_000));
         second.expected_cacheable_percent = Some(92);
         second.actual_cache_read_percent = Some(70);
         let report = report_with(vec![first, second], Vec::new());
 
         let verdict = last_turn_verdict(&report).unwrap();
 
-        assert!(verdict.starts_with("CACHE ALERT"), "{verdict}");
-        assert!(verdict.contains("2 consecutive misses"), "{verdict}");
+        assert!(verdict.starts_with("Cache · 2 turns"), "{verdict}");
         assert!(verdict.contains("expected ~91%"), "{verdict}");
         assert!(verdict.contains("read 72%"), "{verdict}");
     }
 
     #[test]
     fn ctx_does_not_alert_for_a_single_cache_regression() {
-        let mut first = turn(1, Some(900), Some(1_000));
+        let mut first = turn(2, Some(900), Some(1_000));
         first.expected_cacheable_percent = Some(90);
         first.actual_cache_read_percent = Some(88);
-        let mut second = turn(2, Some(800), Some(1_000));
+        let mut second = turn(3, Some(800), Some(1_000));
         second.expected_cacheable_percent = Some(92);
         second.actual_cache_read_percent = Some(70);
         let report = report_with(vec![first, second], Vec::new());
 
         assert!(
-            !last_turn_verdict(&report).unwrap().contains("CACHE ALERT"),
+            consecutive_cache_regression(&report).is_none(),
             "one bad turn is not a regression streak"
         );
     }

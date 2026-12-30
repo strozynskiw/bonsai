@@ -167,6 +167,9 @@ removes the selected history and keeps project files, settings and saved plans.
 
 ### Terminal output
 
+File searches stay in the normal flow of chat. Expand a search result to
+see where the content came from and whether it is untrusted.
+
 Open a **Terminal** card in chat or in **Run details → Activity** to see
 the command and its latest output. Expand the earlier lines to read the
 retained log. The card stays open as new output arrives. If Bonsai saved

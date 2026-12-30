@@ -7550,10 +7550,26 @@ async fn restored_usage_turns_appear_in_context_report() {
 }
 
 #[tokio::test]
-async fn cache_warning_is_lane_local_and_fires_once() {
+async fn cache_diagnostics_stay_in_context_without_chat_status() {
     let fixture = TestFixture::new();
+    let responses = (0..3)
+        .map(|_| {
+            Ok(StreamedResponse {
+                content: "done".into(),
+                terminal: crate::provider::StreamTerminal::Completed(
+                    crate::provider::FinishReason::Stop,
+                ),
+                usage: Some(crate::provider::TokenUsage {
+                    prompt_tokens: 1_000,
+                    completion_tokens: 10,
+                    input_cache: Some(InputCacheUsage::new(0, 0, 1_000)),
+                }),
+                ..Default::default()
+            })
+        })
+        .collect();
     let mut agent = Agent::new(
-        Box::new(MockProvider::new(vec![])),
+        Box::new(MockProvider::new(responses)),
         empty_registry(),
         empty_registry(),
         fixture.read_tracker,
@@ -7561,31 +7577,32 @@ async fn cache_warning_is_lane_local_and_fires_once() {
         fixture.project_root,
     )
     .unwrap();
-    let lane = crate::agent::ExecutionLane::parent("session-42");
-    agent.set_execution_lane(lane.clone());
-    for _ in 0..3 {
-        agent.usage.record(
-            Some(crate::provider::TokenUsage {
-                prompt_tokens: 1_000,
-                completion_tokens: 10,
-                input_cache: Some(InputCacheUsage::new(0, 0, 1_000)),
-            }),
-            None,
-            crate::agent::UsageTurnDiagnostics {
-                execution_lane: lane.clone(),
-                cacheable_prefix_tokens: Some(900),
-                volatile_tail_tokens: Some(100),
-                local_reusable_prefix_tokens: Some(900),
-                local_reusable_prefix_percent: Some(90),
-                ..Default::default()
-            },
-        );
+    agent.set_execution_lane(crate::agent::ExecutionLane::parent("session-42"));
+    let sink = Arc::new(CaptureSink::default());
+    for prompt in ["one", "two", "three"] {
+        agent
+            .run(prompt, CancellationToken::new(), sink.clone())
+            .await
+            .unwrap();
     }
 
-    let warning = agent.new_cache_warning().unwrap();
-    assert!(warning.contains("parent:session-42"), "{warning}");
-    assert!(warning.contains("expected ~90%"), "{warning}");
-    assert!(agent.new_cache_warning().is_none());
+    let statuses = sink.statuses();
+    assert!(
+        !statuses.iter().any(|text| text.contains("cache")),
+        "{statuses:?}"
+    );
+    let reports = sink.reports();
+    let report = reports.last().unwrap();
+    assert_eq!(report.usage_turns.len(), 3);
+    assert_eq!(
+        report.last_input_cache,
+        Some(InputCacheUsage::new(0, 0, 1_000))
+    );
+    let verdict = crate::context_view::cache_diagnosis::last_turn_verdict(report).unwrap();
+    assert!(
+        verdict.contains("2 turns") && verdict.contains("read 0%"),
+        "{verdict}"
+    );
 }
 
 #[tokio::test]

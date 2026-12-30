@@ -180,6 +180,7 @@ impl ContextReport {
             "Compacts by itself at {} tokens.",
             format_tokens_k(overview.compact_at)
         ));
+        lines.extend(cache_diagnosis::consecutive_cache_regression(self));
         lines.join("\n")
     }
 
