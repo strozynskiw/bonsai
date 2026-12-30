@@ -182,6 +182,15 @@ preview in the same browser chat. The browser itself cannot grant trust.
 Only a folder trusted before startup can supply a local `.env` file.
 Existing shell variables take precedence.
 
+## Find an earlier check in web chat (next release)
+
+Ask Bonsai to run your project's tests. Then ask “What do those tests
+cover?” without running any commands. Open **Checks** from the context
+meter. Look for **None in this turn** and the earlier command and time.
+Ask for an edit and check that the old result now mentions the change.
+In **Review**, use **Finished runs** to select the earlier result, then
+**View in chat** to return to it.
+
 ## Review package checks in two repositories
 
 Start in a Cargo workspace with a second trusted workspace at `../api`.

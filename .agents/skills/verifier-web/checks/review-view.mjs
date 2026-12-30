@@ -1552,3 +1552,42 @@ console.log('Next unviewed preserves filters and disables empty navigation');
   assert.deepEqual(calls, ['save','list']);
   assert.deepEqual(state.savedPlans, [{id:7,title:'Latest plan'}]);
 }
+
+// When a newer reply had no checks, the earlier result is still selectable.
+{
+  const done = {kind:'completion',key:'test',report:{status:'completed',changed_files:[],
+    verification:{status:'passed',checks:[{name:'unit',status:'passed',command:'go test ./...'}]},
+    verification_evidence:{freshness:'fresh'}}};
+  const latest = {kind:'completion',key:'plain',report:{status:'completed',changed_files:[]}};
+  const history = {id: 472, items: [{kind:'user',text:'More'}], offset:2};
+  let chat;
+  const draw = () => panel.render(history,'History');
+  const panel = new ReviewView(root,{rerender:draw, close(){}, chat:key => { chat = key; }});
+  panel.open(history.id);
+  draw();
+  assert.ok(!find('No finished runs.'));
+  assert.ok(find('Open Files to load earlier runs.'));
+  assert.ok(find('Show earlier messages (2 more)'));
+  history.offset = 0;
+  history.items.unshift(done);
+  history.items.push(latest);
+  draw();
+  const picker = () => root.all().find(n => n['aria-label'] === 'Finished runs');
+  assert.equal(picker().children.length, 2);
+  assert.match(picker().children[1].textContent, /passed/);
+  assert.ok(!find('go test ./...'));
+  picker().selectedIndex = 1;
+  picker().dispatchEvent(new Event('change'));
+  assert.ok(find('Selected run') && find('go test ./...'));
+  assert.equal(document.activeElement, picker());
+  click('View in chat');
+  assert.equal(chat,'test');
+  history.items.push({kind:'completion',key:'later',report:{status:'completed',changed_files:[{path:'app.go'}]}});
+  draw();
+  assert.ok(find('Time unknown · Files changed since'));
+  assert.equal(picker().children.length,3);
+  assert.equal(picker().selectedIndex,2);
+  history.items = structuredClone(history.items);
+  draw();
+  assert.ok(!find('go test ./...'), 'a replacement snapshot cannot retain the previous selection');
+}

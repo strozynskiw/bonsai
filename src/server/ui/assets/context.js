@@ -17,24 +17,24 @@ export function share({ used, limit }) {
 
 const SIZES = 'bonsai.context';
 
-/** The last known size of each chat, so a chat opened from history has a
- * meter before it is loaded. Numbers only, on this device. */
+/** The last known size of each chat, so history has a meter before loading.
+ * The usage and its model stay on this device. */
 export class ContextSizes {
   constructor(storage = globalThis.localStorage) {
     this.storage = storage;
     try { this.known = new Map(JSON.parse(storage.getItem(SIZES)) ?? []); } catch { this.known = new Map(); }
   }
 
-  get(id) {
-    const [used, limit] = this.known.get(id) ?? [];
-    return limit > 0 ? { used, limit } : null;
+  get(id, model) {
+    const [used, limit, measured] = this.known.get(id) ?? [];
+    return limit > 0 && (measured ?? null) === (model ?? null) ? { used, limit } : null;
   }
 
-  set(id, { used, limit }) {
+  set(id, { used, limit }, model = null) {
     const known = this.known.get(id);
-    if (known?.[0] === used && known[1] === limit) return;
+    if (known?.[0] === used && known[1] === limit && (known[2] ?? null) === model) return;
     this.known.delete(id);
-    this.known.set(id, [used, limit]);
+    this.known.set(id, [used, limit, model]);
     while (this.known.size > 200) this.known.delete(this.known.keys().next().value);
     try { this.storage.setItem(SIZES, JSON.stringify([...this.known])); } catch { /* The meter works without it. */ }
   }
@@ -115,20 +115,28 @@ export class ContextView {
   }
 
   /** @param {boolean} open whether the Context tab is on screen */
-  renderMeter(session, open) {
+  renderMeter(session, open, summary, groups) {
     this.meter.hidden = !session;
     this.meter.setAttribute('aria-expanded', String(open));
+    const provider = summary?.provider_id, model = summary?.model_choice || summary?.model;
+    this.model = session && provider && model ? JSON.stringify([provider, model]) : null;
     if (!session) return;
-    if (session.context) this.sizes.set(session.id, session.context);
-    const size = session.context ?? this.sizes.get(session.id);
+    // A stored session has no runtime usage. Show the configured window
+    // without attaching a runtime just to read the meter.
+    const spec = !session.context && this.model && groups?.find(g => g.provider_id === provider)
+      ?.capabilities?.[model];
+    const limit = spec?.sizes?.window ?? spec?.context;
+    const cached = this.model ? this.sizes.get(session.id, this.model) : null;
+    const size = session.context ?? (!limit || cached?.limit === limit ? cached : null);
+    if (session.context && this.model) this.sizes.set(session.id, session.context, this.model);
     const percent = size ? share(size) : null;
-    const text = percent == null ? '' : percent + '%';
+    const text = size ? percent + '%' : limit ? tokens(limit) : '';
     if (this.label.textContent !== text) this.label.textContent = text;
     this.meter.querySelector('i').style.width = (percent ?? 0) + '%';
     this.meter.dataset.level = percent >= 90 ? 'full' : percent >= 75 ? 'high' : '';
-    const title = size ? `${tokens(size.used)} of ${tokens(size.limit)} tokens used` : 'Shows after the first message';
-    this.meter.title = title;
-    this.meter.setAttribute('aria-label', `Context, ${size ? percent + '% used' : 'not measured yet'}. Show details`);
+    this.meter.title = size ? `${tokens(size.used)} of ${tokens(size.limit)} tokens used`
+      : limit ? text + ' token window' : 'Shows after the first message';
+    this.meter.setAttribute('aria-label', `Context, ${size ? text + ' used' : this.meter.title}. Show details`);
   }
 
   /** Reads the list again when the tab is on screen and something changed. */
@@ -136,7 +144,7 @@ export class ContextView {
     if (session?.id !== this.id) this.reset(session?.id ?? null);
     if (!session || !visible) return;
     const busy = isRunning(session) ? 'run' : isCompacting(session) ? 'compact' : '';
-    const seen = JSON.stringify([session.runId, session.context?.used, session.context?.limit, busy]);
+    const seen = JSON.stringify([session.runId, this.model, session.context?.used, session.context?.limit, busy]);
     if (!readOnly && !this.loading && !this.saving && seen !== this.seen) {
       this.seen = seen;
       this.#load(session);
@@ -145,16 +153,17 @@ export class ContextView {
   }
 
   #load(session) {
-    const id = session.id;
+    const id = session.id, model = this.model;
     this.loading = this.live().then(ok => ok ? this.api().context(id) : null).then(answer => {
       if (this.id !== id) return;
       this.loading = null;
+      if (model !== this.model) return;
       if (answer) this.#take(answer);
       else if (!this.view) this.error = 'This chat cannot be loaded right now.';
     }, error => {
       if (this.id !== id) return;
       this.loading = null;
-      if (!this.view) this.error = REFUSED[error.code] ?? 'Could not read the context.';
+      if (model === this.model && !this.view) this.error = REFUSED[error.code] ?? 'Could not read the context.';
     }).finally(() => this.changed());
   }
 
@@ -162,6 +171,7 @@ export class ContextView {
 
   #take(answer) {
     this.view = answer.context;
+    if (this.model) this.sizes.set(this.id, this.view, this.model);
     this.error = '';
     const known = new Set(this.items.map(item => item.id));
     this.ticked = new Set([...this.ticked].filter(id => known.has(id)));
@@ -169,13 +179,13 @@ export class ContextView {
 
   async #send(action, items, on, { undo = false } = {}) {
     if (this.locked || this.saving) return;
-    const id = this.id;
+    const id = this.id, model = this.model;
     this.saving = true;
     this.error = '';
     this.changed();
     try {
       const answer = await this.api().editContext(id, action, items, on);
-      if (this.id !== id) return;
+      if (this.id !== id || this.model !== model) return;
       const before = this.view.used;
       this.ticked.clear();
       this.#take(answer);
@@ -185,7 +195,7 @@ export class ContextView {
         this.past.push({ action, items: answer.changed, on, freed: before - this.view.used });
       }
     } catch (error) {
-      if (this.id !== id) return;
+      if (this.id !== id || this.model !== model) return;
       this.error = REFUSED[error.code] ?? 'Not changed. Try again.';
       this.seen = '';
     } finally {

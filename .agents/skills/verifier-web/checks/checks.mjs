@@ -76,3 +76,53 @@ for (const kind of ['test', 'build']) {
 console.log('running and fixing checks passed');
 
 assert.match(checksError({code:'workspace_untrusted'}), /bonsai trust.*retry/i);
+
+// A later answer can have no checks of its own. Do not silently attach an
+// earlier pass to it, and never search forward from a pinned turn.
+{
+  const { lastChecks, historicalChecks } = await import(`${dir}/view.js`);
+  const checkNote = (items, run) => historicalChecks(items, run).note;
+  const finished = 1750000000000;
+  const before = {kind:'completion', report:{
+    ...run('passed', [{command:'cargo test', status:'passed', completed_at_ms:finished}]),
+    status:'completed',
+  }};
+  const plain = {kind:'completion', report:{status:'completed', changed_files:[]}};
+  const followup = {kind:'user',text:'Explain the answer'};
+  const history = [before, followup];
+  assert.equal(lastChecks(history), before);
+  history.push(plain);
+  assert.equal(lastChecks(history), before);
+  assert.equal(lastChecks(history, plain), undefined);
+  const stamp = new Date(finished).toLocaleString();
+  assert.equal(checkNote(history, before), stamp + ' · No later edits recorded');
+  history.push({kind:'tool', changes:{path:'new.rs'}});
+  assert.equal(checkNote(history, before), stamp + ' · Files changed since');
+  assert.equal(historicalChecks(history, before).label, 'Verification stale');
+  history.pop();
+  plain.report.changed_files.push(file);
+  assert.equal(checkNote(history, before), stamp + ' · Files changed since');
+  const unknown = {kind:'completion',report:run('passed',[{status:'passed'}],'stale')};
+  history.push(unknown);
+  assert.equal(lastChecks(history), unknown);
+  assert.equal(checkNote(history, unknown), 'Time unknown · File state unknown');
+  unknown.report.verification.workspace_changes_after_last_check = ['api.rs'];
+  assert.equal(checkNote(history, unknown), 'Time unknown · Files changed since');
+  assert.equal(lastChecks(history, before), before);
+  assert.equal(checkNote(history, plain), undefined);
+  assert.equal(lastChecks([plain]), undefined);
+}
+
+// A newer blocked check has no result. Keep the last actual command and
+// its original output link, even when a provider reused a call id.
+{
+  const { lastChecks, historicalChecks } = await import(`${dir}/view.js`);
+  const first = {kind:'tool',name:'bash',key:'original',id:'1',args:'{"command":"make"}',
+    content:{type:'command',stdout:'passed',exit_code:0}};
+  const done = {kind:'completion',report:run('passed',[{status:'passed',command:'make',tool_call_id:'1',exit_code:0}])};
+  const blocked = {kind:'completion',report:run('blocked',[{status:'pending',command:'make'}],'blocked')};
+  const turns = [first, done, {kind:'user'}, {...first,key:'next'}, blocked];
+  assert.equal(lastChecks(turns),done);
+  assert.equal(lastChecks(turns,blocked),undefined);
+  assert.equal(historicalChecks(turns,done).checks[0].target,'original');
+}

@@ -1,9 +1,9 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, plural, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
+import { acceptFix, historicalChecks, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, plural, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
 import { renderMarkdown } from './markdown.js';
-import { button as actionButton, leaveGuard, liveRegion, navigationKey, verticalStep } from './dom.js';
+import { button as actionButton, selectField, leaveGuard, liveRegion, navigationKey, verticalStep } from './dom.js';
 import { netCount } from './store.js';
 import { FinishPanel } from './finish.js';
 import { openConflicts } from './conflicts.js';
@@ -495,7 +495,7 @@ export class ReviewView {
     if (this.#selectedRun && !session.items.includes(this.#selectedRun)) this.#selectedRun = null;
     if (this.#selectedRun && !this.path) {
       // Wait for earlier messages rather than opening another run's diff.
-      const changed = new Set(this.#selectedRun.report.changed_files.map(file => file.path));
+      const changed = new Set((this.#selectedRun.report.changed_files ?? []).map(file => file.path));
       if (inWorktree) this.path = [...files.keys()].find(path => changed.has(path));
       else {
         // Start with the run's first file in the list, at its newest edit.
@@ -508,18 +508,21 @@ export class ReviewView {
         const path = [...files.keys()].find(path => newest.has(path)) ?? newest.keys().next().value;
         if (path) {
           this.path = path;
-          this.focusTarget = 'edit:' + newest.get(path);
+          if (this.focusTarget !== 'run') this.focusTarget = 'edit:' + newest.get(path);
         }
       }
       this.explicitPath = !!this.path;
     } else this.path = selectReviewPath(files, this.path ?? this.current.path, this.explicitPath);
-    const result = this.#selectedRun ?? session.items.findLast(item => item.kind === 'completion');
+    const runs = session.items.filter(item => item.kind === 'completion' && item.report).reverse();
+    const result = this.#selectedRun ?? runs[0];
+    const evidence = result && historicalChecks(session.items, result);
+    const note = evidence?.note;
     // Keep expanded paths and checks when files or comments change. Paging
     // bumps the completion version if a check can gain a link to its output.
-    if (result !== this.#report?.result || result?.version !== this.#report?.version) {
+    if (result !== this.#report?.result || result?.version !== this.#report?.version || note !== this.#report?.note) {
       this.#report = result && {
-        result, version: result.version,
-        node: renderCompletion(result, reportVerification(result.report, session.items), true),
+        result, note, version: result.version,
+        node: renderCompletion(result, evidence, true),
       };
       this.key = '';
     }
@@ -532,7 +535,7 @@ export class ReviewView {
     }
     if (this.finishing) this.finish.sync(session.id, JSON.stringify([this.idle, summary.worktree?.id, [...edits.values()].map(f => f.edits.length)]));
     const key = JSON.stringify([
-      title, this.combined, this.split, this.wide?.matches, session.offset, session.paging,
+      title, runs.length, this.combined, this.split, this.wide?.matches, session.offset, session.paging,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       omitted.map((f) => f.path),
       this.current.comments,
@@ -580,7 +583,7 @@ export class ReviewView {
       this.#header(title, inWorktree),
       this.#fileList(files, inWorktree, omitted, session),
       this.#diffPane(files, inWorktree, session.offset, omitted),
-      this.#side(inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
+      this.#side(inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null, runs, session.offset),
     ];
     // Keep an open dialog mounted through layout changes and live updates.
     const batch = this.root.querySelector('.review-batch');
@@ -1667,7 +1670,7 @@ export class ReviewView {
     return resolve;
   }
 
-  #side(landing) {
+  #side(landing, runs, offset) {
     const aside = el('aside', 'review-side');
     // Combined checks belong to the worktree. Keep the saved turn's
     // verification, disclosures and output links with that turn instead.
@@ -1728,12 +1731,26 @@ export class ReviewView {
     const section = el('section', 'merge-verification');
     section.append(el('h2', 'label', this.#selectedRun ? 'Selected run' : 'Last finished run'));
     if (this.#report) {
-      const { result, node } = this.#report;
+      const { result, node, note } = this.#report;
+      if (runs.length > 1) {
+        const select = selectField(runs.map(({ report }, i) => [i,
+          'Run ' + (runs.length - i) + ' · ' + (report.verification?.status ?? report.status)
+        ]), 'Finished runs', 'review-filter');
+        select.dataset.reviewFocus = 'run';
+        select.selectedIndex = runs.indexOf(result);
+        select.addEventListener('change', () => {
+          this.#selectedRun = select.selectedIndex ? runs[select.selectedIndex] : null;
+          this.path = null;
+          this.#refresh('run');
+        });
+        section.append(select);
+      }
+      if (note) section.append(el('div', 'meta', note));
       section.append(node);
       const checks = !combined && idle && this.actions.checks?.(result);
       if (checks) section.append(checks);
       if (this.actions.chat) section.append(textButton('View in chat', () => this.actions.chat(result.key)));
-    } else section.append(el('p', 'meta', 'No finished runs.'));
+    } else section.append(el('p', 'meta', offset ? 'Open Files to load earlier runs.' : 'No finished runs.'));
     aside.append(comments, section, this.#historyButtons());
     return aside;
   }

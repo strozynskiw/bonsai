@@ -387,7 +387,8 @@ current match. Switching chats clears the search. Searches stay in this
 window and never go to the agent.
 
 On a phone, **Copy** and **Quote** sit beside the reply heading. Tap the
-context percentage for **Changes**, **Activity**, **Checks** and **Context**.
+context meter for **Changes**, **Activity**, **Checks** and **Context**.
+Before usage is measured, the meter can show the model’s window size.
 Use the sessions button to get back to Mission Control.
 
 Code blocks open with **Wrap lines** on at widths up to 600 px. Toggle it
@@ -495,8 +496,13 @@ current isolated worktree.
 In **Selected run**, expand the file count to see the paths Bonsai
 recorded, including changes without a line-by-line diff. **View in chat**
 returns to that result. Opening Review from the run context or command
-palette shows the **Last finished run** instead. A reply can have no
-recorded edits even when earlier replies changed files.
+palette shows the **Last finished run**. Use **Finished runs** to switch
+to an earlier result. Choose **Show earlier messages** to load more.
+
+If a follow-up ran no checks, open **Checks** from the context meter to
+see the last results, when they ran and any later edits recorded in the
+chat. This history cannot detect outside edits. Run the checks again to
+verify the files on disk.
 
 To comment directly from chat, select a line number in the edit preview.
 Long lines wrap to fit the preview and keep their original line number.

@@ -17,7 +17,7 @@ import { RewindDialog } from './rewind.js';
 import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, hasRuntime, isCompacting, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { canRunChecks, checkButtons, checkOffer, checksError, fixMessage, latestResult } from './checks.js';
-import { activityText, plural, recordedDiff, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, combinedNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { activityText, lastChecks, historicalChecks, earlierButton, plural, recordedDiff, runClock, completionLinks, editFiles, renderTool, reportTools, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, combinedNotice, runSummary, renderContext, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = LEVEL_LABELS;
 
@@ -82,7 +82,7 @@ export function createConsole({
   function renderDetails(s) {
     if (!s || !inContext() || details.hidden) return;
     if (previous?.items === s.items && previous.length === s.items.length &&
-        previous.version === s.historyVersion) return;
+        previous.version === s.historyVersion && previous.paging === s.paging) return;
     if (pinned && !s.items.includes(pinned)) {
       panels.close();
       return;
@@ -101,16 +101,25 @@ export function createConsole({
       if (node !== position) details.insertBefore(node, position ?? null);
       rows.set(id, {node, version:key.version});
     };
-    if (section === 'Activity' && s.sandbox) add(s.sandbox, () => el('div', 'meta', s.sandbox));
-    add(label, () => el('div', 'meta', label));
-    const headerRows = rows.size;
-    if (section === 'Checks' && report) {
-      add(report, () => {
-        const panel = verificationPanel(reportVerification(report, s.items));
-        panel.open = true;
-        return panel;
-      });
-    } else if (section !== 'Checks') {
+    const meta = text => add(text, () => el('div', 'meta', text));
+    if (section === 'Checks') {
+      const checks = lastChecks(s.items, pinned);
+      const show = result => {
+        const evidence = historicalChecks(s.items, result);
+        if (evidence.note) meta((last === result ? label : 'Last checks') + ' · ' + evidence.note);
+        add({key:result, version:result.version + (evidence.note ?? '')}, () =>
+          Object.assign(verificationPanel(evidence), { open: true }));
+      };
+      if (!checks || checks !== last) {
+        meta('None in this turn.');
+        if (report?.verification || report?.verification_evidence?.reason) show(last);
+      }
+      if (checks) show(checks);
+      else if (!pinned && s.offset) add(s.paging ?? '', () => earlierButton(s));
+    } else {
+      if (section === 'Activity' && s.sandbox) meta(s.sandbox);
+      meta(label);
+      const headerRows = rows.size;
       const changes = section === 'Changes';
       const paths = new Set();
       for (const tool of tools) {
@@ -123,12 +132,11 @@ export function createConsole({
           add(file, () => el('div', 'mono', file.path + ' · No inline diff'));
         }
       }
+      if (rows.size === headerRows) meta('No ' + section.toLowerCase() + ' recorded for this turn.');
     }
-    if (rows.size === headerRows) add('empty', () => el('div', 'meta',
-      section === 'Checks' ? 'No verification report yet.' : 'No ' + section.toLowerCase() + ' recorded for this turn.'));
     while (details.children.length > rows.size) details.lastChild.remove();
     if (saved) restoreToolDisclosures(tools, rows, saved);
-    previous = {id:s.id, items:s.items, length:s.items.length, version:s.historyVersion, rows, tools};
+    previous = {id:s.id, items:s.items, length:s.items.length, version:s.historyVersion, paging:s.paging, rows, tools};
   }
   tabs.addEventListener('click', event => {
     if (event.target.matches('button')) showSection(event.target.textContent);
@@ -340,7 +348,7 @@ export function createConsole({
     }
     renderDetails(s);
     const shown = inContext() && section === 'Context';
-    context.renderMeter(panels.state.context ? s : null, shown);
+    context.renderMeter(panels.state.context ? s : null, shown, summary, state.models?.groups);
     context.render(s, { visible: shown, readOnly: state.readOnly || rewindBlocked || offline });
     syncGoalTimer(s);
     // Prompt cards shrink the transcript too: re-pin

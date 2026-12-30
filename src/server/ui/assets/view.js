@@ -1502,6 +1502,36 @@ export function* reportTools(report, items, end = report ? items.findIndex(item 
   }
 }
 
+function hasResults(run) {
+  return run?.checks?.some(check => check.status !== 'pending');
+}
+
+// A pinned turn never borrows a different run's evidence.
+export function lastChecks(items, pinned) {
+  return pinned ? (hasResults(pinned.report?.verification) ? pinned : undefined)
+    : items.findLast(item => hasResults(item.report?.verification));
+}
+
+// A missing binding alone cannot prove files changed. Check only recorded
+// edits and keep the original check results, including unsuccessful ones.
+export function historicalChecks(items, result) {
+  const { report } = result, run = report.verification;
+  const index = items.indexOf(result);
+  const evidence = reportVerification(report, items, index);
+  if (!hasResults(run)) return evidence;
+  const time = run.checks.reduce((last, check) => Math.max(last, check.completed_at_ms ?? 0), 0);
+  const changed = run.workspace_changes_after_last_check?.length ||
+    items.some((item, i) => i > index && (item.report?.changed_files?.length || recordedDiff(item)));
+  if (changed && evidence.tone === 'verified') {
+    evidence.label = 'Verification stale';
+    evidence.tone = 'attention';
+  }
+  evidence.note = (time ? new Date(time).toLocaleString() : 'Time unknown') + ' · ' +
+    (changed ? 'Files changed since' : report.verification_evidence?.freshness === 'fresh'
+      ? 'No later edits recorded' : 'File state unknown');
+  return evidence;
+}
+
 // The offer to rerun checks and the result in chat share one verdict.
 export function reportCheckSummary(report, checks) {
   return verificationSummary({ status: report?.verification?.status,
