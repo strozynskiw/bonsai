@@ -266,6 +266,10 @@ impl BatchBaseline {
                     start.needs.push(id.clone());
                 }
             }
+            // A review that changed nothing returns the writer's commit.
+            if start.commit == result.commit {
+                continue;
+            }
             if start.commit == self.commit {
                 start.commit.clone_from(&result.commit);
                 continue;
@@ -986,6 +990,40 @@ mod tests {
         merge(&bench.storage, &second).await.unwrap();
         let tracked = std::fs::read_to_string(bench.repository.join("tracked.txt"));
         assert_eq!(tracked.unwrap(), "second\n");
+    }
+
+    #[tokio::test]
+    async fn a_writer_and_its_unchanged_review_share_one_starting_commit() {
+        let bench = bench("").await;
+        let writer = bench.open("writer", &[], SetupState::None).await;
+        write(&writer, "tracked.txt", "ready\n");
+        let writer = done(writer).await;
+        let review = bench
+            .open("review", &[&writer.result], SetupState::None)
+            .await;
+        let review = done(review).await;
+        assert!(review.id.is_none());
+        let start = bench
+            .base
+            .start_from(&[&writer.result, &review.result])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(start, writer.result);
+
+        // Identical files from independent writers still need both histories.
+        let other = bench.open("other", &[], SetupState::None).await;
+        write(&other, "tracked.txt", "ready\n");
+        let other = done(other).await;
+        let start = bench
+            .base
+            .start_from(&[&writer.result, &other.result])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(start.needs, [writer.id.unwrap(), other.id.unwrap()]);
+        assert_ne!(start.commit, writer.result.commit);
+        assert_ne!(start.commit, other.result.commit);
     }
 
     #[tokio::test]
