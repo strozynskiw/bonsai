@@ -86,6 +86,7 @@ macOS (Apple Silicon and Intel) and Linux glibc (x86-64 and arm64).
 ```sh
 bonsai --version
 bonsai --help
+bonsai help web
 bonsai completions bash > bonsai.bash   # also: zsh, fish
 ```
 

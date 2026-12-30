@@ -781,8 +781,8 @@ Run the checks of a finished change again on a clean copy of its commit
 bonsai recheck --all
 ```
 
-Delegate a task from another agent and get one small JSON object back
-(`bonsai --help` has a "For agents" section):
+Delegate a task from another agent and get one small JSON object back.
+Run `bonsai help print` for the managed options.
 
 ```sh
 bonsai -p "delete the import code" --yolo --report brief \

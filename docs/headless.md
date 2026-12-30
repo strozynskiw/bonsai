@@ -211,8 +211,8 @@ nothing goes to stderr unless the run failed fatally:
   flags: a resumed isolated run reopens its own recovery worktree, so it
   continues on top of the earlier changes.
 
-`bonsai --help` carries the same contract in its "For agents" section, so a
-calling agent can learn it without these docs.
+Run `bonsai help print` or `bonsai -p --help` for the options, brief report
+fields and exit codes.
 
 Several managed runs can work at once: each has its own worktree, session,
 and scope. Give them non-overlapping `--scope` values and land them one

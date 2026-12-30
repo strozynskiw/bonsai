@@ -141,7 +141,7 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        CliMode::AcpHelp => write_stdout(&format!("{}\n", acp::USAGE)),
+        CliMode::CommandHelp(page) => write_stdout(&format!("{page}\n")),
         CliMode::Acp => {
             logging::init_headless_tracing();
             block_on_with_shutdown(acp::run())?
@@ -331,7 +331,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        CliMode::Completions { shell } => write_stdout(completions::render(shell)),
+        CliMode::Completions { shell } => write_stdout(&completions::render(shell)),
         CliMode::Update { check_only } => {
             logging::init_headless_tracing();
             let paths = storage::BonsaiPaths::discover()?;
@@ -347,7 +347,7 @@ fn main() -> anyhow::Result<()> {
             report_update_outcome(&outcome);
             Ok(())
         }
-        CliMode::Help => write_stdout(&format!("{}\n", cli::help_text())),
+        CliMode::Help => write_stdout(&format!("{}\n", cli::help::help_text())),
         CliMode::Version => {
             println!("bonsai {}", env!("CARGO_PKG_VERSION"));
             Ok(())

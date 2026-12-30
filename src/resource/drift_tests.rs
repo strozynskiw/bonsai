@@ -387,15 +387,11 @@ fn homebrew_install_commands_match_the_tap_and_copy_buttons() {
 
 #[test]
 fn headless_docs_options_cover_generated_help() {
-    let help = crate::cli::help_text();
-    let option_block = help
-        .split_once("\n  Options:\n")
-        .map(|(_, rest)| rest)
-        .and_then(|rest| rest.split_once("\n\n").map(|(block, _)| block))
-        .expect("generated help has a headless options block");
-    let help_options: BTreeSet<&str> = option_block
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
+    let print = crate::cli::help::requested(&["help".into(), "print".into()])
+        .expect("generated help has a headless page");
+    let help_options: BTreeSet<&str> = print
+        .options()
+        .flat_map(|(syntax, _)| syntax.split_ascii_whitespace())
         .filter(|token| token.starts_with("--"))
         .collect();
     let documented_options: BTreeSet<String> = prose_inline_code(HEADLESS_DOCS)

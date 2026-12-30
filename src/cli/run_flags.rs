@@ -85,31 +85,10 @@ pub(super) fn parse(args: &[String]) -> anyhow::Result<CliMode> {
     flags.finish()
 }
 
-pub(super) const COMMANDS: [&str; 17] = [
-    "acp",
-    "bug",
-    "completions",
-    "doctor",
-    "eval",
-    "export",
-    "model-catalog",
-    "recovery",
-    "review",
-    "serve",
-    "sessions",
-    "trust",
-    "ui",
-    "update",
-    "web",
-    "work",
-    "help",
-];
-
 /// A bare word is either a misspelled command or a prompt without `-p`.
 fn unknown_command(word: &str) -> anyhow::Error {
-    let nearest = COMMANDS
-        .iter()
-        .map(|command| (strsim::levenshtein(word, command), command))
+    let nearest = super::help::children("")
+        .map(|(command, _)| (strsim::levenshtein(word, command), command))
         .min()
         .filter(|(distance, command)| *distance <= 2 && *distance + 1 < command.len());
     match nearest {

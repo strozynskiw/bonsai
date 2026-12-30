@@ -76,6 +76,13 @@ Open `/work` or press F9, then Tab to **Jobs**. Check that each agent has a
 separate status. Press Enter to read the result before the prompt and steps.
 Press Esc and F5 to refresh the list while a run finishes.
 
+## Find options for one command (next release)
+
+Run `bonsai help web` and compare it with `bonsai web --help`. Both should
+show the same web options and examples. Try `bonsai help recovery diff` for
+a nested command or `bonsai help print` for headless runs. Regenerate your
+shell completions with `bonsai completions bash`, `zsh` or `fish`.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

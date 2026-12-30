@@ -1,4 +1,7 @@
-//! Static shell-completion scripts for the supported command-line surface.
+//! Generate offline shell completions from the CLI help catalog.
+use std::fmt::Write as _;
+
+use crate::cli::help::{PAGES, Page, children};
 
 /// Shells with first-party completion output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,196 +23,238 @@ impl CompletionShell {
 }
 
 /// Render a completion script without consulting user configuration or the network.
-pub(crate) fn render(shell: CompletionShell) -> &'static str {
+pub(crate) fn render(shell: CompletionShell) -> String {
+    let mut pages: Vec<_> = PAGES
+        .iter()
+        .filter(|page| !matches!(page.path, "print" | "tui"))
+        .collect();
+    // Try the longest command first, so "serve token mint" wins over "serve".
+    pages.sort_by_key(|page| std::cmp::Reverse(page.path.len()));
     match shell {
-        CompletionShell::Bash => BASH,
-        CompletionShell::Zsh => ZSH,
-        CompletionShell::Fish => FISH,
+        CompletionShell::Fish => fish(&pages),
+        CompletionShell::Bash | CompletionShell::Zsh => bash_or_zsh(shell, &pages),
     }
 }
 
+fn root_words() -> Vec<&'static str> {
+    children("")
+        .map(|(name, _)| name)
+        .chain(["-V", "--version"])
+        .collect()
+}
+
+fn words(page: &Page) -> Vec<&'static str> {
+    match page.path {
+        "help" => children("")
+            .map(|(name, _)| name)
+            .chain(["tui", "print"])
+            .collect(),
+        "completions" => vec!["bash", "zsh", "fish"],
+        path => children(path).map(|(name, _)| name).collect(),
+    }
+}
+
+fn flags(page: &Page) -> impl Iterator<Item = &'static str> + '_ {
+    page.options().flat_map(|(syntax, _)| {
+        syntax
+            .split_ascii_whitespace()
+            .take_while(|word| word.starts_with('-'))
+            .map(|word| word.trim_end_matches(','))
+    })
+}
+
+const VALUES: &[(&str, &str)] = &[
+    ("--output-format", "text json stream-json"),
+    ("--autonomy", "ask conservative balanced auto-accept yolo"),
+    ("--isolation", "auto worktree off"),
+    (
+        "--effort",
+        "default off on minimal low medium high xhigh max ultra",
+    ),
+    ("--mode", "mock live replay"),
+    ("--report", "full brief"),
+    ("--format", "md markdown json"),
+];
+
+fn bash_or_zsh(shell: CompletionShell, pages: &[&Page]) -> String {
+    let mut script = String::from(if shell == CompletionShell::Bash {
+        BASH
+    } else {
+        ZSH
+    });
+    if shell == CompletionShell::Zsh {
+        script.push_str(
+            "  if (( CURRENT == 2 )) && [[ \"$PREFIX\" != -* ]]; then\n    local -a commands=(\n",
+        );
+        for (name, page) in children("") {
+            let description = page
+                .summary
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .replace('\'', "'\\''");
+            let _ = writeln!(script, "      '{name}:{description}'");
+        }
+        script.push_str("    )\n    _describe 'bonsai command' commands\n    return\n  fi\n");
+    }
+    let mut start = root_words();
+    let mut print = Vec::new();
+    for page in PAGES
+        .iter()
+        .filter(|page| matches!(page.path, "print" | "tui"))
+    {
+        for flag in flags(page) {
+            if page.path == "print" {
+                print.push(flag);
+            }
+            if !start.contains(&flag) {
+                start.push(flag);
+            }
+        }
+    }
+    script.push_str("  case \"$line \" in\n");
+    for page in pages {
+        let nested = children(page.path)
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        if !nested.is_empty() {
+            let _ = writeln!(
+                script,
+                "    'help {} '*) choices='{}' ;;",
+                page.path,
+                nested.join(" ")
+            );
+        }
+    }
+    for page in pages {
+        let options: Vec<_> = words(page).into_iter().chain(flags(page)).collect();
+        let _ = writeln!(
+            script,
+            "    '{} '*) choices='{}' ;;",
+            page.path,
+            options.join(" ")
+        );
+    }
+    let _ = writeln!(
+        script,
+        "    '-p '*|'--print '*|'--print='*|*' -p '*|*' --print '*) choices='{}' ;;",
+        print.join(" ")
+    );
+    let _ = writeln!(script, "    *) choices='{}' ;;\n  esac", start.join(" "));
+    script.push_str("  choices=\"$choices -h --help\"\n  case \"$prev\" in\n");
+    for (flag, values) in VALUES {
+        let _ = writeln!(script, "    {flag}) choices='{values}' ;;");
+    }
+    script.push_str("  esac\n");
+    if shell == CompletionShell::Bash {
+        script.push_str("  COMPREPLY=( $(compgen -W \"$choices\" -- \"$cur\") )\n}\ncomplete -F _bonsai bonsai\n");
+    } else {
+        script.push_str("  compadd -- ${=choices}\n}\ncompdef _bonsai bonsai\n");
+    }
+    script
+}
+
 const BASH: &str = r#"_bonsai() {
-  local cur prev command
-  COMPREPLY=()
+  local cur prev line choices
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]:-}"
-  command="${COMP_WORDS[1]:-}"
-
-  case "$prev" in
-    --output-format) COMPREPLY=( $(compgen -W "text json stream-json" -- "$cur") ); return ;;
-    --autonomy) COMPREPLY=( $(compgen -W "ask conservative balanced auto-accept yolo" -- "$cur") ); return ;;
-    --isolation) COMPREPLY=( $(compgen -W "auto worktree off" -- "$cur") ); return ;;
-    --mode) COMPREPLY=( $(compgen -W "mock live" -- "$cur") ); return ;;
-    review) COMPREPLY=( $(compgen -W "external --pr" -- "$cur") ); return ;;
-    work) COMPREPLY=( $(compgen -W "issue" -- "$cur") ); return ;;
-    --effort) COMPREPLY=( $(compgen -W "none low medium high xhigh" -- "$cur") ); return ;;
-    completions) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ); return ;;
-  esac
-
-  if (( COMP_CWORD == 1 )); then
-    COMPREPLY=( $(compgen -W "sessions export recheck web ui eval model-catalog doctor trust update recovery completions serve acp review work bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
-    return
-  fi
-
-  case "$command" in
-    recheck)
-      COMPREPLY=( $(compgen -W "--all --check --format --output -h --help" -- "$cur") ); return ;;
-    sessions)
-      COMPREPLY=( $(compgen -W "--limit --json -h --help" -- "$cur") )
-      return
-      ;;
-    export)
-      COMPREPLY=( $(compgen -W "--format --reasoning --output -h --help" -- "$cur") )
-      return
-      ;;
-    doctor)
-      COMPREPLY=( $(compgen -W "--json --online -h --help" -- "$cur") )
-      return
-      ;;
-    update)
-      COMPREPLY=( $(compgen -W "--check -h --help" -- "$cur") )
-      return
-      ;;
-    recovery)
-      COMPREPLY=( $(compgen -W "list inspect merge keep discard" -- "$cur") )
-      return
-      ;;
-    model-catalog)
-      COMPREPLY=( $(compgen -W "check refresh" -- "$cur") )
-      return
-      ;;
-    completions)
-      COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
-      return
-      ;;
-    eval)
-      COMPREPLY=( $(compgen -W "adapter --suite --mode --provider --model --effort --task --seed --out --baseline --json --fail-on-task-failure -h --help" -- "$cur") )
-      return
-      ;;
-  esac
-
-  if [[ "$cur" == -* ]]; then
-    COMPREPLY=( $(compgen -W "-h --help -V --version -c --continue --add-dir -p --print --output-format --autonomy --yolo --model --effort --max-turns --max-generation-seconds --max-output-chars --max-tool-seconds --wait-for-limit --append-system-prompt --timeout --isolation --reduced-motion --screen-reader" -- "$cur") )
-  fi
-}
-complete -F _bonsai bonsai
+  line="${COMP_WORDS[*]:1:COMP_CWORD-1}"
 "#;
 
 const ZSH: &str = r#"#compdef bonsai
-
 _bonsai() {
-  local previous="${words[CURRENT-1]}"
-  case "$previous" in
-    --output-format) _values 'output format' text json stream-json; return ;;
-    --autonomy) _values 'autonomy' ask conservative balanced auto-accept yolo; return ;;
-    --isolation) _values 'isolation' auto worktree off; return ;;
-    --mode) _values 'eval mode' mock live; return ;;
-    --effort) _values 'reasoning effort' none low medium high xhigh; return ;;
-    completions) _values 'shell' bash zsh fish; return ;;
-  esac
-
-  if (( CURRENT == 2 )); then
-    local -a commands
-    commands=(
-      'sessions:list the sessions of this project'
-      'recheck:repeat a finished change'\''s checks on a clean copy'
-      'export:write a session transcript'
-      'web:open the web UI'
-      'ui:open the desktop app'
-      'eval:run an evaluation suite or adapter'
-      'model-catalog:validate a models.dev catalog'
-      'trust:review trust for this folder'
-      'doctor:run release diagnostics'
-      'update:install the newest signed release'
-      'recovery:manage recovery worktrees'
-      'completions:generate a shell completion script'
-      'serve:run the local HTTP + SSE server (preview)'
-      'acp:run as an Agent Client Protocol agent for editors'
-      'review:review a pull request or ask an external reviewer'
-      'work:start on a GitHub issue'
-      'bug:build a local support bundle'
-      '-h:show help'
-      '--help:show help'
-      '-V:show version'
-      '--version:show version'
-    )
-    _describe 'bonsai command' commands
-    return
+  local prev="$words[CURRENT-1]" line="" choices
+  if (( CURRENT > 2 )); then
+    line="${(j: :)words[2,CURRENT-1]}"
   fi
-
-  case "${words[2]}" in
-    sessions) _values 'sessions option' --limit --json -h --help; return ;;
-    recheck) _values 'recheck option' --all --check --format --output -h --help; return ;;
-    export) _values 'export option' --format --reasoning --output -h --help; return ;;
-    doctor) _values 'doctor option' --json --online -h --help; return ;;
-    update) _values 'update option' --check -h --help; return ;;
-    recovery) _values 'recovery command' list inspect merge keep discard; return ;;
-    review) _values 'review command' external --pr; return ;;
-    work) _values 'work command' issue; return ;;
-    model-catalog) _values 'model catalog command' check refresh; return ;;
-    completions) _values 'shell' bash zsh fish; return ;;
-    eval) _values 'eval option' adapter --suite --mode --provider --model --effort --task --seed --out --baseline --json --fail-on-task-failure; return ;;
-  esac
-
-  if [[ "$PREFIX" == -* ]]; then
-    _values 'bonsai option' -h --help -V --version -c --continue --add-dir -p --print --output-format --autonomy --yolo --model --effort --max-turns --max-generation-seconds --max-output-chars --max-tool-seconds --wait-for-limit --append-system-prompt --timeout --isolation --reduced-motion --screen-reader
-  fi
-}
-
-compdef _bonsai bonsai
 "#;
 
-const FISH: &str = r#"function __fish_bonsai_needs_command
-    test (count (commandline -opc)) -eq 1
+fn fish(pages: &[&Page]) -> String {
+    let mut script = String::from(
+        "function __fish_bonsai_at\n    set -l words (commandline -opc)\n    set -l line (string join ' ' -- $words[2..-1])\n    switch \"$line \"\n",
+    );
+    // Complete just the next word of the topic after "help". A parent
+    // command's flags do not apply to a help request.
+    script.push_str(
+        "        case 'help *'\n            test \"$argv[1]\" = \"$line\"\n            return\n",
+    );
+    for page in pages.iter().filter(|page| page.path != "help") {
+        let _ = writeln!(
+            script,
+            "        case '{} *'\n            test \"$argv[1]\" = '{}'\n            return",
+            page.path, page.path
+        );
+    }
+    script.push_str(
+        r#"        case '-p *' '--print *' '--print=*' '* -p *' '* --print *'
+            contains -- print $argv
+            return
+    end
+    contains -- root $argv
 end
-
 complete -c bonsai -f
-complete -c bonsai -n __fish_bonsai_needs_command -a sessions -d 'List the sessions of this project'
-complete -c bonsai -n '__fish_seen_subcommand_from sessions' -l limit -x
-complete -c bonsai -n '__fish_seen_subcommand_from sessions' -l json
-complete -c bonsai -n __fish_bonsai_needs_command -a recheck -d 'Repeat a finished change\'s checks on a clean copy'
-complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l all
-complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l check -x
-complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l format -xa 'md json'
-complete -c bonsai -n '__fish_seen_subcommand_from recheck' -l output -r
-complete -c bonsai -n __fish_bonsai_needs_command -a export -d 'Write a session transcript'
-complete -c bonsai -n '__fish_seen_subcommand_from export' -l format -xa 'md json'
-complete -c bonsai -n '__fish_seen_subcommand_from export' -l reasoning
-complete -c bonsai -n '__fish_seen_subcommand_from export' -l output -rF
-complete -c bonsai -n __fish_bonsai_needs_command -a web -d 'Open the web UI'
-complete -c bonsai -n __fish_bonsai_needs_command -a ui -d 'Open the desktop app'
-complete -c bonsai -n __fish_bonsai_needs_command -a eval -d 'Run an evaluation suite or adapter'
-complete -c bonsai -n __fish_bonsai_needs_command -a model-catalog -d 'Validate a models.dev catalog'
-complete -c bonsai -n __fish_bonsai_needs_command -a trust -d 'Review trust for this folder'
-complete -c bonsai -n __fish_bonsai_needs_command -a doctor -d 'Run release diagnostics'
-complete -c bonsai -n __fish_bonsai_needs_command -a update -d 'Install the newest signed release'
-complete -c bonsai -n __fish_bonsai_needs_command -a recovery -d 'Manage recovery worktrees'
-complete -c bonsai -n __fish_bonsai_needs_command -a completions -d 'Generate a shell completion script'
-complete -c bonsai -n __fish_bonsai_needs_command -a serve -d 'Run the local HTTP + SSE server (preview)'
-complete -c bonsai -n __fish_bonsai_needs_command -a acp -d 'Run as an Agent Client Protocol agent for editors'
-complete -c bonsai -n __fish_bonsai_needs_command -a review -d 'Review a pull request or ask an external reviewer'
-complete -c bonsai -n '__fish_seen_subcommand_from review' -a external
-complete -c bonsai -n '__fish_seen_subcommand_from review' -l pr -r
-complete -c bonsai -n __fish_bonsai_needs_command -a work -d 'Start on a GitHub issue'
-complete -c bonsai -n '__fish_seen_subcommand_from work' -a issue
-complete -c bonsai -n __fish_bonsai_needs_command -a bug -d 'Build a local support bundle'
 complete -c bonsai -s h -l help -d 'Show help'
-complete -c bonsai -s V -l version -d 'Show version'
-complete -c bonsai -s c -l continue -d 'Resume the latest or selected session'
-complete -c bonsai -s p -l print -d 'Run one headless agent turn'
-complete -c bonsai -l output-format -xa 'text json stream-json'
-complete -c bonsai -l autonomy -xa 'ask conservative balanced auto-accept yolo'
-complete -c bonsai -l isolation -xa 'auto worktree off'
-complete -c bonsai -l reduced-motion -d 'Disable TUI animation'
-complete -c bonsai -l screen-reader -d 'Use linear accessible TUI output'
-complete -c bonsai -l effort -xa 'none low medium high xhigh'
-complete -c bonsai -n '__fish_seen_subcommand_from doctor' -l json
-complete -c bonsai -n '__fish_seen_subcommand_from doctor' -l online
-complete -c bonsai -n '__fish_seen_subcommand_from update' -l check
-complete -c bonsai -n '__fish_seen_subcommand_from recovery' -a 'list inspect merge keep discard'
-complete -c bonsai -n '__fish_seen_subcommand_from model-catalog' -a 'check refresh'
-complete -c bonsai -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'
-"#;
+complete -c bonsai -n '__fish_bonsai_at root' -s V -l version -d 'Show version'
+"#,
+    );
+    for (name, page) in children("") {
+        let description = page
+            .summary
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .replace('\'', "\\'");
+        let _ = writeln!(
+            script,
+            "complete -c bonsai -n 'test (count (commandline -opc)) -eq 1' -a {name} -d '{description}'"
+        );
+    }
+    for page in PAGES {
+        let condition = match page.path {
+            "tui" => "root".to_string(),
+            "print" => "root print".to_string(),
+            command => format!("\"{command}\""),
+        };
+        let prefix = format!("complete -c bonsai -n '__fish_bonsai_at {condition}'");
+        let names = words(page);
+        if !names.is_empty() {
+            let _ = writeln!(script, "{prefix} -a '{}'", names.join(" "));
+        }
+        let topics: Vec<_> = children(page.path).map(|(name, _)| name).collect();
+        if !topics.is_empty() {
+            let _ = writeln!(
+                script,
+                "complete -c bonsai -n '__fish_bonsai_at \"help {}\"' -a '{}'",
+                page.path,
+                topics.join(" ")
+            );
+        }
+        for (syntax, _) in page.options() {
+            let mut line = prefix.clone();
+            for word in syntax.split_ascii_whitespace() {
+                if let Some(long) = word.strip_prefix("--") {
+                    let _ = write!(line, " -l {long}");
+                    if let Some((_, values)) = VALUES.iter().find(|(flag, _)| *flag == word) {
+                        let _ = write!(line, " -xa '{values}'");
+                        break;
+                    }
+                } else if let Some(short) = word.strip_prefix('-') {
+                    let _ = write!(line, " -s {}", short.trim_end_matches(','));
+                } else if !word.starts_with('[') {
+                    line.push_str(
+                        if matches!(word, "<pem>" | "<path>" | "<dir>" | "<folder>") {
+                            " -rF"
+                        } else {
+                            " -x"
+                        },
+                    );
+                }
+            }
+            let _ = writeln!(script, "{line}");
+        }
+    }
+    script
+}
 
 #[cfg(test)]
 mod tests {
@@ -254,6 +299,80 @@ mod tests {
                 assert!(script.contains(option), "{shell:?} omits --{option}");
             }
             assert!(script.ends_with('\n'));
+        }
+    }
+
+    #[test]
+    fn command_help_completes_nested_topics() {
+        for shell in [
+            CompletionShell::Bash,
+            CompletionShell::Zsh,
+            CompletionShell::Fish,
+        ] {
+            let script = render(shell);
+            for (topic, subcommands) in [
+                ("help serve token", "mint revoke"),
+                ("help work", "issue"),
+                ("help eval adapter", "import-scorecard"),
+            ] {
+                assert!(
+                    script
+                        .lines()
+                        .any(|line| line.contains(topic) && line.contains(subcommands)),
+                    "{shell:?} omits {topic}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn command_help_options_are_available_in_all_shells() {
+        for shell in [
+            CompletionShell::Bash,
+            CompletionShell::Zsh,
+            CompletionShell::Fish,
+        ] {
+            let script = render(shell);
+            for name in [
+                "recheck",
+                "help",
+                "no-open",
+                "history-json",
+                "gc",
+                "tls-cert",
+                "mint",
+                "replay-dir",
+                "import-scorecard",
+                "verify-retries",
+                "prompt-budget",
+                "add-dir",
+                "include-log",
+                "approve",
+                "agents",
+                "unlimited-time",
+            ] {
+                assert!(script.contains(name), "{shell:?} omits {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_documented_flag_has_a_shell_completion() {
+        let bash = render(CompletionShell::Bash);
+        let zsh = render(CompletionShell::Zsh);
+        let fish = render(CompletionShell::Fish);
+        for page in PAGES {
+            for flag in flags(page) {
+                let declaration = match flag.strip_prefix("--") {
+                    Some(long) => format!(" -l {long}"),
+                    None => format!(" -s {}", &flag[1..]),
+                };
+                assert!(
+                    bash.contains(flag) && zsh.contains(flag) && fish.contains(&declaration),
+                    "{} omits {flag}",
+                    page.path
+                );
+            }
         }
     }
 

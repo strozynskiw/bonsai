@@ -1,5 +1,6 @@
 //! Command-line parsing facade.
 
+pub(crate) mod help;
 mod implementation;
 mod run_flags;
 pub(crate) mod sessions;

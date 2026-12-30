@@ -21,7 +21,7 @@ pub(crate) enum ResumeTarget {
 pub(crate) enum CliMode {
     /// `bonsai acp` — Agent Client Protocol v1 agent over stdio.
     Acp,
-    AcpHelp,
+    CommandHelp(String),
     ExternalReview(Vec<String>),
     /// `bonsai review --pr`.
     ReviewPullRequest(crate::headless::PullRequestReview),
@@ -94,13 +94,13 @@ pub(crate) enum CliMode {
 }
 
 pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
-    // `acp` answers with its own usage text.
-    if let [_, command, flag] = args
-        && matches!(flag.as_str(), "--help" | "-h")
-        && command != "acp"
-        && super::run_flags::COMMANDS.contains(&command.as_str())
+    if let Some(page) = super::help::requested(args.get(1..).unwrap_or_default()) {
+        return Ok(CliMode::CommandHelp(page.text()));
+    }
+    if let [_, help, topic, ..] = args
+        && help == "help"
     {
-        return Ok(CliMode::Help);
+        anyhow::bail!("Unknown help topic: {topic}. Run `bonsai help` to see the commands.");
     }
     if args.get(1).is_some_and(|arg| arg == "review") {
         return parse_review_args(&args[2..]);
@@ -111,7 +111,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     if args.get(1).is_some_and(|arg| arg == "acp") {
         return match &args[2..] {
             [] => Ok(CliMode::Acp),
-            [flag] if matches!(flag.as_str(), "--help" | "-h") => Ok(CliMode::AcpHelp),
             _ => anyhow::bail!("{}", crate::acp::USAGE),
         };
     }
@@ -140,9 +139,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 
     if args.get(1).is_some_and(|arg| arg == "eval") {
         if args.get(2).is_some_and(|arg| arg == "adapter") {
-            if args.len() == 4 && matches!(args[3].as_str(), "--help" | "-h") {
-                return Ok(CliMode::Help);
-            }
             return Ok(CliMode::EvalAdapter {
                 command: parse_eval_adapter_args(&args[3..])?,
             });
@@ -580,207 +576,10 @@ fn parse_eval_effort(value: &str) -> anyhow::Result<crate::provider::ReasoningSe
     })
 }
 
-pub(crate) fn help_text() -> String {
-    format!(
-        "\
-bonsai {}
-
-Usage:
-  bonsai [--help | --version | --continue [id] | -c [id]] [--isolation auto|worktree|off] [--reduced-motion] [--screen-reader]
-  bonsai [-c [id]] [--isolation auto|worktree|off] [--add-dir <folder>] \"<first message>\"
-  bonsai [-c [id]] -p [\"<prompt>\"|-] [headless options]
-  bonsai [-c [id]] --print \"<prompt>\" [headless options]
-  bonsai work issue <number|url>   start on a GitHub issue in a worktree of its own (needs gh)
-  bonsai eval [--suite <path>] [--mode mock|live|replay] [--record-provider-streams <dir>] [--replay-dir <dir>] [--provider <id>] [--model <id>] [--effort <level>] [--task <id>] [--seed <u64>] [--out <dir>] [--baseline <path>] [--json] [--fail-on-task-failure]
-  bonsai eval adapter run --request <path> [--out <dir>] [--force] [--json]
-  bonsai eval adapter import-harbor --result <path> --out <path> [--json]
-  bonsai model-catalog check <models-dev.json>
-  bonsai model-catalog refresh
-  bonsai doctor [--json] [--online | --gc]
-  bonsai trust                 review trust for the current folder in a terminal
-  bonsai update [--check]
-  bonsai bug --description <text> [--include-log]
-  bonsai sessions [--limit <n>] [--json]   list this project's sessions and their ids
-  bonsai recheck [session-id] [--all] [--check <name|command>]... [--format md|json] [--output <path>]
-  bonsai export <session-id> [--format md|json] [--reasoning] [--output <path>]
-  bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
-  bonsai completions bash|zsh|fish
-  bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote] [--agents <1-8>]
-  bonsai ui                    desktop app (Tauri shell) for this workspace
-  bonsai web [--no-open] [serve options]   serve the web UI and open the browser already signed in
-                                           (--no-open prints a sign-in link that works once)
-  bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts|providers] [--session <id>] | token revoke <id>
-  bonsai acp                   Agent Client Protocol (v1) agent over stdio, for editors such as Zed
-  bonsai review --pr <number>  Review a GitHub pull request and check the findings
-  bonsai review external [id]  Preview an isolated, read-only ACP review
-
-Install from source:
-  cargo install --git https://github.com/strozynskiw/bonsai --locked
-
-Start with a message:
-  Give one quoted, multi-word prompt, e.g. `bonsai \"fix the bug\"`.
-  It goes to the model after setup. The terminal stays open for follow-ups.
-
-Resume a session:
-  -c/--continue resumes the most recent session for this project; pass a
-  session id (e.g. `bonsai -c 52`) to resume a specific one. `bonsai sessions`
-  lists the ids. On exit, bonsai also prints the exact command to bring the
-  session back.
-
-Provider authentication:
-  Use /authorize in the TUI to save provider auth in the session store.
-  Optional env bootstrap/override: OPENCODE_API_KEY, OPENCODE_ZEN_MODEL,
-  OPENCODE_ZEN_BASE_URL, OPENAI_COMPATIBLE_BASE_URL, OPENAI_COMPATIBLE_MODEL,
-  OPENAI_COMPATIBLE_API_KEY, ANTHROPIC_COMPATIBLE_BASE_URL, ANTHROPIC_COMPATIBLE_MODEL,
-  ANTHROPIC_COMPATIBLE_API_KEY, ANTHROPIC_API_KEY, MINIMAX_API_KEY,
-  MINIMAX_CODING_PLAN_API_KEY, ZAI_API_KEY, ZAI_CODING_PLAN_API_KEY,
-  MOONSHOT_API_KEY, KIMI_CODING_PLAN_API_KEY, MIMO_API_KEY,
-  MIMO_CODING_PLAN_API_KEY, DEEPSEEK_API_KEY, DASHSCOPE_API_KEY,
-  DASHSCOPE_TOKEN_PLAN_API_KEY, GEMINI_API_KEY, XAI_API_KEY, MISTRAL_API_KEY,
-  HUNYUAN_API_KEY, META_MODEL_API_KEY
-  Provider selection: BONSAI_PROVIDER=<provider-id>
-  Provider setting overrides: *_API_KEY, *_MODEL, *_BASE_URL
-
-Release diagnostics:
-  `bonsai doctor` runs offline checks for storage, configuration, provider auth,
-  sandbox, Git, language tooling, MCP configuration, and terminal support.
-  Use `bonsai doctor --json` for the redacted machine-readable support form.
-  Use `bonsai doctor --gc` to retain two migration backups and remove stale locks
-  and generated tool output and invalid session backups older than 30 days.
-
-Self-update:
-  Official builds check GitHub for newer signed releases at startup and stage
-  them automatically; a staged update applies on the next launch. `bonsai
-  update` runs the same verified install immediately (`--check` only reports).
-  Configure with `[update]` in config.toml: `mode = \"auto\"|\"notify\"|\"off\"`,
-  optional `pin = \"X.Y.Z\"` to hold a version.
-
-Interactive recovery isolation:
-  A second interactive session in a Git checkout opens in a managed worktree.
-  `--isolation worktree` always opens a worktree, `auto` follows the saved
-  autonomy level, and `off` opts out. Sessions and permissions stay attached
-  to the source project. Use the printed recovery id with `bonsai recovery`.
-
-Other folders:
-  --add-dir <folder> opens a folder outside the project for reading; repeat it
-  for more. It works with -p too. Writing stays in the project.
-
-Interactive accessibility:
-  --reduced-motion freezes spinners and shimmer while preserving timers.
-  --screen-reader also uses a linear, labelled transcript in the normal
-  terminal buffer without mouse capture or an alternate screen.
-
-Headless print mode:
-  -p/--print runs one non-interactive coding-agent turn and exits.
-  -p with no prompt, or -p -, reads the prompt from stdin. Use --print=<text>
-  when the prompt starts with '-'.
-  -c/--continue with -p resumes the latest or specified session before running
-  the new prompt. Fresh runs honor BONSAI_PROVIDER; resumed runs keep the
-  session provider/model unless --model overrides the model for that run.
-
-  Options:
-    --output-format text|json|stream-json
-    --autonomy ask|conservative|balanced|auto-accept|yolo
-    --yolo
-    --model <id>
-    --effort <level>
-    --max-turns <n>
-    --unlimited-turns
-    --unlimited-time
-    --max-generation-seconds <secs>
-    --max-output-chars <n>
-    --max-tool-seconds <secs>
-    --wait-for-limit <secs>
-    --prompt-budget
-    --append-system-prompt <text>
-    --timeout <secs>
-    --isolation auto|worktree|off
-    --report full|brief
-    --verify <cmd>
-    --verify-retries <n>
-    --scope <glob>
-    --summary-max-chars <n>
-    --blocker-exit
-
-  Recovery isolation:
-    Mutating runs (balanced, auto-accept, or yolo) use an isolated Git worktree
-    by default. The source checkout is never changed automatically. After the
-    run, use `bonsai recovery inspect <id>`, then merge, keep, or discard it.
-    If the source moved on since start, merge applies the result three-way and
-    refuses only on a real conflict (settle it with /finish or in Review).
-    Use --isolation off to explicitly opt out (including outside Git).
-
-  Environment:
-    BONSAI_PROVIDER=<provider-id> selects the provider for fresh headless runs.
-    BONSAI_AUTONOMY=<level> sets the default headless autonomy.
-    BONSAI_SELF_REVIEW=auto|on|ask|off controls self-review.
-
-  Exit codes:
-    0 completed
-    1 tool/provider/runtime failure
-    2 CLI usage
-    3 auth/config
-    4 blocked on a caller decision (--blocker-exit)
-    124 timeout
-    130 SIGINT
-    143 SIGTERM
-
-  Examples:
-    bonsai -p \"Say exactly: ok\" --output-format json
-    echo \"Say exactly: ok\" | bonsai -p
-    BONSAI_AUTONOMY=balanced bonsai -p 'run `git status` via bash'
-    bonsai -c -p \"What did we decide?\"
-
-For agents (managed subagent mode):
-  Delegate one task and read back a single JSON line instead of a transcript:
-    bonsai -p \"<brief>\" --yolo --report brief --scope 'src/feature/**' \\
-      --verify \"cargo check\" --verify-retries 2 --blocker-exit
-  --report brief     stdout is one object: status, exit_code, session_id,
-                     recovery_id, worktree, base_commit, changed_files,
-                     verification, summary, blocker, cost_micros. stderr only
-                     carries fatal errors; the transcript stays in the store.
-  --verify <cmd>     runs after the agent (repeatable); failures go back to the
-                     agent up to --verify-retries times. The report keeps exit
-                     codes, plus the last 20 lines of a failing check.
-  --scope <glob>     hard write allow-list (repeatable); out-of-scope writes
-                     are rejected, and survivors fail the run.
-  --summary-max-chars <n>
-                     caps the Done / Not done / Deviations from brief /
-                     Open questions summary (brief default 1200).
-  --blocker-exit     exit 4 with one question in `blocker` instead of a guess;
-                     answer with `bonsai -c <session_id> -p \"<answer>\"` and the
-                     same flags (the run reopens its own worktree).
-  status: succeeded | failed | blocked | budget_exhausted
-  Review: bonsai recovery diff <recovery_id> --stat | --path <file>
-  Land:   bonsai recovery merge|keep|discard <recovery_id>
-  Isolation needs a Git repository trusted once in the interactive TUI.
-
-Eval harness:
-  bonsai eval runs the source-controlled eval suite. Mock mode is deterministic
-  and is the default; live mode uses --provider, BONSAI_PROVIDER, or the current
-    saved provider. Reports are written under target/eval/<run-id>/report.json.
-  Live runs accept explicit --model and --effort overrides. Suite/task budgets
-  are reported as failures; --fail-on-task-failure makes them fail the process.
-  --baseline selects an exact suite/provider/model/effort reference and makes a
-  configured correctness regression fail the process.
-  `eval adapter` runs pinned external benchmark contracts through the same
-  headless surface. It never downloads datasets, runtimes, or container images.
-
-Model catalog:
-  bonsai model-catalog check validates a Models.dev JSON payload with Bonsai's
-  parser. scripts/update-model-catalog.sh fetches the live payload and can update
-  the local cache used by runtime model descriptions.
-  `bonsai model-catalog refresh` refreshes Models.dev and all authorized providers'
-  live model listings without calling a language model. Failed sources retain
-  their cached listings and are named in the summary.
-",
-        env!("CARGO_PKG_VERSION"),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CliMode, ResumeTarget, help_text, parse_cli_args};
+    use super::{CliMode, ResumeTarget, parse_cli_args};
+    use crate::cli::help::{PAGES, help_text};
     use crate::completions::CompletionShell;
     use std::time::Duration;
 
@@ -1151,7 +950,10 @@ mod tests {
             parse_cli_args(&args(&["--check"])).unwrap(),
             CliMode::Update { check_only: true }
         );
-        assert_eq!(parse_cli_args(&args(&["--help"])).unwrap(), CliMode::Help);
+        let CliMode::CommandHelp(help) = parse_cli_args(&args(&["--help"])).unwrap() else {
+            panic!("expected help for the update command");
+        };
+        assert!(help.contains("Usage: bonsai update [--check]"));
         assert!(parse_cli_args(&args(&["--force"])).is_err());
         assert!(parse_cli_args(&args(&["--check", "--check"])).is_err());
     }
@@ -2004,28 +1806,83 @@ mod tests {
     }
 
     #[test]
+    fn command_help_is_distinct_from_the_overview_in_both_forms() {
+        let parse = |words: &[&str]| parse_cli_args(&cli(words)).unwrap();
+        let overview = parse(&["--help"]);
+        let web = parse(&["web", "--help"]);
+        assert_ne!(web, overview);
+        assert_eq!(parse(&["help", "web"]), web);
+        assert_eq!(parse(&["web", "-h"]), web);
+        assert_ne!(parse(&["serve", "--help"]), web);
+        assert_eq!(parse(&["help", "recheck"]), parse(&["recheck", "-h"]));
+        assert_eq!(parse(&["help", "trust"]), parse(&["trust", "--help"]));
+        assert_eq!(
+            parse(&["help", "eval", "adapter"]),
+            parse(&["eval", "adapter", "-h"])
+        );
+        assert_eq!(parse(&["help", "print"]), parse(&["-p", "--help"]));
+        assert_eq!(parse(&["help"]), overview);
+        assert!(help_text().lines().count() <= 40);
+        assert!(help_text().lines().all(|line| line.len() <= 80));
+    }
+
+    #[test]
     fn every_command_answers_help() {
-        for command in super::super::run_flags::COMMANDS {
-            if command == "acp" {
-                continue;
-            }
+        for page in PAGES {
+            let path: Vec<_> = page.path.split_ascii_whitespace().collect();
+            let text = page.text();
+            assert!(text.starts_with("Usage: bonsai "), "{}", page.path);
+            assert!(
+                text.lines().all(|line| line.len() <= 80),
+                "wide help for {}",
+                page.path
+            );
+            assert!(
+                text.contains("\nExample") && text.contains("\n  bonsai "),
+                "{}",
+                page.path
+            );
+            let expected = CliMode::CommandHelp(text);
+            let topic = [&["help"][..], &path].concat();
+            assert_eq!(parse_cli_args(&cli(&topic)).unwrap(), expected);
             for flag in ["--help", "-h"] {
-                let args = ["bonsai", command, flag].map(String::from);
-                assert_eq!(parse_cli_args(&args).unwrap(), CliMode::Help, "{command}");
+                let args = [&path[..], &[flag]].concat();
+                assert_eq!(
+                    parse_cli_args(&cli(&args)).unwrap(),
+                    expected,
+                    "{}",
+                    page.path
+                );
             }
         }
+        assert!(parse_cli_args(&cli(&["help", "xyzzy"])).is_err());
+        assert!(parse_cli_args(&cli(&["web", "--no-open", "--help"])).is_err());
+        assert!(
+            matches!(parse_cli_args(&cli(&["bug", "-d", "--help"])).unwrap(), CliMode::Bug { description, .. } if description == "--help")
+        );
     }
 
     #[test]
     fn help_text_mentions_install_helpful_commands() {
-        let help = help_text();
-        assert!(help.contains("--continue") && help.contains("cargo install --git"));
-        assert!(help.contains("-p [\"<prompt>\"|-]") && help.contains("--output-format"));
-        assert!(help.contains("--autonomy") && help.contains("BONSAI_AUTONOMY"));
-        assert!(help.contains("124 timeout") && help.contains("143 SIGTERM"));
-        assert!(help.contains("bonsai eval") && help.contains("--mode mock|live|replay"));
-        assert!(help.contains("BONSAI_PROVIDER") && help.contains("*_API_KEY"));
-        assert!(help.contains("/authorize") && help.contains("Optional env bootstrap"));
-        assert!(help.contains("bonsai completions bash|zsh|fish"));
+        let detail = |name| match parse_cli_args(&cli(&["help", name])).unwrap() {
+            CliMode::CommandHelp(text) => text,
+            other => panic!("expected command help, got {other:?}"),
+        };
+        let tui = detail("tui");
+        let print = detail("print");
+        let eval = detail("eval");
+        assert!(tui.contains("--continue") && tui.contains("cargo install --git"));
+        assert!(print.contains("-p [\"<prompt>\"|-]") && print.contains("--output-format"));
+        assert!(print.contains("--autonomy") && print.contains("BONSAI_AUTONOMY"));
+        assert!(print.contains("124 timeout") && print.contains("143 SIGTERM"));
+        assert!(eval.contains("bonsai eval") && eval.contains("--mode mock|live|replay"));
+        assert!(tui.contains("BONSAI_PROVIDER") && tui.contains("*_API_KEY"));
+        assert!(tui.contains("/authorize") && tui.contains("Optional env bootstrap"));
+        assert!(detail("completions").contains("bonsai completions bash|zsh|fish"));
+        let web = detail("web");
+        assert!(web.contains("--no-open") && web.contains("--bind"));
+        for other in ["--ttl", "--suite", "--verify", "--history-json"] {
+            assert!(!web.contains(other));
+        }
     }
 }
