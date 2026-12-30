@@ -365,6 +365,30 @@ impl Storage {
         .collect()
     }
 
+    /// Has this session captured a delegated result for review since the goal began?
+    /// Superseded parts and work the user already applied, kept or discarded
+    /// do not count as outstanding.
+    pub(crate) async fn has_pending_goal_checkout(
+        &self,
+        session: SessionId,
+        goal_created_at_ms: i64,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+               SELECT 1 FROM subagent_checkouts c
+               JOIN recovery_points r ON r.id = c.recovery_id
+               WHERE c.session_id = ? AND r.created_at_ms >= ?
+                 AND c.part_of IS NULL AND r.result_ref IS NOT NULL
+                 AND r.state IN ('ready', 'failed')
+             )",
+        )
+        .bind(session.as_i64())
+        .bind(goal_created_at_ms)
+        .fetch_one(&self.pool)
+        .await
+        .context("Failed to check whether goal work is awaiting review")
+    }
+
     /// Combined results that wait for a decision, newest first, each with the
     /// session its agents worked for.
     ///

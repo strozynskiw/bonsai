@@ -85,6 +85,15 @@ report alone does not complete a goal. If repeated reports add no new progress,
 Bonsai pauses the goal with a reason; inspect it with `/goal status` and use
 `/goal resume` to try again.
 
+A coding goal can use foreground subagents for substantial, independent work
+when the session has room. Ask for solo work to keep it in one agent. Helpers
+can inspect independent parts while the parent integrates findings. Authorized
+parallel writers use separate worktrees and writable paths. Use the existing
+Review or recovery controls to resolve saved changes before resuming the goal.
+An unapplied result still waiting for review or a failed required check keeps
+the goal open. For a reviewed split that starts only with your approval, use
+the experimental `/batch` command.
+
 A question does not stop the agent: it goes on with work that does not depend
 on the answer, with or without a goal. Questions while planning wait for you.
 In goal mode, unanswered questions assume the recommended option after

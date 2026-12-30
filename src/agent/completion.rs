@@ -405,6 +405,12 @@ impl CompletionGap {
                 Some(Self::UNCONFIRMED_MESSAGE)
             }
             Self::VerificationBlocked(_) => Some(Self::NOT_RUN_MESSAGE),
+            Self::ReviewBlocked(reason) if reason == "merge_pending" => {
+                Some("Delegated changes are awaiting your review.")
+            }
+            Self::ReviewBlocked(reason) if reason == "merge_status_unavailable" => {
+                Some("Bonsai could not check for unapplied delegated changes.")
+            }
             Self::ReviewBlocked(_) => Some("Bonsai could not finish the required review."),
             Self::InteractionPending(_) => Some("Bonsai is waiting for your input."),
             Self::SubagentPending(_) => Some("A subagent is still working."),
@@ -467,6 +473,12 @@ impl CompletionGap {
             Self::TestPassUnconfirmed => "no passing test result for the current files".to_string(),
             Self::ReviewMissing => "required self-review disposition is missing".to_string(),
             Self::ReviewStale => "self-review evidence is stale".to_string(),
+            Self::ReviewBlocked(reason) if reason == "merge_pending" => {
+                "delegated changes are awaiting review".to_string()
+            }
+            Self::ReviewBlocked(reason) if reason == "merge_status_unavailable" => {
+                "could not check for unapplied delegated changes".to_string()
+            }
             Self::ReviewBlocked(reason) => format!("self-review blocked: {reason}"),
             Self::InteractionPending(count) => format!("{count} interaction(s) pending"),
             Self::SubagentPending(count) => format!("{count} subagent(s) running"),
@@ -1540,7 +1552,21 @@ impl Agent {
                 .as_ref()
                 .is_some_and(|runner| runner.subagents().has_running()),
         );
-        let contract = self.completion.contract.in_mode(self.mode);
+        // A goal can request an edit through a writer. Check its delivery
+        // here, independently of how the model tried to do it. This must not
+        // grant background work or turn the model's own tool calls into intent.
+        let mut contract = self.completion.contract.in_mode(self.mode);
+        if self.active_persona.builtin() == Some(AgentMode::Coding)
+            && !contract.bounded_read_only
+            && matches!(
+                contract.effect,
+                CompletionEffectRequirement::None | CompletionEffectRequirement::AnyAction
+            )
+            && let Some(lease) = &self.goal_run_lease
+            && requests_delegated_change(&lease.record.objective)
+        {
+            contract = contract.merge(TaskCompletionContract::workspace_action());
+        }
         let (workspace_mutated, mutation_declared_unnecessary) = if contract.is_issue() {
             match &self.completion.issue {
                 Some(issue) => (
@@ -1567,7 +1593,10 @@ impl Agent {
             permission_denials: self.completion.permission_denials.clone(),
             pending_work_started: self.completion.pending_work_started,
             verification: self.completion_verification_evidence(),
-            review: self.completion_review_evidence(),
+            review: match self.goal_checkout_review().await {
+                Some(evidence) => evidence,
+                None => self.completion_review_evidence(),
+            },
             pending: CompletionPendingEvidence {
                 interactions,
                 subagents,
@@ -1827,6 +1856,35 @@ impl Agent {
             | VerificationRunStatus::Incomplete
             | VerificationRunStatus::Interrupted => CompletionCheckEvidence::Missing,
         }
+    }
+
+    /// Unapplied delegated work cannot satisfy a retained goal. The recovery
+    /// record survives a resume and reflects an explicit user decision.
+    async fn goal_checkout_review(&self) -> Option<CompletionCheckEvidence> {
+        let lease = self
+            .goal_run_lease
+            .as_ref()
+            .filter(|lease| !lease.is_invalidated())?;
+        if self.execution_lane.kind != ExecutionLaneKind::Parent {
+            return None;
+        }
+        let pending = match (&self.session_storage, self.parent_session_id()) {
+            (Some(storage), Some(session)) => {
+                match storage
+                    .has_pending_goal_checkout(session, lease.record.created_at_ms)
+                    .await
+                {
+                    Ok(pending) => pending,
+                    Err(_) => {
+                        return Some(CompletionCheckEvidence::Blocked(
+                            "merge_status_unavailable".into(),
+                        ));
+                    }
+                }
+            }
+            _ => self.completion.changes_await_merge,
+        };
+        pending.then(|| CompletionCheckEvidence::Blocked("merge_pending".into()))
     }
 
     fn completion_review_evidence(&self) -> CompletionCheckEvidence {
@@ -2415,6 +2473,38 @@ fn contains_directive_clause(clauses: &[String], commands: &[&str]) -> bool {
     clauses
         .iter()
         .any(|clause| clause_requests_command(clause, commands))
+}
+
+/// Recognize a direct assignment like "have a writer update the file".
+/// Only a recognized helper followed by a change directive counts.
+fn requests_delegated_change(objective: &str) -> bool {
+    fn assignment(clause: &str) -> bool {
+        let mut words = clause.splitn(4, ' ');
+        let (
+            Some(verb),
+            Some("a" | "an" | "the"),
+            Some("writer" | "worker" | "agent" | "subagent"),
+            Some(task),
+        ) = (words.next(), words.next(), words.next(), words.next())
+        else {
+            return false;
+        };
+        let task = match verb {
+            "have" => Some(task),
+            "ask" => task.strip_prefix("to "),
+            _ => None,
+        };
+        task.is_some_and(|task| clause_requests_command(task, WORKSPACE_MUTATION_DIRECTIVES))
+    }
+
+    let clauses = unquoted_prose(objective)
+        .lines()
+        .map(normalized_words)
+        .collect::<Vec<_>>();
+    !contains_directive_clause(&clauses, NO_TOOLS_DIRECTIVES)
+        && clauses
+            .iter()
+            .any(|text| directive_matches(text, assignment))
 }
 
 fn clause_requests_command(text: &str, commands: &[&str]) -> bool {

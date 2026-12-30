@@ -4,6 +4,15 @@ use async_openai::types::chat::ChatCompletionRequestSystemMessageContent;
 
 const RETIRED: &str = "Harness note: The earlier session goal is no longer active. Treat earlier goal directives as history and follow the current user request.";
 
+const GOAL_DELEGATION: &str = "\n\nHonor requests to work solo. Keep small, serial, overlapping \
+    or tightly coupled work local. For substantial independent scopes, use one foreground `agent` call \
+    with `tasks` only if the time saved justifies extra tokens and review within session limits. \
+    Give each task a unique id, an enabled Subagents name and a focused prompt. Use `after` for dependencies. \
+    Prefer read-only helpers and make changes here. Reserve the `batch` writer for user-approved plans. \
+    Use authorized custom writers only with disjoint `paths` in isolated worktrees when separate delivery \
+    is acceptable. Leave merges for user review. Inspect results before retrying and verify the whole outcome. \
+    A refusal, pending merge or failed combined check leaves the goal unfinished.";
+
 fn activation(id: &str, objective: &str, timeout: u64) -> String {
     format!(
         "Harness note: Active session goal ({id}):\n{objective}\n\n\
@@ -80,6 +89,40 @@ impl GoalContext {
 }
 
 impl Agent {
+    fn can_offer_goal_delegation(&self) -> bool {
+        if self.execution_lane.kind != ExecutionLaneKind::Parent
+            || self.active_persona.builtin() != Some(AgentMode::Coding)
+            || self
+                .active_run_tool_schema
+                .as_ref()
+                .is_some_and(|schema| !schema.names().iter().any(|name| name == "agent"))
+            || self
+                .project_context
+                .as_ref()
+                .is_some_and(|context| context.agents_index.is_empty())
+            || !self
+                .tool_registry_for_current_task()
+                .get("agent")
+                .is_some_and(|tool| {
+                    tool.effect_policy() == crate::tool::ToolEffectPolicy::Delegated
+                })
+        {
+            return false;
+        }
+
+        // Even the shortest path needs delegation, a standalone completion claim and an answer.
+        let budget = self.remaining_child_budget();
+        let second = budget.share(1, 2);
+        (self.budget.unlimited_turns || self.budget.max_iterations >= 3)
+            && self
+                .budget
+                .max_session_turns
+                .is_none_or(|limit| limit.saturating_sub(self.usage.session_turn_count()) >= 3)
+            && budget.width.is_some_and(|width| width >= 2)
+            && second.billed_tokens != Some(0)
+            && second.cost_micros != Some(0)
+    }
+
     // Look up the latest applicable row once per projection. Never rewrite a
     // stored message or treat a named goal as a new human request.
     pub(super) fn goal_context(&self, messages: &[ChatCompletionRequestMessage]) -> GoalContext {
@@ -89,7 +132,11 @@ impl Agent {
             .filter(|lease| !lease.is_invalidated())
             .map(|lease| {
                 let goal = &lease.record;
-                activation(&goal.id, &goal.objective, goal.question_timeout_seconds)
+                let mut note = activation(&goal.id, &goal.objective, goal.question_timeout_seconds);
+                if self.can_offer_goal_delegation() {
+                    note.push_str(GOAL_DELEGATION);
+                }
+                note
             });
         for (index, message) in messages.iter().enumerate().rev() {
             if let Some(text) = named_goal(message) {

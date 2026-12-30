@@ -118,6 +118,15 @@ your request. With the web verifier's mock model, send
 the sidebar. Send a follow-up and reopen the chat. The title should
 stay the same. Hover over it in Mission Control to read the full name.
 
+## Let a goal choose whether to delegate (next release)
+
+Try `/goal Compare the parser errors with the formatter errors and add a test
+for a discrepancy` in a disposable project. Bonsai can use foreground
+helpers for independent work and verify the whole result before completing
+the goal. Review any saved worktree results first, then resume the goal.
+Try the same prompt with “Work solo” to keep it in one agent. For an explicit
+plan you can review before starting, use experimental `/batch`.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

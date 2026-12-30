@@ -575,6 +575,10 @@ model run. Replacing a goal or pausing an active goal requests cancellation
 of the current run; resume is available after that run settles. Clients must
 submit a separate message to start work and cannot set completion or usage.
 
+Ordinary coding goals can use the existing foreground delegation tool. A goal
+does not approve a parallel plan or change tool access. Independent writer
+results still awaiting review keep the goal open, including after reload.
+
 A pending prompt exposes its kind and allowed decisions. Permission/web/extension/
 hook prompts use `{"kind":"permission","decision":"allow_once"}` or `deny`;
 other permission decisions are allowed only as advertised. Sandbox prompts use

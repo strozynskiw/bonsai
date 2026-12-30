@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::UserInput;
+use crate::agent::{ExecutionLane, UserInput};
 use crate::goal::GoalState;
 
 fn goal_agent(fixture: &TestFixture, responses: Vec<StreamedResponse>) -> Agent {
@@ -1098,6 +1098,405 @@ fn goal_instructions(messages: &[ChatCompletionRequestMessage]) -> Vec<String> {
                 || text.starts_with("Harness note: The active goal is not complete (")
         })
         .collect()
+}
+
+fn goal_with_delegation(fixture: &TestFixture, provider: MockProvider) -> Agent {
+    let custom =
+        crate::resource::agent::shared_registry(crate::resource::agent::AgentRegistry::empty());
+    let settings = crate::subagent::SharedBuiltinSubagentSettings::default();
+    let runner = crate::tool::SubagentRunner::new(
+        Arc::new(|_, _| panic!("A goal must not start a helper on its own")),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        Arc::new(crate::tool::ProjectInfoRuntime::new(None)),
+        Arc::new(crate::subagent::SubagentRegistry::new()),
+        fixture.project_root.clone(),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tool::AgentTool::new_with_settings(
+        runner,
+        custom.clone(),
+        settings.clone(),
+    )));
+    registry.register(Arc::new(crate::tool::ReadTool::new(
+        fixture.project_root.clone(),
+        fixture.read_tracker.clone(),
+    )));
+    registry.register(Arc::new(crate::tool::WriteTool::new(
+        fixture.project_root.clone(),
+        fixture.read_tracker.clone(),
+    )));
+    registry.register(Arc::new(MockTool::new("question", "")));
+    let registry = Arc::new(registry);
+    let mut agent = Agent::builder(
+        Box::new(provider),
+        registry.clone(),
+        registry,
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .project_context_snapshot(crate::context::isolated_project_context_snapshot(
+        &fixture.project_root,
+    ))
+    .custom_agents(custom)
+    .builtin_subagent_settings(settings)
+    .build()
+    .unwrap();
+    agent.refresh_agents_index();
+    agent
+}
+
+#[tokio::test]
+async fn goal_delegation_is_an_option_on_the_first_request_without_a_planning_turn() {
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        Ok(goal_claim("direct")),
+        Ok(goal_answer()),
+        Ok(goal_answer()),
+    ]);
+    let requests = provider.requests();
+    let names = provider.tool_names();
+    let mut agent = goal_with_delegation(&fixture, provider);
+    let objective = "Explain 2 + 2. Work solo.";
+    agent.goal.set(objective).await.unwrap();
+    for request in [objective, "Explain 2 + 2 again."] {
+        let result = agent
+            .run(request, CancellationToken::new(), Arc::new(StdoutSink))
+            .await
+            .unwrap();
+        assert!(matches!(result, AgentRunResult::Completed(_)));
+    }
+
+    let names = names.lock().await;
+    assert!(names[0].iter().any(|name| name == "agent"));
+    assert!(!names[0].iter().any(|name| name == "question"));
+    let wire = requests.lock().await;
+    assert_eq!(wire.len(), 3);
+    let notes = goal_instructions(&wire[0]);
+    assert_eq!(notes.len(), 1);
+    for marker in [
+        objective,
+        "work solo",
+        "small, serial, overlapping",
+        "substantial independent",
+        "session limits",
+        "foreground `agent` call",
+        "`tasks`",
+        "read-only",
+        "`batch`",
+        "disjoint `paths`",
+        "worktrees",
+        "user review",
+        "pending merge",
+        "refusal",
+        "failed combined check",
+    ] {
+        assert!(notes[0].contains(marker), "{marker}: {notes:?}");
+    }
+    assert!(goal_instructions(&wire[2]).is_empty());
+}
+
+#[tokio::test]
+async fn goal_delegation_tracks_the_available_tools_and_budget_across_resume() {
+    use crate::run_budget::RunBudget;
+
+    fn check(agent: &mut Agent, available: bool) {
+        agent.ensure_goal_context();
+        let notes = goal_instructions(&agent.outgoing_messages_for(&agent.messages));
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("Compare the parser and renderer."));
+        assert_eq!(notes[0].contains("foreground `agent` call"), available);
+    }
+
+    let fixture = TestFixture::new();
+    let mut agent = goal_with_delegation(&fixture, MockProvider::new(vec![]));
+    let record = agent
+        .goal
+        .set("Compare the parser and renderer.")
+        .await
+        .unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    let schema = agent.active_tool_schema();
+    agent.set_run_tool_schema(Some(schema.clone()));
+    check(&mut agent, true);
+    let count = agent.messages.len();
+    check(&mut agent, true);
+    assert_eq!(agent.messages.len(), count);
+    agent
+        .goal
+        .transition(&record.id, GoalState::Paused, None)
+        .await
+        .unwrap();
+    assert!(goal_instructions(&agent.outgoing_messages_for(&agent.messages)).is_empty());
+    agent
+        .goal
+        .transition(&record.id, GoalState::Active, None)
+        .await
+        .unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    for limit in [
+        RunBudget {
+            max_parallel_subagents: Some(1),
+            ..Default::default()
+        },
+        RunBudget {
+            max_session_billed_tokens: Some(1),
+            ..Default::default()
+        },
+        RunBudget {
+            max_session_cost_micros: Some(1),
+            ..Default::default()
+        },
+        RunBudget {
+            max_turns: Some(2),
+            ..Default::default()
+        },
+        RunBudget {
+            max_session_turns: Some(2),
+            ..Default::default()
+        },
+    ] {
+        agent.set_run_budget(limit);
+        check(&mut agent, false);
+    }
+    agent.set_run_budget(RunBudget::default());
+    agent.set_run_tool_schema(Some(agent.tool_schema_for_registry(&empty_registry())));
+    check(&mut agent, false);
+    agent.set_run_tool_schema(Some(schema));
+    check(&mut agent, true);
+    agent.set_mode(AgentMode::Planning);
+    check(&mut agent, false);
+    agent.set_mode(AgentMode::Coding);
+    for spec in crate::tool::builtin_agents() {
+        agent.builtin_subagent_settings_handle().upsert(
+            spec.id,
+            crate::subagent::BuiltinSubagentSettings {
+                enabled: false,
+                ..Default::default()
+            },
+        );
+    }
+    agent.refresh_agents_index();
+    check(&mut agent, false);
+    agent.tool_registry = mock_registry(&["agent"]);
+    agent.project_context.as_mut().unwrap().agents_index = "## Subagents\n- helper".into();
+    check(&mut agent, false);
+}
+
+#[tokio::test]
+async fn goal_delegated_writer_requires_delivery_after_a_refused_call() {
+    use crate::agent::CompletionGap;
+
+    let delegated = "Explain parser.md. Also have a writer record the label in results.md.";
+    for (objective, scoped, fallback, expected) in [
+        (delegated, true, None, GoalState::Blocked),
+        (delegated, false, None, GoalState::Blocked),
+        (delegated, true, Some("results.md"), GoalState::Complete),
+        (
+            "Review parser.md. Read only. Have a reviewer record observations.",
+            true,
+            None,
+            GoalState::Complete,
+        ),
+    ] {
+        let fixture = TestFixture::new();
+        fixture.create_file("parser.md", "SILVER-037");
+        let mut writer =
+            serde_json::json!({"id":"label","agent":"batch","prompt":"Write results.md"});
+        if scoped {
+            writer["paths"] = serde_json::json!(["results.md"]);
+        }
+        let tasks = serde_json::json!({"tasks":[
+            writer, {"id":"check","agent":"explore","prompt":"Check parser.md"}
+        ]});
+        let action = |id, name, args: &str| {
+            Ok(StreamedResponse {
+                tool_calls: vec![test_tool_call(id, name, args)],
+                ..Default::default()
+            })
+        };
+        let mut turns = vec![
+            action("inspect", "read", r#"{"path":"parser.md"}"#),
+            action("refused", "agent", &tasks.to_string()),
+        ];
+        if let Some(path) = fallback {
+            let args = serde_json::json!({"path":path,"content":"SILVER-037"});
+            turns.push(action("deliver", "write", &args.to_string()));
+        }
+        turns.push(action(
+            "claim",
+            "goal_complete",
+            r#"{"evidence":"All steps completed."}"#,
+        ));
+        turns.push(Ok(StreamedResponse {
+            content: "The parser label is SILVER-037.".into(),
+            ..Default::default()
+        }));
+        let provider = MockProvider::new(turns);
+        let wire = provider.requests();
+        let mut agent = goal_with_delegation(&fixture, provider);
+        agent.goal.set(objective).await.unwrap();
+        let result = agent
+            .run(objective, CancellationToken::new(), Arc::new(StdoutSink))
+            .await
+            .unwrap();
+        assert!(wire.lock().await[2].iter().any(|message| {
+            super::super::output::message_content_string(message)
+                .contains("Only the user starts 'batch'")
+        }));
+        assert_eq!(
+            agent.goal.snapshot().await.unwrap().state,
+            expected,
+            "{result:?}"
+        );
+        if expected == GoalState::Blocked {
+            let AgentRunResult::Incomplete { failure, .. } = result else {
+                panic!("{result:?}");
+            };
+            assert!(
+                failure
+                    .gaps
+                    .contains(&CompletionGap::WorkspaceMutationMissing)
+            );
+        } else {
+            assert!(matches!(result, AgentRunResult::Completed(_)));
+        }
+        assert_eq!(
+            std::fs::read_to_string(fixture.project_root.join("results.md"))
+                .ok()
+                .as_deref(),
+            fallback.map(|_| "SILVER-037")
+        );
+    }
+}
+
+#[tokio::test]
+async fn goal_delegated_writer_distinguishes_changes_from_explanations() {
+    let fixture = TestFixture::new();
+    for (objective, required) in [
+        ("Please ask a writer to update parser.md.", true),
+        ("Have an agent fix parser.md.", true),
+        ("Have a reviewer record observations.", false),
+        ("Have a look at how they write parser.md.", false),
+        ("Explain how to have a writer record the result.", false),
+        ("Do not have a writer edit parser.md.", false),
+        ("If necessary, have a writer fix parser.md.", false),
+        ("Have a writer change nothing.", false),
+        ("Explain `have a writer edit parser.md`.", false),
+        ("Have a writer review parser.md.", false),
+        ("No edits. Have a writer record the label in chat.", false),
+    ] {
+        let mut agent = goal_agent(&fixture, vec![]);
+        agent.goal.set(objective).await.unwrap();
+        agent.goal_run_lease = agent.goal.active_run_lease().await;
+        agent.begin_inferred_completion_task(objective);
+        agent.note_completion_action();
+        let guard = agent.missing_goal_answer().await;
+        assert_eq!(
+            guard
+                .gaps
+                .contains(&crate::agent::CompletionGap::WorkspaceMutationMissing),
+            required,
+            "{objective}: {guard:?}",
+        );
+        assert!(
+            !Agent::prompt_authorizes_background_work(objective),
+            "{objective}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn goal_delegation_waits_for_captured_results_across_resume() {
+    use crate::agent::CompletionGap;
+    use crate::storage::test_utils::TestStorage;
+    use crate::storage::{
+        NewRecoveryPoint, NewSubagentCheckout, RecoveryId, RecoveryState, SetupState,
+    };
+
+    let fixture = TestFixture::new();
+    let db = TestStorage::new().await;
+    let session = db.start_session().await;
+    let other = db.start_session().await;
+    let draft = goal_agent(&fixture, vec![]);
+    let goal = draft.goal.set("Explain the parser.").await.unwrap();
+    let id = RecoveryId::parse("goal-write").unwrap();
+    let other_id = RecoveryId::parse("other-write").unwrap();
+    let folder = fixture.project_root.join("unused-test-checkout");
+    for (point, owner) in [(&id, session), (&other_id, other)] {
+        db.storage
+            .insert_subagent_checkout(
+                NewRecoveryPoint {
+                    id: point,
+                    project_path: &fixture.project_root,
+                    repository_path: &fixture.project_root,
+                    worktree_path: &folder,
+                    baseline_ref: "test-base",
+                    source_index_tree: "test-source",
+                },
+                NewSubagentCheckout {
+                    session_id: owner,
+                    batch_id: "tool-call",
+                    task_id: "writer",
+                    agent: "fixture-writer",
+                    needs: &[],
+                    setup: SetupState::None,
+                },
+            )
+            .await
+            .unwrap();
+        db.storage
+            .mark_recovery_ready(point, "test-result")
+            .await
+            .unwrap();
+    }
+
+    draft
+        .goal
+        .transition(&goal.id, GoalState::Paused, None)
+        .await
+        .unwrap();
+    draft
+        .goal
+        .transition(&goal.id, GoalState::Active, None)
+        .await
+        .unwrap();
+    let mut resumed = goal_agent(&fixture, vec![]);
+    resumed.goal = draft.goal.clone();
+    resumed.set_execution_lane(ExecutionLane::parent(session.to_string()));
+    resumed.enable_session_checkpoints(db.storage.clone());
+    resumed.goal_run_lease = resumed.goal.active_run_lease().await;
+
+    let pending = CompletionGap::ReviewBlocked("merge_pending".into());
+    let failure = resumed.missing_goal_answer().await;
+    assert!(failure.gaps.contains(&pending), "{failure:?}");
+
+    db.storage
+        .mark_recovery_state(&id, RecoveryState::Merged, None, None, true)
+        .await
+        .unwrap();
+    let failure = resumed.missing_goal_answer().await;
+    assert!(!failure.gaps.contains(&pending), "{failure:?}");
+}
+
+#[tokio::test]
+async fn goal_delegation_keeps_separate_results_open_without_storage() {
+    use crate::agent::CompletionGap;
+
+    let fixture = TestFixture::new();
+    let mut agent = goal_agent(&fixture, vec![]);
+    agent.goal.set("Fix the parser.").await.unwrap();
+    agent.goal_run_lease = agent.goal.active_run_lease().await;
+    agent.begin_inferred_completion_task("Fix the parser.");
+    agent.note_completion_changes_await_merge();
+    let failure = agent.missing_goal_answer().await;
+    assert!(
+        failure
+            .gaps
+            .contains(&CompletionGap::ReviewBlocked("merge_pending".into())),
+        "{failure:?}"
+    );
 }
 
 #[tokio::test]
