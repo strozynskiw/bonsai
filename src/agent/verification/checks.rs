@@ -997,7 +997,7 @@ fn classify_verification_check(
 fn runner_invocation(arguments: &[String]) -> Option<(VerificationKind, VerificationOutput)> {
     use VerificationKind::{Build, Test};
     use VerificationOutput::{
-        CargoBuild, CargoTest, ExitStatus, GoTest, NodeTest, PackageTest, Pytest, Unittest,
+        CargoBuild, CargoTest, ExitStatus, GoTest, NodeTest, PackageTest, Pytest,
     };
 
     let (binary, arguments) = arguments.split_first()?;
@@ -1039,13 +1039,7 @@ fn runner_invocation(arguments: &[String]) -> Option<(VerificationKind, Verifica
     let (kind, output) = match (program, args) {
         ("cargo", ["test", ..]) => (Test, CargoTest),
         ("go", ["test", ..]) => (Test, GoTest),
-        ("python" | "python3" | "py", ["-m", "unittest", ..] | ["-B", "-m", "unittest", ..]) => {
-            (Test, Unittest)
-        }
-        ("pytest" | "py.test", _)
-        | ("python" | "python3" | "py", ["-m", "pytest", ..] | ["-B", "-m", "pytest", ..]) => {
-            (Test, Pytest)
-        }
+        ("pytest" | "py.test", _) => (Test, Pytest),
         ("cargo", ["nextest", "run", ..] | ["bench", ..])
         | ("deno", ["test", ..])
         | ("python" | "python3", ["-m", "doctest", ..]) => (Test, ExitStatus),
@@ -1060,6 +1054,7 @@ fn runner_invocation(arguments: &[String]) -> Option<(VerificationKind, Verifica
         | ("deno", ["check" | "lint", ..])
         | ("python" | "python3", ["-m", "build" | "compileall", ..]) => (Build, ExitStatus),
         ("cargo", ["fmt", args @ ..]) if args.contains(&"--check") => (Build, ExitStatus),
+        ("python" | "python3" | "py", _) => (Test, python_test_output(args)?),
         _ => return None,
     };
     if let Some(flag) = informational {
@@ -1073,6 +1068,27 @@ fn runner_invocation(arguments: &[String]) -> Option<(VerificationKind, Verifica
         return Some((kind, VerificationOutput::Informational));
     }
     Some((kind, output))
+}
+
+// Only consume interpreter options. A script, -c or -- can own its
+// own -m argument, and -X and -W each consume a value.
+fn python_test_output(mut args: &[&str]) -> Option<VerificationOutput> {
+    loop {
+        args = match args {
+            ["-m", "unittest", ..] => return Some(VerificationOutput::Unittest),
+            ["-m", "pytest", ..] => return Some(VerificationOutput::Pytest),
+            ["-X" | "-W", _, rest @ ..] => rest,
+            [flag, rest @ ..] if flag.starts_with("-X") || flag.starts_with("-W") => rest,
+            [flag, rest @ ..]
+                if flag.strip_prefix('-').is_some_and(|options| {
+                    !options.is_empty() && options.chars().all(|c| "BEIOPsSu".contains(c))
+                }) =>
+            {
+                rest
+            }
+            _ => return None,
+        };
+    }
 }
 
 // Direct scripts count only when their file name explicitly identifies a test.
@@ -1902,6 +1918,64 @@ mod tests {
             "py -3 -m unittest --help",
             "python.exe -3 -m unittest",
             "mypy.exe -m unittest",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn python_interpreter_flags_still_require_test_evidence() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        for command in [
+            r#""C:/QA tools/Py.ExE" -3.12 -X utf8 -B -m unittest discover"#,
+            "python.exe -Xutf8 -m unittest",
+            "python3 -IB -X utf8=1 -m unittest",
+            "python3 -u -W ignore -Xutf8 -m unittest",
+            "python3 -Wignore -B -m unittest",
+        ] {
+            assert_eq!(
+                observed_check_output(command, "", "Ran 0 tests in 0.001s\r\n\r\nOK\r\n"),
+                Pending,
+                "{command}"
+            );
+            assert_eq!(
+                observed_check_output(command, "", "Ran 2 tests in 0.001s\nOK (skipped=2)\n"),
+                Pending,
+                "{command}"
+            );
+            assert_eq!(
+                observed_check_output(command, "", "Ran 1 test in 0.001s\nOK\n"),
+                Passed,
+                "{command}"
+            );
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test)
+            );
+        }
+        let pytest = "py -3 -B -X utf8 -m pytest";
+        assert_eq!(
+            observed_check_output(pytest, "1 skipped in 0.02s", ""),
+            Pending
+        );
+        assert_eq!(
+            observed_check_output(pytest, "1 failed in 0.02s", ""),
+            Failed
+        );
+        assert_eq!(
+            observed_check_output(pytest, "1 passed in 0.02s", ""),
+            Passed
+        );
+        for command in [
+            "py -3 -X utf8 run.py -m unittest",
+            "python -X utf8 -c pass -m unittest",
+            "python -X -m unittest",
+            "python -W -m unittest",
+            "python -B -- -m pytest",
+            "python -I -m unittest --help",
+            "python -X utf8 -m pytest --collect-only",
+            "python -X utf8 -m custom -m pytest",
         ] {
             assert_eq!(observed_verification_kind(command), None, "{command}");
         }
