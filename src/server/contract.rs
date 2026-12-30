@@ -431,29 +431,52 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn terminal_command_errors_are_private_status_not_execution_failures() {
+        for text in [
+            "Usage: /search <query>",
+            "Execution failed; inspect local diagnostics: private-diagnostic-marker",
+        ] {
+            let item = TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::Error,
+                text: text.into(),
+            };
+            assert_eq!(
+                transcript_item(&item),
+                json!({"type":"command_output","data":{"kind":"status","text":"A terminal command could not run."}})
+            );
+            assert_eq!(serde_json::to_value(item).unwrap()["data"]["text"], text);
+        }
+    }
+
+    #[test]
     fn error_transcripts_use_the_same_sanitized_class_as_live_events() {
+        use crate::output::OutputSink;
         let detail = "private-diagnostic-marker Authorization: Bearer abcdefghijklmnopqrstuvwxyz";
         let expected = json!({"type":"error","data":{"error":{"title":EXECUTION_FAILED_CODE,"detail":EXECUTION_FAILED_MESSAGE}}});
-        for item in [
-            TranscriptItem::Error {
-                error: TranscriptError {
-                    title: detail.into(),
-                    detail: detail.into(),
-                },
+        let local = TranscriptItem::Error {
+            error: TranscriptError {
+                title: detail.into(),
+                detail: detail.into(),
             },
-            TranscriptItem::CommandOutput {
-                kind: CommandOutputKind::Error,
-                text: detail.into(),
-            },
-        ] {
-            assert_eq!(transcript_item(&item), expected);
-            assert!(
-                serde_json::to_string(&item)
-                    .unwrap()
-                    .contains("private-diagnostic-marker"),
-                "projection does not rewrite local evidence"
-            );
-        }
+        };
+        assert_eq!(transcript_item(&local), expected);
+        assert!(
+            serde_json::to_string(&local)
+                .unwrap()
+                .contains("private-diagnostic-marker")
+        );
+        let sink = crate::server::sink::SessionSink::new(Vec::new());
+        sink.error(detail);
+        let saved = sink.transcript();
+        assert!(
+            matches!(saved.as_slice(), [TranscriptItem::Error { error }] if error.detail == detail)
+        );
+        assert_eq!(transcript_item(&saved[0]), expected);
+        let legacy = TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Error,
+            text: EXECUTION_FAILED_MESSAGE.into(),
+        };
+        assert_eq!(transcript_item(&legacy), expected);
         assert_eq!(
             event(&SessionEvent::Error(detail.into())),
             json!({"kind":"error","code":EXECUTION_FAILED_CODE,"message":EXECUTION_FAILED_MESSAGE})

@@ -1006,9 +1006,11 @@ impl OutputSink for SessionSink {
     }
     fn error(&self, message: &str) {
         self.record(SessionEvent::Error(message.into()), |r| {
-            r.push(crate::protocol::TranscriptItem::CommandOutput {
-                kind: crate::protocol::CommandOutputKind::Error,
-                text: message.into(),
+            r.push(TranscriptItem::Error {
+                error: crate::protocol::TranscriptError {
+                    title: "Execution failed".into(),
+                    detail: message.into(),
+                },
             })
         });
     }

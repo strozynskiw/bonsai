@@ -264,7 +264,13 @@ mod tests {
         ] {
             assert!(!exported.contains("private-diagnostic-marker"));
             assert!(!exported.contains("private-title"));
-            assert!(exported.contains(crate::protocol::diagnostics::EXECUTION_FAILED_CODE));
+            assert_eq!(
+                exported
+                    .matches(crate::protocol::diagnostics::EXECUTION_FAILED_CODE)
+                    .count(),
+                1
+            );
+            assert!(exported.contains("A terminal command could not run."));
         }
     }
 }

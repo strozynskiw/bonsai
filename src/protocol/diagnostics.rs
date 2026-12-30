@@ -13,6 +13,15 @@ pub(crate) const UNSAVED_RESULT_NOTICE: &str =
 /// Other entries stay borrowed so exports retain their inspection evidence.
 pub(crate) fn without_error_diagnostics(item: &TranscriptItem) -> Cow<'_, TranscriptItem> {
     match item {
+        // Older servers saved a failed run as command output with this exact
+        // fixed message. Other command errors are local terminal notices.
+        TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Error,
+            text,
+        } if text != EXECUTION_FAILED_MESSAGE => Cow::Owned(TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Status,
+            text: "A terminal command could not run.".into(),
+        }),
         TranscriptItem::Error { .. }
         | TranscriptItem::CommandOutput {
             kind: CommandOutputKind::Error,

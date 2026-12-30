@@ -57,9 +57,8 @@ pub(crate) enum ReasoningInclusion {
     Include,
 }
 
-/// Whether internal error detail is written as is or replaced by a generic
-/// `execution_failed` entry. The browser surface omits it; the owner's local
-/// exports keep it (redacted).
+/// Browser exports replace internal diagnostics with a generic run error or
+/// a terminal command notice. The owner's local exports keep redacted detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiagnosticsInclusion {
     Include,

@@ -549,9 +549,11 @@ their failed lifecycle state does not expose a Retry action.
 
 Execution errors use `execution_failed` and the fixed message
 `Execution failed; inspect local diagnostics` in live events, transcript pages
-and downloads. Legacy error command-output entries project as typed error
-entries too. Internal diagnostic strings remain local and are not returned by
-these browser routes; normal tool output retains its existing bounded contract.
+and downloads. Older servers saved this exact message as a command error.
+It still projects as a run failure. Other saved terminal command errors
+appear as a `command_output` status saying `A terminal command could not run.`
+They preserve page offsets and do not offer Retry. Private diagnostics stay
+local. Normal tool output retains its existing bounded contract.
 
 The goal endpoint is a point-in-time read of the persisted record and requires
 the session's `read` scope. It works for unloaded sessions. Loaded-session
