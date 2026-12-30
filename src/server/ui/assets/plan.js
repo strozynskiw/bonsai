@@ -8,7 +8,7 @@ import { button, el, glyph, wireOptions, liveRegion, plural } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
 import { planParts, draftingKey } from './plan-parts.js';
-import { canSplit, planTasks, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
+import { canSplit, planTasks, planGroups, taskMark, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
 
 export { canSplit, planParts, draftingKey };
 
@@ -483,18 +483,21 @@ export class PlanView {
       heading.append(comment);
       inner.append(part(`section-${i}`, heading, body));
     });
-    (plan.phases ?? []).forEach((p, i) => {
+    for (const { phase: i, name: title, tasks } of planGroups(plan, projected)) {
+      if (i == null) {
+        if (tasks.length) inner.append(part('tasks', el('h3', 'plan-phase', 'Tasks'), this.taskList(plan, tasks, editable, projected)));
+        continue;
+      }
       const head = el('h3', 'plan-phase');
-      const name = el('span'); name.append(`Phase ${i + 1} · `, renderPlanText(el('span'), p.name, { kind: 'phase_name', phase: i }));
-      head.append(name, el('span', 'meta', plural(p.tasks.length, 'task')));
+      const name = el('span'); name.append(`Phase ${i + 1} · `, renderPlanText(el('span'), title, { kind: 'phase_name', phase: i }));
+      head.append(name, el('span', 'meta', plural(tasks.length, 'task')));
       if (canStart && plan.phases.length > 1) {
         const go = button('Start phase', () => this.start(i), 'link-button');
-        go.setAttribute('aria-label', `Start phase ${i + 1} · ${p.name}`);
+        go.setAttribute('aria-label', `Start phase ${i + 1} · ${title}`);
         head.append(go);
       }
-      inner.append(part(`phase-${i}`, head, this.taskList(plan, i, editable, projected)));
-    });
-    if (!plan.phases?.length && plan.tasks?.length) inner.append(part('tasks', el('h3', 'plan-phase', 'Tasks'), this.taskList(plan, null, editable, projected)));
+      inner.append(part(`phase-${i}`, head, this.taskList(plan, tasks, editable, projected)));
+    }
     if (plan.questions?.length) {
       const list = el('ul', 'plan-questions');
       plan.questions.forEach((q, index) => list.append(renderPlanText(el('li'), q, { kind: 'question', index })));
@@ -513,31 +516,25 @@ export class PlanView {
   /**
    * A phase's (or the flat plan's) tasks, each with a status checkbox. The
    * text is the planner's to change; the status is the user's too.
-   * @param {Plan} plan @param {number|null} phase @param {boolean} editable
+   * @param {Plan} plan @param {ReturnType<typeof planTasks>} tasks @param {boolean} editable
    * @param {ReturnType<typeof planTasks>} projected
    */
-  taskList(plan, phase, editable, projected) {
-    const tasks = (phase == null ? plan.tasks : plan.phases[phase].tasks) ?? [];
+  taskList(plan, tasks, editable, projected) {
     const list = el('ul', 'plan-tasks');
-    tasks.forEach((task, index) => {
+    for (const task of tasks) {
+      const { phase, index } = task;
       const li = el('li', task.done ? 'done' : '');
       li.dataset.taskPosition = `${phase ?? 'flat'}-${index}`;
-      li.tabIndex = -1;
-      const mark = /** @type {HTMLButtonElement} */ (el('button', 'task-mark'));
-      mark.setAttribute('role', 'checkbox');
-      mark.setAttribute('aria-checked', taskState(task) === 'in_progress' ? 'mixed' : String(task.done));
-      mark.setAttribute('aria-label', task.text);
+      const mark = taskMark(task, task.done, () => this.toggle(plan, phase, index));
       mark.disabled = !editable || this.pending('toggle');
-      mark.title = editable ? (task.done ? 'Mark to do' : 'Mark done') : 'Read-only';
-      mark.addEventListener('click', () => this.toggle(plan, phase, index));
+      if (!editable) mark.title = 'Read-only';
       const text = el('span', 'task-text');
       text.append(renderPlanText(el('span', 'task-label'), task.text, { kind: 'task', phase, index }, true));
-      const row = projected.find(t => t.phase === phase && t.index === index);
-      if (taskState(task) === 'in_progress') text.append(el('div', 'meta', 'In progress'));
-      text.append(taskDetailsNode(row, projected, li));
-      li.append(mark, el('span', 'meta mono', '#' + row.number), text);
+      if (task.state === 'in_progress') text.append(el('div', 'meta', 'In progress'));
+      text.append(taskDetailsNode(task, projected, li));
+      li.append(mark, el('span', 'meta mono', '#' + task.number), text);
       list.append(li);
-    });
+    }
     return list;
   }
 

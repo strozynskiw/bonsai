@@ -2,7 +2,7 @@
 import { Api, ApiError } from './api.js';
 import { ConversationUpdates } from './chat.js';
 import { shellElements } from './dom.js';
-import { InboxState } from './inbox.js';
+import { InboxState } from './inbox-state.js';
 import { PromptResponses } from './responses.js';
 import { loadDensity } from './settings.js';
 import { parseRoute } from './route.js';

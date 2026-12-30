@@ -3,7 +3,7 @@
 import { button, el, liveRegion, plural } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { findingWhere, orderFindings } from './plan.js';
-import { planTasks, progressNode, taskState, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
+import { planTasks, progressNode, planGroups, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
 
 export function planLabel(summary) { return summary?.title?.trim() || 'Untitled plan'; }
 
@@ -192,24 +192,21 @@ export class PlanLibraryView {
     }
     const projected = planTasks(plan);
     if (projected.length) body.prepend(progressNode(projected));
-    const tasks = (heading, items, phase = null) => {
-      body.append(el('h3', '', heading));
+    for (const { phase, name, tasks } of planGroups(plan, projected)) {
+      if (phase == null && !tasks.length) continue;
+      body.append(el('h3', '', phase == null ? name : `Phase ${phase + 1} · ${name}`));
       const list = el('ul', 'library-tasks');
-      for (const [index, task] of items.entries()) {
+      for (const task of tasks) {
         const row = el('li', task.done ? 'done' : '');
-        const mark = el('span', 'library-task-mark', task.done ? '✓' : taskState(task) === 'in_progress' ? '−' : '○');
-        mark.setAttribute('aria-label', STATE_LABEL[taskState(task)]);
+        const mark = el('span', 'library-task-mark', task.done ? '✓' : task.state === 'in_progress' ? '−' : '○');
+        mark.setAttribute('aria-label', STATE_LABEL[task.state]);
         const text = el('div');
-        text.append(renderMarkdown(task.text));
-        const item = projected.find(t => t.phase === phase && t.index === index);
-        text.append(taskDetailsNode(item, projected, row));
-        row.append(mark, el('span', 'meta mono', '#' + item.number), text);
+        text.append(renderMarkdown(task.text), taskDetailsNode(task, projected, row));
+        row.append(mark, el('span', 'meta mono', '#' + task.number), text);
         list.append(row);
       }
       body.append(list);
-    };
-    (plan.phases ?? []).forEach((phase, index) => tasks(`Phase ${index + 1} · ${phase.name}`, phase.tasks, index));
-    if (!plan.phases?.length && plan.tasks?.length) tasks('Tasks', plan.tasks);
+    }
     if (plan.questions?.length) {
       const list = el('ul');
       for (const question of plan.questions) list.append(el('li', '', question));

@@ -1042,3 +1042,28 @@ assert.equal(previewComment(other, [{key:'two',diff:{path:'b.py',additional_file
     assert.ok(labels(changed.all(review?'summary':'button')).includes('1 file changed'));
   }
 }
+
+// Project each task once, keeping the original phase and index for toggles.
+{
+  const { PlanView } = await import(`${dir}/plan.js`);
+  let reads = 0;
+  const task = { id: 'item', status: 'in_progress', done: false,
+    get text() { reads++; return 'Update the parser'; } };
+  const phases = [{ name: 'Done', tasks: [] }, { name: 'Code', tasks: [task] }];
+  const plan = { title: 'Release', phases, revision: 3 };
+  const doc = new Element('div');
+  const toggles = [];
+  const view = Object.assign(Object.create(PlanView.prototype), {
+    doc, viewMode: 'document', pending: () => false,
+    toggle: (source, phase, index) => toggles.push([source.revision, phase, index]),
+  });
+  document.createTextNode = textContent => ({ textContent });
+  document.createDocumentFragment = () => new Element('fragment');
+  view.renderDoc(plan, null, false, 'planning', true);
+  const mark = doc.all('button').find(button => button.role === 'checkbox');
+  assert.equal(mark['aria-label'], 'Update the parser');
+  assert.equal(mark['aria-checked'], 'mixed');
+  mark.click();
+  assert.deepEqual(toggles, [[3, 1, 0]]);
+  assert.equal(reads, 1, 'render the existing projection without rereading the raw tasks');
+}

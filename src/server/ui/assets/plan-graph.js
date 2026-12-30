@@ -1,7 +1,6 @@
-import { selectField } from './dom.js';
+import { el, selectField } from './dom.js';
 // Document, Board and Graph project the same plan. Dependency IDs never come
 // from labels or array positions; old checklists simply have no edges.
-import { el } from './view.js';
 import { renderMarkdown } from './markdown.js';
 
 export const taskState = (task) => task.status === 'in_progress' ? 'in_progress' : task.done || task.status === 'done' ? 'done' : 'todo';
@@ -161,17 +160,24 @@ function detailsNode(task, rows, container) {
   return node;
 }
 
+// The document toggles the stored checkbox. Board and graph use the projected status.
+export function taskMark(task, done, toggle) {
+  const mark = el('button', 'task-mark');
+  mark.setAttribute('role', 'checkbox');
+  mark.setAttribute('aria-label', task.text);
+  mark.setAttribute('aria-checked', task.state === 'in_progress' ? 'mixed' : String(done));
+  mark.title = done ? 'Mark to do' : 'Mark done';
+  mark.addEventListener('click', toggle);
+  return mark;
+}
+
 function taskCard(task, rows, actions, graph = false) {
   const card = el('article', `plan-task-card ${task.state}`);
   card.setAttribute('aria-label', `Task ${task.number}: ${task.text}`);
   const head = el('div', 'plan-task-card-head');
-  const mark = el('button', 'task-mark');
-  mark.setAttribute('role', 'checkbox');
-  mark.setAttribute('aria-label', task.text);
-  mark.setAttribute('aria-checked', task.state === 'in_progress' ? 'mixed' : String(task.state === 'done'));
+  const done = task.state === 'done';
+  const mark = taskMark(task, done, () => actions.status(task, done ? 'todo' : 'done'));
   mark.disabled = !actions.editable;
-  mark.title = task.state === 'done' ? 'Mark to do' : 'Mark done';
-  mark.addEventListener('click', () => actions.status(task, task.state === 'done' ? 'todo' : 'done'));
   head.append(mark, el('span', 'meta mono', `#${task.number}`));
   if (graph) head.append(el('span', 'meta', STATE_LABEL[task.state]));
   else {

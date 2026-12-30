@@ -119,3 +119,15 @@ assert.equal(ageLabel(2000), 'now');
 assert.equal(ageLabel(12_000), '12 s ago');
 assert.equal(ageLabel(3 * 60_000), '3 min ago');
 assert.equal(ageLabel(2 * 3_600_000), '2 h ago');
+
+// Selecting sessions and computing the refresh key share one snapshot.
+{
+  let reads = 0;
+  const rows = Array.from({ length: 128 }, (_, id) => ({
+    id, pending_requests: id === 7 ? [{ run_id: 'r1', request_id: 4 }] : [],
+    get pending_interactions() { reads++; return this.pending_requests.length; },
+  }));
+  const state = new InboxState();
+  assert.deepEqual(state.begin(rows).ids, [7]);
+  assert.equal(reads, rows.length, 'inactive sessions should only be inspected once');
+}
