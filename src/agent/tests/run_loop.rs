@@ -1980,11 +1980,22 @@ mod issue_work {
     async fn reopen_issue_in(
         pasted: bool,
         before: Vec<Turn>,
-        mut script: Vec<Turn>,
+        script: Vec<Turn>,
         replacement: Option<&str>,
         mode: AgentMode,
     ) -> (TestFixture, Agent) {
         let fixture = TestFixture::new();
+        reopen_issue_at(fixture, pasted, before, script, replacement, mode).await
+    }
+
+    async fn reopen_issue_at(
+        fixture: TestFixture,
+        pasted: bool,
+        before: Vec<Turn>,
+        mut script: Vec<Turn>,
+        replacement: Option<&str>,
+        mode: AgentMode,
+    ) -> (TestFixture, Agent) {
         let root = &fixture.project_root;
         init_repo(root);
         fixture.create_file(
@@ -2152,6 +2163,28 @@ mod issue_work {
             matches!(result, AgentRunResult::Incomplete { .. }),
             "{result:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restarted_issue_work_keeps_its_edits_in_a_linked_project() {
+        let mut fixture = TestFixture::new();
+        let real = fixture.project_root.join("real");
+        let linked = fixture.project_root.join("linked");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        fixture.project_root = linked;
+        let (_fixture, mut agent) = reopen_issue_at(
+            fixture,
+            false,
+            renderer_edit(FIXED),
+            vec![check()],
+            None,
+            AgentMode::Coding,
+        )
+        .await;
+        let result = say(&mut agent, "continue").await;
+        assert_eq!(result, AgentRunResult::Completed(EARLY.into()));
     }
 
     #[tokio::test]

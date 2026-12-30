@@ -1086,10 +1086,16 @@ impl Agent {
         let Some(issue) = &mut self.completion.issue else {
             return;
         };
+        let resolver = crate::tool::ProjectPathResolver::new(&self.project_root);
         for path in paths {
+            // The tracker stores real paths; the project may be open through
+            // a link, such as a managed worktree below a linked Bonsai home.
+            let Ok(resolved) = resolver.resolve_existing(path) else {
+                continue;
+            };
             if let Some(state) = self
                 .read_tracker
-                .last_read_state(&self.project_root.join(path))
+                .last_read_state(resolved.canonical_path())
                 .await
                 && let Some(digest) = state.file_digest
             {

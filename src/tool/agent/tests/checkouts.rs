@@ -1262,13 +1262,8 @@ async fn checkout_steering_comes_from_the_project_and_not_the_storage_directory(
     let paths = orientation["steering_files"].as_array().unwrap();
     assert_eq!(paths[0]["name"], "AGENTS.md");
     assert!(!request.contains("storage-only-marker"));
-    let parent = project
-        .root
-        .parent()
-        .unwrap()
-        .canonicalize()
-        .unwrap()
-        .join("AGENTS.md");
+    // Listed under the project path as given, which may contain a link.
+    let parent = project.root.parent().unwrap().join("AGENTS.md");
     assert!(
         paths
             .iter()
