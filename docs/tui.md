@@ -221,6 +221,11 @@ reports, errors, and blue peer-message cards.
 - **Permission prompts and questions** open once typing has paused for a second,
   so a letter meant for the draft never answers one. The tool card shows `?` in
   the meantime.
+- **Plan** groups show the action and its subject. For example, after a
+  successful draft you might see `Drafted plan Support parentheses`, then
+  `Updated section Implementation details`. Select a call and press Enter
+  to see the registered tool name. In the browser, expand the card to see
+  the same identifier.
 - **Live Bash output** shows up to five recent lines under the command.
   Click the command or its output to follow the retained stream in Results.
   Scroll up or press Home to pause following. End resumes it. A successful

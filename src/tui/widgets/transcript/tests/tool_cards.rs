@@ -357,6 +357,178 @@ fn execution_group_summary_uses_tool_card_style() {
     assert_eq!(background, theme::palette().tool_block);
 }
 
+fn label_activity(name: &str, arguments: &str, status: ToolStatus) -> ToolActivity {
+    let now = std::time::Instant::now();
+    ToolActivity {
+        id: format!("call-{name}"),
+        name: name.into(),
+        arguments: arguments.into(),
+        delegated_model: None,
+        tool_result: None,
+        status,
+        result: None,
+        diff: None,
+        started_at: now,
+        finished_at: (status != ToolStatus::Running).then_some(now),
+        timing: Default::default(),
+    }
+}
+
+#[test]
+fn plan_tool_chat_distinguishes_drafting_and_follow_up_actions() {
+    let tools = [
+        (
+            "plan_replace_draft",
+            r#"{"episode_action":"new_topic","title":"Support parentheses","tasks":[{"text":"Extend parser"}]}"#,
+            "Drafted plan Support parentheses",
+        ),
+        (
+            "plan_patch_section",
+            r#"{"heading":"Implementation details","operation":"append","text":"Handle nesting"}"#,
+            "Updated section Implementation details",
+        ),
+        (
+            "plan_tasks",
+            r#"{"operation":"inspect"}"#,
+            "Inspected tasks",
+        ),
+        (
+            "plan_findings",
+            r#"{"operation":"add","issue":"Missing nesting limit"}"#,
+            "Recorded finding Missing nesting limit",
+        ),
+        (
+            "start_new_plan",
+            r#"{"summary":"Group terms"}"#,
+            "Offered new plan Group terms",
+        ),
+    ];
+    let mut group = execution_group(1, std::time::Instant::now(), Vec::new(), None);
+    for (name, args, expected) in tools {
+        let tool = label_activity(name, args, ToolStatus::Succeeded);
+        let row = rendered_text(transcript_lines_for_activity(&tool, 56)).join(" ");
+        assert!(row.contains(expected), "{row}");
+        assert!(!row.contains(name), "{row}");
+        assert_eq!(tool.name, name);
+        assert_eq!(tool.arguments, args);
+        group.tools.push(tool);
+        let (summary, _, _) = execution_group_summary(&group);
+        assert!(summary.starts_with("Plan · "), "{summary}");
+    }
+}
+
+#[test]
+fn plan_tool_chat_keeps_incomplete_work_and_unknown_tools_distinct() {
+    for status in [
+        ToolStatus::Running,
+        ToolStatus::Failed,
+        ToolStatus::Interrupted,
+    ] {
+        let tool = label_activity(
+            "plan_replace_draft",
+            r#"{"title":"Support parentheses"}"#,
+            status,
+        );
+        let row = rendered_text(transcript_lines_for_activity(&tool, 80)).join(" ");
+        assert!(row.contains("Support parentheses"), "{row}");
+        assert!(
+            !row.contains("Drafted plan") && !row.contains("plan_replace_draft"),
+            "{row}"
+        );
+    }
+    for (name, args, expected) in [
+        (
+            "plan_patch_section",
+            r#"{"operation":"remove","heading":"Approach"}"#,
+            "Removed section Approach",
+        ),
+        (
+            "plan_tasks",
+            r#"{"operation":"move_phase","phase":"Check","target":"Build"}"#,
+            "Moved phase Check",
+        ),
+        (
+            "plan_findings",
+            r#"{"operation":"resolve","finding":"Overflow"}"#,
+            "Resolved finding Overflow",
+        ),
+        ("plan_extension", "{}", "plan_extension"),
+        (
+            "mcp__team__plan_replace_draft",
+            "{}",
+            "mcp__team__plan_replace_draft",
+        ),
+    ] {
+        let tool = label_activity(name, args, ToolStatus::Succeeded);
+        let row = rendered_text(transcript_lines_for_activity(&tool, 80)).join(" ");
+        assert!(row.contains(expected), "{row}");
+    }
+}
+
+#[test]
+fn plan_tool_chat_shows_the_chat_title_instead_of_episode_metadata() {
+    let tool = label_activity(
+        "set_session_title",
+        r#"{"episode_action":"new_topic","title":"Test permission"}"#,
+        ToolStatus::Succeeded,
+    );
+    let row = rendered_text(transcript_lines_for_activity(&tool, 56)).join(" ");
+    assert!(row.contains("Chat title Test permission"), "{row}");
+    assert!(!row.contains("new_topic"), "{row}");
+}
+
+#[test]
+fn plan_tool_chat_uses_the_same_subject_in_screen_reader_mode() {
+    let tool = label_activity(
+        "plan_patch_section",
+        r#"{"heading":"Parser","operation":"append","text":"Avoid repeating the section"}"#,
+        ToolStatus::Succeeded,
+    );
+    let mut app = AppState::new("opencode", "test-model".into(), ".".into(), None);
+    app.modes.screen_reader_mode = true;
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    let text = rendered_text(transcript_lines(&app, 80)).join(" ");
+    assert!(text.contains("Tool Updated section"), "{text}");
+    assert!(text.contains("heading=Parser"), "{text}");
+    assert!(!text.contains("plan_patch_section"), "{text}");
+    assert!(!text.contains("Avoid repeating"), "{text}");
+}
+
+#[test]
+fn plan_tool_chat_preserves_group_priority_for_checks_and_edits() {
+    for (name, args, phase) in [
+        ("diagnostics", "{}", "Verify"),
+        ("write", r#"{"path":"parser.rs"}"#, "Edit"),
+    ] {
+        let group = execution_group(
+            1,
+            std::time::Instant::now(),
+            vec![
+                label_activity(
+                    "plan_tasks",
+                    r#"{"operation":"inspect"}"#,
+                    ToolStatus::Succeeded,
+                ),
+                label_activity(name, args, ToolStatus::Succeeded),
+            ],
+            None,
+        );
+        let (summary, _, _) = execution_group_summary(&group);
+        assert!(summary.starts_with(phase), "{summary}");
+    }
+}
+
+#[test]
+fn plan_tool_chat_keeps_permission_matching_on_the_original_identifier() {
+    let tool = label_activity("apply_patch", "{}", ToolStatus::Running);
+    let command = "apply_patch: src/parser.rs [workspace-write]";
+    assert!(tool_waits_for_permission(&tool, Some(command)));
+    let group = execution_group(1, std::time::Instant::now(), vec![tool], None);
+    let (summary, _, _) =
+        super::super::tool_card::execution_group_render_summary(&group, Some(command), 0);
+    assert_eq!(summary, "Awaiting permission for 1 tool · Apply patch");
+}
+
 #[test]
 fn execution_group_summary_reports_summarize_phase() {
     let now = std::time::Instant::now();

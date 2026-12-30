@@ -12,6 +12,7 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExecutionPhase {
     Inspect,
+    Plan,
     Run,
     Edit,
     Verify,
@@ -24,6 +25,7 @@ impl ExecutionPhase {
     const fn label(self) -> &'static str {
         match self {
             Self::Inspect => "Inspect",
+            Self::Plan => "Plan",
             Self::Run => "Run",
             Self::Edit => "Edit",
             Self::Verify => "Verify",
@@ -104,6 +106,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
     let mut has_edit = false;
     let mut has_command = false;
     let mut has_verify = false;
+    let mut has_plan = false;
     let mut all_summary = !group.tools.is_empty();
     let mut all_questions = !group.tools.is_empty();
     let mut changes = std::collections::BTreeMap::new();
@@ -116,6 +119,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         has_edit |=
             class.has_edit && (succeeded_call || matches!(activity.status, ToolStatus::Running));
         has_verify |= class.has_verify;
+        has_plan |= super::plan_action(&activity.name, "").is_some();
         has_command |= class.has_command;
         all_summary &= class.is_summary;
         all_questions &= activity.name == "question";
@@ -170,6 +174,8 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         ExecutionPhase::Recover
     } else if has_command {
         ExecutionPhase::Run
+    } else if has_plan {
+        ExecutionPhase::Plan
     } else if all_summary {
         ExecutionPhase::Summarize
     } else {
@@ -206,9 +212,7 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
         has_command: activity.name == "bash",
         has_edit: matches!(activity.name.as_str(), "edit" | "write") || activity.diff.is_some(),
         has_verify: matches!(activity.name.as_str(), "diagnostics"),
-        is_summary: activity.is_task_update()
-            || activity.name == "set_session_title"
-            || activity.name.starts_with("plan_"),
+        is_summary: activity.is_task_update() || activity.name == "set_session_title",
     };
 
     if activity.name == "bash"

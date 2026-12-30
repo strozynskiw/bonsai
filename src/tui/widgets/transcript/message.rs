@@ -543,14 +543,15 @@ fn render_linear_tool(
     } else {
         activity.status.label()
     };
-    let mut label = format!("Tool {}", tool_activity_display_name(activity));
+    let heading = ToolHeading::new(activity);
+    let mut label = format!("Tool {}", heading.label());
     if activity.name == "agent"
         && let Some(model) = activity.delegated_model_name()
     {
         label.push_str(&format!("  {model}"));
     }
     label.push_str(&format!(" ({status})"));
-    if let Some((key, value)) = primary_arg_value(&activity.arguments) {
+    if let Some((key, value)) = heading.argument() {
         label.push_str(&format!(": {key}={}", compact_text(&value, 96)));
     }
 

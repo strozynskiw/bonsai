@@ -233,7 +233,7 @@ pub(super) fn execution_group_render_summary(
         .tools
         .iter()
         .filter(|activity| tool_waits_for_permission(activity, permission_command))
-        .map(|activity| activity.name.as_str())
+        .map(|activity| builtin_label(&activity.name))
         .collect::<Vec<_>>();
     if waiting_names.is_empty() {
         return execution_group_summary_with_hidden(group, hidden_tools);
@@ -503,7 +503,8 @@ fn tool_activity_summary_spans(
         ToolStatus::Interrupted => "■",
     };
 
-    let display_name = tool_activity_display_name(activity);
+    let heading = ToolHeading::new(activity);
+    let display_name = heading.label();
     let mut spans: Vec<Span<'static>> = vec![
         Span::styled(
             glyph.to_string(),
@@ -578,7 +579,7 @@ fn tool_activity_summary_spans(
         arg_spans.push(Span::raw(" "));
         arg_spans.push(Span::styled(query, theme::body(theme::palette().user)));
         arg_spans.push(Span::styled(scope, theme::body(theme::palette().path)));
-    } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {
+    } else if let Some((key, text)) = heading.argument() {
         arg_spans.push(Span::raw(" ".to_string()));
         let text = if matches!(key.as_str(), "file_path" | "path") {
             crate::tui::widgets::text::path_suffix(&text.replace(['\n', '\t'], " "), budget)
@@ -1098,6 +1099,106 @@ impl CommandWorkflow {
     }
 }
 
+// These are display labels only. Permission matching and the detail view
+// continue to use the exact registered name, including for external tools.
+fn builtin_label(name: &str) -> &str {
+    match name {
+        "apply_patch" => "Apply patch",
+        "discover_tools" => "Find tools",
+        "goal_complete" => "Goal completion",
+        "memory_write" => "Write memory",
+        "project_info" => "Project info",
+        "read_docs" => "Read docs",
+        "read_region" => "Read region",
+        "read_symbol" => "Read symbol",
+        "set_session_title" => "Chat title",
+        "symbol_search" => "Find symbol",
+        _ => name,
+    }
+}
+
+// Both the regular and linear transcript need the operation and its subject.
+// Parsing the first argument of a draft can show episode_action or an entire
+// checklist. Decode just once here, leaving other tools' arguments lazy.
+#[derive(Debug)]
+pub(super) enum ToolHeading<'a> {
+    Plan {
+        label: &'static str,
+        subject: Option<(&'static str, String)>,
+    },
+    Other(&'a ToolActivity),
+}
+
+impl<'a> ToolHeading<'a> {
+    pub(super) fn new(activity: &'a ToolActivity) -> Self {
+        let name = activity.name.as_str();
+        if !name.starts_with("plan_") && name != "start_new_plan" {
+            return Self::Other(activity);
+        }
+        let args =
+            serde_json::from_str::<serde_json::Value>(&activity.arguments).unwrap_or_default();
+        let operation = args["operation"].as_str().unwrap_or_default();
+        let Some((action, completed, key)) = plan_action(name, operation) else {
+            return Self::Other(activity);
+        };
+        let label = if activity.status == ToolStatus::Succeeded {
+            completed
+        } else {
+            action
+        };
+        let subject = args[key].as_str().map(|text| (key, text.to_owned()));
+        Self::Plan { label, subject }
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Plan { label, .. } => (*label).to_owned(),
+            Self::Other(tool) => tool_activity_display_name(tool),
+        }
+    }
+
+    pub(super) fn argument(self) -> Option<(String, String)> {
+        match self {
+            Self::Plan { subject, .. } => subject.map(|(key, text)| (key.to_owned(), text)),
+            Self::Other(tool) if tool.name == "set_session_title" => {
+                let args = serde_json::from_str::<serde_json::Value>(&tool.arguments).ok()?;
+                Some(("title".into(), args["title"].as_str()?.into()))
+            }
+            Self::Other(tool) => primary_arg_value(&tool.arguments),
+        }
+    }
+}
+
+/// The requested action, its successful receipt, and the identifying operand.
+fn plan_action(name: &str, operation: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match (name, operation) {
+        ("plan_replace_draft", _) => ("Draft plan", "Drafted plan", "title"),
+        ("plan_patch_section", "remove") => ("Remove section", "Removed section", "heading"),
+        ("plan_patch_section", "move") => ("Move section", "Moved section", "heading"),
+        ("plan_patch_section" | "plan_set_section", _) => {
+            ("Update section", "Updated section", "heading")
+        }
+        ("plan_tasks", "inspect") => ("Inspect tasks", "Inspected tasks", ""),
+        ("plan_tasks", "insert") | ("plan_add_task", _) => ("Add task", "Added task", "text"),
+        ("plan_tasks", "update" | "configure") => ("Update task", "Updated task", "target"),
+        ("plan_tasks", "remove") => ("Remove task", "Removed task", "target"),
+        ("plan_tasks", "check") => ("Check off task", "Checked off task", "target"),
+        ("plan_tasks", "uncheck") => ("Reopen task", "Reopened task", "target"),
+        ("plan_tasks", "remove_phase") => ("Remove phase", "Removed phase", "phase"),
+        ("plan_tasks", "move_phase") => ("Move phase", "Moved phase", "phase"),
+        ("plan_tasks", _) => ("Plan tasks", "Plan tasks", "target"),
+        ("plan_findings", "add") => ("Record finding", "Recorded finding", "issue"),
+        ("plan_findings", "associate") => ("Link finding", "Linked finding", "finding"),
+        ("plan_findings", "resolve") => ("Resolve finding", "Resolved finding", "finding"),
+        ("plan_findings", _) => ("Plan findings", "Plan findings", "finding"),
+        ("plan_set_title", _) => ("Rename plan", "Renamed plan", "title"),
+        ("plan_add_phase", _) => ("Add phase", "Added phase", "name"),
+        // A successful offer may have been declined.
+        ("start_new_plan", _) => ("Offer new plan", "Offered new plan", "summary"),
+        _ => return None,
+    })
+}
+
 pub(super) fn tool_activity_display_name(activity: &ToolActivity) -> String {
     if activity.is_task_update() {
         return "Tasks".to_string();
@@ -1120,7 +1221,7 @@ pub(super) fn tool_activity_display_name(activity: &ToolActivity) -> String {
             return format!("agent:{subagent}");
         }
     }
-    activity.name.clone()
+    builtin_label(&activity.name).to_owned()
 }
 
 fn delegated_agent_model(activity: &ToolActivity) -> Option<&str> {

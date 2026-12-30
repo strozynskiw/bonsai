@@ -102,6 +102,38 @@ const labels = nodes => nodes.map(n => n.textContent);
   assert.equal(label(edit), 'Denied');
 }
 {
+  // Use the plan subject in chat. Keep wire names available for inspection.
+  const call = (name, args, status = 'succeeded') => renderTool({
+    kind: 'tool', key: 'p', name, status, args: JSON.stringify(args),
+  });
+  const title = card => card.all('span').find(node => node.className === 'name');
+  for (const [name, args, label, subject] of [
+    ['plan_patch_section', { heading: 'Precedence', text: 'Avoid leaking the full chapter' }, 'Plan section', 'Precedence'],
+    ['plan_tasks', { operation: 'insert', text: 'Parse parentheses' }, 'Plan tasks', 'Parse parentheses'],
+    ['plan_findings', { operation: 'resolve', finding: 'Empty group' }, 'Plan findings', 'Empty group'],
+    ['plan_findings', { operation: 'add', issue: 'Unary minus' }, 'Plan findings', 'Unary minus'],
+    ['plan_replace_draft', { title: 'Calendar' }, 'Plan', 'Calendar'],
+    ['plan_add_task', { text: 'Write tests', phase: 'Validation' }, 'Plan task', 'Write tests'],
+    ['plan_add_phase', { name: 'Validation' }, 'Plan phase', 'Validation'],
+    ['plan_tasks', { operation: 'move_phase', phase: 'Review', target: 'Design' }, 'Plan tasks', 'Review'],
+    ['start_new_plan', { summary: 'Dialog' }, 'New plan', 'Dialog'],
+    ['memory_write', { text: 'Private observation' }, 'Memory', ''],
+    ['plan_patch_section', { text: 'Unspecified section' }, 'Plan section', ''],
+    ['project_info', {}, 'Project info', ''],
+    ['discover_tools', {}, 'Find tools', ''],
+    ['apply_patch', {}, 'Apply patch', ''],
+    ['read_docs', {}, 'Read docs', ''],
+    ['symbol_search', {}, 'Symbol search', ''],
+  ]) {
+    const card = call(name, args, 'failed');
+    assert.equal(title(card).textContent, label);
+    assert.ok(card.children.slice(1).some(node => node.textContent === name));
+    assert.equal(card.all('span').find(n => n.className === 'subject').textContent, subject);
+    assert.equal(card.all('span').find(n => n.className === 'tool-state').textContent, 'Failed');
+  }
+  assert.equal(title(call('mcp__other__plan_tasks', { text: 'untrusted' })).textContent, 'mcp__other__plan_tasks');
+}
+{
   // A long MCP task shows the server's latest step until it ends.
   const step = tool => renderTool({ kind: 'tool', key: 't', args: '{}', ...tool }).all('span').find(n => n.className === 'command-tail')?.textContent;
   const build = { name: 'mcp__ci__build', status: 'running', output: 'Compiling 60%' };

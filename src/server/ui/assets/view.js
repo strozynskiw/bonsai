@@ -404,9 +404,23 @@ export function summarizeReads(tools) {
   return capitalize(parts.join(', ')) + (running ? '…' : '');
 }
 
-/** Tools that act on the chat itself. Their wire names say little to a reader. */
+/** Display names for built-ins. Preserve the exact names of extensions. */
 const TOOL_TITLES = {
+  __proto__: null,
   plan_replace_draft: 'Plan',
+  plan_patch_section: 'Plan section',
+  plan_set_section: 'Plan section',
+  plan_tasks: 'Plan tasks',
+  plan_add_task: 'Plan task',
+  plan_add_phase: 'Plan phase',
+  plan_findings: 'Plan findings',
+  apply_patch: 'Apply patch',
+  read_symbol: 'Read symbol',
+  read_region: 'Read region',
+  project_info: 'Project info',
+  discover_tools: 'Find tools',
+  read_docs: 'Read docs',
+  symbol_search: 'Symbol search',
   plan_set_title: 'Plan title',
   start_new_plan: 'New plan',
   set_session_title: 'Chat title',
@@ -611,8 +625,10 @@ function toolCard(style, title, description, state, duration) {
   subject.title = description ?? '';
   const status = el('span', 'tool-state', state);
   if (duration) status.append(el('span', 'tool-duration', duration));
-  summary.append(el('span', 'name', title), subject, status);
+  const label = TOOL_TITLES[title];
+  summary.append(el('span', 'name', label || title), subject, status);
   details.append(summary);
+  if (label) details.append(el('div', 'command-meta mono', title));
   return {details, summary, status};
 }
 
@@ -642,7 +658,7 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
   const tasks = taskTool(item);
   const {details, summary} = toolCard(
     item.status + (waiting ? ' waiting' : '') + (command ? ' command' : '') + (item.status === 'interrupted' ? ' failed' : ''),
-    command ? 'Terminal' : tasks ? 'Tasks' : TOOL_TITLES[item.name] ?? item.name,
+    command ? 'Terminal' : tasks ? 'Tasks' : item.name,
     taskNotice(item) || summarizeArgs(item),
     waiting ? 'Awaiting approval' : item.denied && !recorded ? 'Denied' : TOOL_STATUS[item.status] ?? item.status,
     !waiting && !item.denied && (command ? commandDuration([item.execution])
@@ -925,7 +941,9 @@ export function summarizeArgs(item) {
     return item.name === 'glob' ? text : [text, args.glob ?? args.include, args.type].filter(s => typeof s === 'string' && s).join(' · ');
   }
   const path = root ?? args.file_path;
-  const value = path ?? pattern ?? args.command ?? query ?? args.url ?? (Object.hasOwn(TOOL_TITLES, item.name) ? args.title : undefined);
+  const value = path ?? pattern ?? args.command ?? query ?? args.url ??
+    (item.name === 'plan_tasks' || item.name === 'plan_add_task' ? args.text ?? args.phase ?? args.target :
+      TOOL_TITLES[item.name] && (args.title ?? args.heading ?? args.issue ?? args.finding ?? args.summary ?? args.name));
   if (typeof value !== 'string') return '';
   if (path && item.name === 'read_symbol' && typeof query === 'string') return value + ' ' + query;
   if (path && READ_ONLY[item.name] === FILE_READ) return value + requestedLines(item.name, args);
