@@ -418,9 +418,11 @@ fn timeout_and_interrupt_cancel_then_reap_child_and_release_lock() {
     let fixture = Fixture::new();
     use nix::sys::signal::Signal;
     for signal in [None, Some(Signal::SIGINT), Some(Signal::SIGTERM)] {
-        fixture.configure("wait", if signal.is_some() { 10 } else { 2 });
+        // The reviewer timeout includes sandbox startup and the ACP handshake.
+        let timeout = if signal.is_some() { 10 } else { 5 };
+        fixture.configure("wait", timeout);
         let code = fixture.preview();
-        let child = fixture
+        let mut child = fixture
             .command(Some(&code))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -431,9 +433,13 @@ fn timeout_and_interrupt_cancel_then_reap_child_and_release_lock() {
             if let Some(dir) = fixture.scratch() {
                 break dir;
             }
+            if child.try_wait().unwrap().is_some() {
+                let text = output(child.wait_with_output().unwrap(), false);
+                panic!("reviewer exited before readiness ({signal:?}): {text}");
+            }
             assert!(
-                start.elapsed() < Duration::from_secs(4),
-                "reviewer never started"
+                start.elapsed() < Duration::from_secs(10),
+                "reviewer never started ({signal:?})"
             );
             std::thread::sleep(Duration::from_millis(10));
         };
@@ -448,6 +454,9 @@ fn timeout_and_interrupt_cancel_then_reap_child_and_release_lock() {
             let text = fs::read_to_string(scratch.join(&fixture.marker)).unwrap();
             nix::unistd::Pid::from_raw(text.trim().parse().unwrap())
         };
+        // The scratch tree is removed shortly after session/cancel. Keep the
+        // peer's receipt open so checking it does not race that cleanup.
+        let receipt = fs::File::open(scratch.join(format!("{}.cancel", fixture.marker))).unwrap();
         if let Some(signal) = signal {
             assert!(
                 fixture
@@ -456,11 +465,15 @@ fn timeout_and_interrupt_cancel_then_reap_child_and_release_lock() {
             );
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(child.id() as i32), signal).unwrap();
         }
-        let cancelled = scratch.join(format!("{}.cancel", fixture.marker));
-        while !cancelled.exists() && start.elapsed() < Duration::from_secs(4) {
+        let finish = Instant::now();
+        let limit = Duration::from_secs(if signal.is_some() { 4 } else { timeout + 2 });
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                finish.elapsed() < limit,
+                "reviewer did not exit ({signal:?})"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(cancelled.exists(), "missing session/cancel notification");
         let text = output(child.wait_with_output().unwrap(), false);
         assert!(
             text.contains(if signal.is_some() {
@@ -471,6 +484,11 @@ fn timeout_and_interrupt_cancel_then_reap_child_and_release_lock() {
             "{text}"
         );
         assert!(!scratch.exists());
+        assert_eq!(
+            std::io::read_to_string(receipt).unwrap(),
+            "cancelled\n",
+            "missing session/cancel notification"
+        );
         // launchd reaps the killed descendant, which can take a moment.
         #[cfg(target_os = "macos")]
         {

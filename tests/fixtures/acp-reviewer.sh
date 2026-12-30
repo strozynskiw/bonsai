@@ -63,6 +63,8 @@ for name in fs/read_text_file fs/write_text_file terminal/create; do
 done
 case "$1" in
     wait|pause)
+        # Publish the receipt file before signaling readiness.
+        if test "$1" = wait; then : > "$4.cancel"; fi
         sleep 30 &
         echo "$!" > "$4"
         if test "$1" = wait; then
