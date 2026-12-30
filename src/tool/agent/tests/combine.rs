@@ -1225,6 +1225,8 @@ async fn package_batch_keeps_unrelated_plan_details_out_of_follow_up_context() {
         .map(|id| {
             let path = "crates/api/Cargo.toml";
             let mut job = planned(id, &[], vec![read(path)]);
+            job.text
+                .push_str("\nReport whether cargo test --offline -p shop-api was run.");
             job.files = vec![path.into()];
             job
         })
@@ -1261,6 +1263,18 @@ async fn package_batch_keeps_unrelated_plan_details_out_of_follow_up_context() {
         assert!(!messages.contains(marker), "parent retained {marker}");
         for request in project.script.requests.lock().unwrap().values() {
             assert!(!request.contains(marker), "worker received {marker}");
+        }
+    }
+    {
+        let requests = project.script.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.values() {
+            assert!(request.contains("Shell and Git are unavailable"));
+            assert!(request.contains("Report whether cargo test --offline -p shop-api was run."));
+            assert!(request.contains("cargo test -p shop-api -p shop-cli -p shop-web"));
+            assert!(request.contains("Bonsai will attempt package checks on the combined change."));
+            assert!(!request.contains("While you work, check only these packages"));
+            assert!(!request.contains("Bonsai runs the project's checks on the combined result"));
         }
     }
     let saved = store.lock().await;

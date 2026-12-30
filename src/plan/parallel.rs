@@ -175,7 +175,7 @@ impl PlanDoc {
                         &id,
                         focus
                             .filter(|_| !across)
-                            .and_then(|focus| focus.advice(&task.files)),
+                            .and_then(|focus| focus.batch_reference(&task.files)),
                         request,
                         shared,
                         &findings,
@@ -270,9 +270,8 @@ can and say what is missing.\n",
         ));
     }
     if let Some(check) = check {
-        text.push_str(&format!(
-            "{check} Bonsai runs the project's checks on the combined result where they can be limited to these packages.\n"
-        ));
+        text.push_str(&check);
+        text.push('\n');
     }
     if let Some(request) = request {
         text.push_str(&format!(
@@ -615,7 +614,7 @@ mod tests {
         let tasks = plan.parallel_tasks_in(Some(&focus), None).unwrap();
         assert!(
             tasks[0].prompt.contains(
-                "check only these packages: `cargo test -p shop-web`. Bonsai runs the project's"
+                "Files in shop-web. The targeted check is `cargo test -p shop-web` (reference only)."
             ),
             "{}",
             tasks[0].prompt

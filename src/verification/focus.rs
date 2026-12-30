@@ -89,6 +89,19 @@ impl Focus {
         ))
     }
 
+    /// A parallel task may get a file-only checkout. Keep its exact test
+    /// target for reporting. The checkout decides who can run the checks.
+    pub(crate) fn batch_reference(&self, files: &[String]) -> Option<String> {
+        let reached = self.reached(files)?;
+        let owners = names(&reached.changed).join(", ");
+        Some(match self.command(&reached) {
+            Some(command) => {
+                format!("Files in {owners}. The targeted check is `{command}` (reference only).")
+            }
+            None => format!("Files in {owners}."),
+        })
+    }
+
     fn reached(&self, files: &[String]) -> Option<Reached<'_>> {
         let Affected::Packages {
             changed,
@@ -193,6 +206,25 @@ mod tests {
                 .unwrap(),
             "These files belong to: shop-web. No other package uses that. While you work, check \
              only these packages."
+        );
+    }
+
+    #[test]
+    fn package_batch_reference_preserves_flags_and_skips_unknown_commands() {
+        let root = shop();
+        let paths = files(&["crates/api/**"]);
+        let cargo = focus(root.path(), Some("cargo test --locked --workspace"));
+        assert_eq!(
+            cargo.batch_reference(&paths).as_deref(),
+            Some(
+                "Files in shop-api. The targeted check is `cargo test --locked -p shop-api -p shop-cli -p shop-web` (reference only)."
+            )
+        );
+        assert_eq!(cargo.batch_reference(&files(&["Cargo.lock"])), None);
+        let custom = focus(root.path(), Some("just test"));
+        assert_eq!(
+            custom.batch_reference(&paths).as_deref(),
+            Some("Files in shop-api.")
         );
     }
 
