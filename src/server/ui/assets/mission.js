@@ -10,13 +10,16 @@ import { axis, track } from './run-timeline.js';
 import { button, leaveGuard, selectField, liveRegion, navigationKey, verticalStep } from './dom.js';
 import { strayCommand } from './palette.js';
 import { resizeMessageInput } from './chat.js';
+import { renderMarkdown } from './markdown.js';
 import { effortLabel, isOffered } from './models.js';
-import { el, formatCost, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, verificationSummary } from './view.js';
+import { lastResult, nextSteps } from './outcomes.js';
+import { diffCounts, el, formatCost, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, verificationSummary } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited']);
 const BRIEFS_KEY = 'bonsai.briefs';
 const BRIEFS_KEPT = 100;
+const FILES_SHOWN = 8;
 const VIEW_KEY = 'bonsai.mission';
 export const LEVEL_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 const LEVELS = Object.keys(LEVEL_LABELS);
@@ -807,6 +810,8 @@ export class MissionView {
       try {
         const snap = await this.hooks.tail(s.id);
         if (key !== this.logKey) return;
+        const result = !s.working && card.column !== 'needs' && lastResult(snap);
+        if (result && this.#result(s, result)) return;
         const lines = [];
         for (const {type,data} of snap.transcript ?? []) {
           if (type === 'tool_activity' || type === 'execution_group') {
@@ -815,9 +820,7 @@ export class MissionView {
               if (name !== 'discover_tools') lines.push([(name === 'bash' ? '$' : name) + ' ' + summarizeArgs({ name, args: tool.arguments }),
                 status === 'succeeded' ? '' : TOOL_STATUS[status]]);
             }
-          } else if (type === 'assistant_message' && data.text) lines.push([data.text.replace(/(^|[^`\\])`([^`\n]+)`(?!`)/g, '$1$2'), 'Bonsai']);
-          else if (type === 'completion_report') lines.push(['Run ' + data.status, '']);
-          else if (type === 'user_message') lines.push(['Task received', '']);
+          } else if (type === 'assistant_message' && data.text) lines.push([data.text.replaceAll('`', ''), 'Bonsai']);
         }
         if (!lines.length) return;
         this.log.append(el('h2', '', 'Recent activity'));
@@ -832,7 +835,48 @@ export class MissionView {
     }, 140);
   }
 
-  /** @param {Card} card */
+  /** What the latest turn left behind: what needs attention, its answer
+   * and its files. Says whether there was anything to show. */
+  #result(summary, result) {
+    const section = title => {
+      const node = el('section', 'mission-result');
+      node.append(el('h2', '', title));
+      this.log.append(node);
+      return node;
+    };
+    const steps = nextSteps(result);
+    if (steps.length) {
+      const list = el('ul');
+      list.append(...steps.map(step => el('li', '', step)));
+      section('Needs attention').append(list);
+    }
+    if (result.answer) {
+      const answer = el('div', 'mission-answer md');
+      answer.append(renderMarkdown(result.answer));
+      section('Last answer').append(answer);
+    }
+    const { files } = result;
+    if (files.length) {
+      const node = section('Changed files');
+      const list = el('ul', 'mission-files');
+      for (const file of files.slice(0, FILES_SHOWN)) {
+        const row = el('li');
+        row.append(el('span', 'mono', file.path));
+        // A file changed by a command has no counted lines.
+        if (file.added_lines + file.removed_lines > 0) row.append(diffCounts(file.added_lines, file.removed_lines));
+        list.append(row);
+      }
+      if (files.length > FILES_SHOWN) list.append(el('li', 'meta', `+${files.length - FILES_SHOWN} more`));
+      node.append(list);
+      // Work in a worktree already has this button beside its other actions.
+      if (!landable(summary)) node.append(button('Review changes', () => this.hooks.review(summary.id), 'card-cancel'));
+    }
+    return steps.length > 0 || !!result.answer || files.length > 0;
+  }
+
+  /** The board shows whole cards. Beside a list, the detail leaves out what the
+   * selected row already says: the age, the state and the checks.
+   * @param {Card} card */
   #card(card, now, detail = false) {
     const { summary } = card;
     const node = el('article', `card${card.column === 'needs' ? ' attention' : ''}`);
@@ -845,10 +889,11 @@ export class MissionView {
     open.dataset.cardAction = 'open';
     const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
     const head = el('div', 'card-head');
-    head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)));
-    // The request itself follows below, so its kind needs no second label.
-    if (!detail || card.column !== 'needs' || summary.peer) head.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
+    if (!detail) head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`));
+    head.append(el(detail ? 'h2' : 'span', 'card-title', sessionTitle(summary)));
+    if (!detail) head.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     if (detail) {
+      node.setAttribute('aria-label', sessionTitle(summary));
       open.textContent = 'Open chat';
       node.append(head);
     } else open.append(head);
@@ -873,9 +918,9 @@ export class MissionView {
     }
     if (summary.worktree) body.append(el('p', 'card-worktree', landable(summary) ? `${summary.worktree.combined ? 'Combined result' : 'Unmerged worktree'} · inspect changes` : 'In its own worktree'));
     else if (landedLabel(summary.landed)) body.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
-    const activity = cardActivity(card);
+    const activity = !detail && cardActivity(card);
     if (activity) body.append(el('p', 'card-activity mono', activity));
-    const evidence = !card.queued && cardVerification(summary);
+    const evidence = !detail && !card.queued && cardVerification(summary);
     if (evidence) {
       const badge = el('p', `verification ${evidence.tone}`, evidence.label);
       badge.title = `Last run · ${evidence.detail}`;

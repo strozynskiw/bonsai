@@ -21,24 +21,47 @@ export function resultFacts(row) {
     row.caveats && count(row.caveats, 'caveat')].filter(Boolean).join(' · ');
 }
 
-// Fetch excerpts only when expanded, only in the owning workspace. Do not mix
-// the previous turn's output with a failure that occurred before a reply.
-export function resultDetails(snapshot, expected, title) {
+/** The latest turn once it has finished, or null while newer work is under way.
+ * Do not mix the previous turn's output with a failure that occurred before a reply. */
+export function lastResult(snapshot) {
   const items = snapshot.transcript ?? [];
   const end = items.findLastIndex(i => i.type === 'completion_report');
   const report = items[end]?.data;
-  if (!report || report.status !== expected || snapshot.state === 'running' ||
-      items.slice(end + 1).some(i => i.type.startsWith('user_'))) return { lines: ['Result changed. Open chat for details.'] };
+  if (!report || snapshot.state === 'running' || items.slice(end + 1).some(i => i.type.startsWith('user_'))) return null;
   const turn = items.slice(0,end);
   const start = turn.findLastIndex(i => i.type === 'completion_report' || i.type.startsWith('user_'));
   const work = turn.slice(start + 1);
-  const error = work.findLast(i => i.type === 'error')?.data?.error;
-  const answer = work.findLast(i => i.type === 'assistant_message')?.data?.text;
-  const todo = snapshot.todos?.find(t => t.status === 'in_progress') ?? snapshot.todos?.find(t => t.status === 'pending');
-  const files = report.changed_files ?? [];
-  const request = expected !== 'completed' && turn[start]?.type.startsWith('user_') && compact(turn[start].data?.text);
+  return {
+    report,
+    request: turn[start]?.type.startsWith('user_') ? turn[start].data?.text : null,
+    error: work.findLast(i => i.type === 'error')?.data?.error,
+    answer: work.findLast(i => i.type === 'assistant_message')?.data?.text,
+    files: report.changed_files ?? [],
+    todo: snapshot.todos?.find(t => t.status === 'in_progress') ?? snapshot.todos?.find(t => t.status === 'pending'),
+  };
+}
+
+const errorText = error => error && (failureHint(error.detail) || compact(error.detail || error.title));
+
+/** What is left to do after a turn, most urgent first. */
+export function nextSteps({ report, error, todo }) {
+  const checks = (report.verification?.checks ?? []).filter(c => c.status !== 'passed').slice(0,3);
+  return [
+    errorText(error),
+    ...checks.map(c => compact(c.name || c.command || 'Check') + ' · ' + c.status),
+    ...(report.caveats ?? []).slice(0,3).map(compact),
+    todo && 'Next task · ' + compact(todo.content),
+  ].filter(Boolean);
+}
+
+// Fetch excerpts only when expanded, only in the owning workspace.
+export function resultDetails(snapshot, expected, title) {
+  const result = lastResult(snapshot);
+  if (result?.report.status !== expected) return { lines: ['Result changed. Open chat for details.'] };
+  const { report, error, answer, todo, files } = result;
+  const request = expected !== 'completed' && compact(result.request);
   const lines = [
-    error && (failureHint(error.detail) || compact(error.detail || error.title)),
+    errorText(error),
     ...(report.caveats ?? []).slice(0,3).map(compact),
     request !== title && request,
     compact(answer),

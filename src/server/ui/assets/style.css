@@ -321,8 +321,15 @@ option { background: var(--surface); color: var(--text); }
 .menu { position: absolute; z-index: 5; top: 100%; left: 0; width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 48px var(--shadow); }
 .menu button { display: block; width: 100%; min-height: 36px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--text-2); text-align: left; font-size: var(--type-small); cursor: pointer; }
 .menu button:hover { background: var(--surface-active); color: var(--text); }
+/* One row at every width: the title gives way first. A connection problem adds its own row. */
+.topbar:has(#conn:empty) { flex-wrap: nowrap; }
 @media (max-width: 1000px) {
   .ctx-word, .shell:not(.home) #usage { display: none; }
+  /* An open chat keeps its panels and context here. Other tools move into Chat options. */
+  .topbar:has(#chat-menu:not([hidden])) :is(#find-open, #settings-open, #palette-open),
+  .topbar:has(#find-open[hidden]) #chat-search,
+  .topbar:has(#settings-open[hidden]) #chat-settings { display: none; }
+  .chat-shortcuts { display: block; border-block: 1px solid var(--hairline); margin-block: 4px; padding-block: 4px; }
 }
 @media (max-width: 1100px) {
   .brand span, .topbar #session-detail { display: none; }
@@ -1282,17 +1289,25 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .mission-scroll { overflow: auto; overscroll-behavior: contain; }
 .mission-inspect { min-width: 0; padding: 24px clamp(20px,4cqw,52px); }
 .mission-info .card { position: relative; display: flex; flex-direction: column; gap: 12px; padding: 0; border: none; background: transparent; }
-.mission-info .card-head { display: flex; flex-wrap: wrap; padding-right: 112px; min-height: 36px; }
-.mission-info .card-title { font-size: 1.3rem; line-height: 1.3; letter-spacing: -.025em; }
+.mission-info .card-head { padding-right: 112px; min-height: 36px; }
+.mission-info .card-title { margin: 0; font-weight: 550; font-size: 1.3rem; line-height: 1.3; letter-spacing: -.025em; }
 .mission-info .card-open { position: absolute; right: 0; top: 0; width: auto; border: 1px solid var(--border); font-size: var(--type-small); padding: 7px 12px; }
-.mission-info .card-activity { font: var(--type-body)/1.55 var(--sans); }
 .mission-info .card-foot { justify-content: start; gap: 16px; }
-.mission-info .card-cancel { align-self: start; border: 1px solid var(--border); border-radius: 8px; font-size: var(--type-small); color: var(--text); }
+:is(.mission-info, .mission-result) .card-cancel { align-self: start; border: 1px solid var(--border); border-radius: 8px; font-size: var(--type-small); color: var(--text); }
 .mission-info .card-held { padding: 0; }
 .mission-log:not(:empty) { border-top: 1px solid var(--hairline); margin-top: 24px; padding-top: 18px; }
 .mission-log h2 { margin: 0 0 10px; font-size: var(--type-small); font-weight: 600; }
 .mission-log > div { display: flex; align-items: baseline; gap: 10px; justify-content: space-between; font-size: var(--type-small); padding: 5px 0; color: var(--text-2); }
-.mission-log span:first-child { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mission-log > div > span:first-child { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mission-result + .mission-result { margin-top: 20px; }
+.mission-result > ul { margin: 0; padding: 0; list-style: none; font-size: var(--type-small); color: var(--text-2); }
+.mission-result > ul > li { padding: 3px 0; overflow-wrap: anywhere; }
+.mission-result .card-cancel { display: inline-block; margin-top: 10px; }
+.mission-files li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.mission-files .mono { font-size: var(--type-meta); }
+.mission-files li > :last-child:not(:first-child) { flex: none; }
+/* Only an answer long enough to reach the fade is cut. The chat holds the rest. */
+.mission-answer { max-height: 24em; overflow: hidden; font-size: var(--type-small); line-height: 1.55; mask-image: linear-gradient(#000 20em, transparent 24em); }
 .mission-pick, .run-axis { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; background: none; width: 100%; padding: 10px 12px; font-size: var(--type-small); text-align: left; border: none; border-radius: 8px; }
 .mission-pick { cursor: pointer; }
 .mission-pick:hover { background: var(--surface); }
@@ -1312,12 +1327,16 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .mission:not([data-view=board]) .prompt.inbox-card { padding: 18px; background: var(--surface); border-color: var(--hairline); gap: 14px; }
 .mission:not([data-view=board]) .prompt.inbox-card .actions .button { flex: 0 1 auto; }
 .mission:not([data-view=board]) .inbox-source { display: none; }
+/* The selected row beside the detail already shows the title. */
+@container mission (min-width: 641px) {
+  .mission[data-view=desk] .mission-info .card { padding-right: 112px; min-height: 36px; }
+  .mission[data-view=desk] .mission-info .card-head { display: none; }
+}
 .mission-inspect:has(.inbox-status:not([hidden])) { min-height: 60px; }
 .mission[data-view=timeline] .mission-inspect { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 18px 32px; }
 .mission[data-view=timeline] .mission-inspect .inbox { margin: 0; }
 .mission[data-view=timeline] .mission-log { margin: 0; }
 .mission[data-view=timeline] .inbox:not([hidden]) + .mission-log { grid-column: 1/-1; }
-.mission-info .card-head .dot { display: none; }
 .mission[data-view=board] .mission-scroll { display: flex; align-items: start; gap: 18px; padding: 20px; }
 .mission[data-view=board] .mission-inspect { order: -1; flex: 0 0 clamp(230px,32%,385px); padding: 0; }
 .mission[data-view=board] .mission-inspect:has(.inbox[hidden]) { display: none; }
@@ -1649,23 +1668,18 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .pref-line { padding: 0 0 8px; row-gap: 4px; }
   .shell { grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { display: none; }
-  .shell .topbar { gap: 0 2px; padding: 4px 10px 6px; }
+  .shell .topbar { flex-wrap: wrap; gap: 0 2px; padding: 4px 10px 6px; }
   .topbar .spacer, .topbar #usage { display: none; }
   .shell.home #session-title { border: 0; padding: 0; font-size: var(--type-body); }
   .topbar :is(.brand, .panel-open, #needs-you) { height: 44px; min-width: 44px; }
   .topbar #session-title { flex: 1 1 5ch; max-width: none; }
-  /* Keep the title, panels and context in one row. Other tools move into Chat options. */
   .shell .topbar:has(#chat-menu:not([hidden])) { padding: 4px 6px; min-height: 52px; gap: 0; }
-  .topbar:has(#chat-menu:not([hidden])) :is(#find-open, #settings-open, #palette-open),
-  .topbar:has(#find-open[hidden]) #chat-search,
-  .topbar:has(#settings-open[hidden]) #chat-settings { display: none; }
   .topbar:has(#chat-menu:not([hidden])) #session-title { flex: 1 1 0; padding-inline: 5px; }
   .topbar #chat-menu { order: 2; }
   .topbar #chat-menu-open { font-size: 1.25rem; }
   .topbar #ctx-meter { flex-direction: column-reverse; gap: 2px; min-width: 44px; height: 44px; justify-content: center; padding-inline: 6px; font-size: var(--type-meta); }
   .topbar #ctx-share { text-align: center; }
   .menu { position: fixed; inset: 52px 10px auto auto; max-height: calc(100dvh - 64px); overflow-y: auto; }
-  .chat-shortcuts { display: block; border-block: 1px solid var(--hairline); margin-block: 4px; padding-block: 4px; }
   .topbar .ctx-bar { width: 28px; height: 3px; }
   .topbar #ctx-share:empty { display: none; }
   .topbar #ctx-meter:has(#ctx-share:empty) .ctx-word { display: inline; }
