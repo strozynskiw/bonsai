@@ -719,6 +719,15 @@ impl SubagentRunner {
         subtask_id
     }
 
+    /// Reject a fully spent share before opening a checkout or admitting a run.
+    pub(super) fn check_allowance(budget: crate::run_budget::ChildBudget) -> Result<()> {
+        anyhow::ensure!(
+            budget.billed_tokens != Some(0) && budget.cost_micros != Some(0),
+            "No session token or cost allowance remains for this subagent"
+        );
+        Ok(())
+    }
+
     async fn run_registered(
         &self,
         mut spec: SubagentRunSpec,
@@ -744,11 +753,8 @@ impl SubagentRunner {
 
         // These set-up failures happen before any model request, so no usage was
         // incurred; report zero-but-priced usage so absorbing it stays a no-op.
-        if child_budget.billed_tokens == Some(0) || child_budget.cost_micros == Some(0) {
-            return Self::fail_setup(
-                &guard,
-                anyhow::anyhow!("No session token or cost allowance remains for this subagent"),
-            );
+        if let Err(error) = Self::check_allowance(child_budget) {
+            return Self::fail_setup(&guard, error);
         }
         let tools = match self.scoped_run_tools(&spec.registry) {
             Ok(tools) => tools,

@@ -740,6 +740,67 @@ async fn every_worktree_gets_its_own_database_port_and_build_folder() {
 }
 
 #[tokio::test]
+async fn batch_skips_worktree_setup_when_a_writer_has_no_allowance() {
+    use crate::run_budget::ChildBudget;
+
+    for (budget, requests) in [
+        // The first task consumes all 12 tokens in one response. The
+        // independent writer must see the remainder, not the initial limit.
+        (
+            ChildBudget {
+                billed_tokens: Some(12),
+                width: Some(1),
+                ..Default::default()
+            },
+            1,
+        ),
+        (
+            ChildBudget {
+                cost_micros: Some(0),
+                ..Default::default()
+            },
+            0,
+        ),
+    ] {
+        let project = Project::new("[worktree]\nsetup = [\"false\"]\n").await;
+        let tasks = [
+            task("inspect", "explore", &[], vec![]),
+            task("change", "writer", &[], vec![]),
+            task("review", "explore", &["change"], vec![]),
+        ];
+        let context =
+            crate::tool::ToolExecutionContext::new("batch".into(), project.notices.clone())
+                .with_child_budget(budget);
+        let output = project
+            .agent
+            .execute_with_context(json!({ "tasks": tasks }), context)
+            .await
+            .unwrap();
+        let ToolOutput::TextWithUsage {
+            text,
+            status,
+            usage_turns,
+            workspace_effect,
+            ..
+        } = output
+        else {
+            panic!("a batch reports its text and usage");
+        };
+        assert_eq!(status, ToolExecutionStatus::Failed);
+        assert!(
+            text.contains("## change · writer · failed\n\nNo session token or cost allowance"),
+            "{text}"
+        );
+        assert!(text.contains("## review · explore · skipped"), "{text}");
+        assert_eq!(usage_turns.len(), requests);
+        assert_eq!(project.script.requests.lock().unwrap().len(), requests);
+        assert_eq!(workspace_effect, ToolWorkspaceEffect::NoMutation);
+        let notices = project.notices.0.lock().unwrap().join("\n");
+        assert!(!notices.contains("Setting up worktrees"), "{notices}");
+    }
+}
+
+#[tokio::test]
 async fn a_task_never_starts_in_a_worktree_that_is_not_set_up() {
     let project =
         Project::new("[worktree]\nsetup = [\"echo no registry >&2; exit 3\", \"touch never\"]\n")

@@ -823,6 +823,11 @@ async fn run_in_checkout(
     share: ChildBudget,
     observer: Option<SharedSink>,
 ) -> (TaskEnd, Option<PathBuf>) {
+    // An earlier response can exhaust a waiting task's share. Its setup
+    // commands can take minutes and ask for approval even without a model.
+    if let Err(error) = SubagentRunner::check_allowance(share) {
+        return (TaskEnd::not_started(Outcome::of(Err(error), &stop)), None);
+    }
     let PlacedTask {
         placement,
         results,
