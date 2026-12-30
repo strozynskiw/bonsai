@@ -416,6 +416,26 @@ pub(super) enum ShellError {
     Failed(String),
 }
 
+/// Use the same scoped command for a combined check and a file-only
+/// worker's report. A custom profile has no safe automatic substitute.
+pub(super) fn package_command(
+    scope: &crate::packages::PackageScope,
+    profile: &crate::verification::VerificationProfile,
+) -> Result<String, &'static str> {
+    use crate::verification::{VerificationKind, plain_cargo_test};
+
+    let [test] = profile.checks(VerificationKind::Test) else {
+        return Err("No single Cargo test profile could be narrowed.");
+    };
+    let mut command = plain_cargo_test(&test.command)
+        .ok_or("The configured test command cannot be limited to these packages.")?;
+    for package in &scope.tests {
+        command.push_str(" -p ");
+        command.push_str(package);
+    }
+    Ok(command)
+}
+
 impl Shell {
     /// Label the current command without changing its authorization or arguments.
     pub(super) fn set_check_position(&mut self, label: &str, position: usize, total: usize) {
@@ -432,8 +452,6 @@ impl Shell {
         root: &Path,
         profile: &crate::verification::VerificationProfile,
     ) -> (Vec<CheckoutCheck>, String, Vec<usize>) {
-        use crate::verification::{FinalResult, VerificationKind, plain_cargo_test};
-
         let mut note = format!(
             "Partial verification for {}. Full workspace checks were not run.",
             scope.tests.join(", ")
@@ -442,18 +460,14 @@ impl Shell {
             note.push_str(&format!(" Skipped package tests. {error:#}"));
             return (Vec::new(), note, Vec::new());
         }
-        let [test] = profile.checks(VerificationKind::Test) else {
-            note.push_str(" No single Cargo test profile could be narrowed.");
-            return (Vec::new(), note, Vec::new());
+        let command = match package_command(scope, profile) {
+            Ok(command) => command,
+            Err(reason) => {
+                note.push(' ');
+                note.push_str(reason);
+                return (Vec::new(), note, Vec::new());
+            }
         };
-        let Some(mut command) = plain_cargo_test(&test.command) else {
-            note.push_str(" The configured test command cannot be limited to these packages.");
-            return (Vec::new(), note, Vec::new());
-        };
-        for package in &scope.tests {
-            command.push_str(" -p ");
-            command.push_str(package);
-        }
         let check = PassedCheck {
             command,
             folder: PathBuf::new(),

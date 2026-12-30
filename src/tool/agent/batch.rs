@@ -507,42 +507,12 @@ impl AgentTool {
                 results
             };
         let sites = self.prepare_checkouts(&mut tasks, results).await?;
-        if results == Results::AcrossRepositories {
-            for task in &mut tasks {
-                if sites
-                    .get(&task.folder)
-                    .is_some_and(|grounds| grounds.base.packages.tasks.contains_key(&task.id))
-                {
-                    continue;
-                }
-                task.spec.task.push_str(
-                    "\n\nThis plan spans repositories. Each change is reviewed separately. \
-Run the checks for your own change and report any cross-repository checks still needed.",
-                );
-            }
-            // Resolve profiles only after every named repository passed trust.
-            for (folder, grounds) in &sites {
-                let Some(focus) =
-                    crate::verification::Focus::load(&grounds.root, grounds.host.verification())
-                        .await
-                else {
-                    continue;
-                };
-                for task in tasks.iter_mut().filter(|task| {
-                    task.folder == *folder && !grounds.base.packages.tasks.contains_key(&task.id)
-                }) {
-                    if let Some(advice) =
-                        task.paths.as_deref().and_then(|paths| focus.advice(paths))
-                    {
-                        let _ = write!(task.spec.task, "\n\n{advice}");
-                    }
-                }
-            }
-        }
+        // Every named repository has passed trust. Its baseline already
+        // resolved its package graph and each worker's approved scope.
+        let mut profiles = BTreeMap::new();
         for task in &mut tasks {
-            if let Some(scope) = sites
-                .get(&task.folder)
-                .and_then(|grounds| grounds.base.packages.tasks.get(&task.id))
+            if let Some((folder, grounds)) = sites.get_key_value(&task.folder)
+                && let Some(scope) = grounds.base.packages.tasks.get(&task.id)
             {
                 // A shell or Git command can reach the original checkout and
                 // objects outside a sparse working tree even when read-only.
@@ -573,11 +543,33 @@ are unavailable. Report outstanding checks instead of attempting to run them.",
                 } else {
                     "Each change needs separate review and package checks."
                 };
+                // Single-repository plans already include their target.
+                let command = if results == Results::AcrossRepositories {
+                    let profile = profiles.entry(folder).or_insert_with(|| {
+                        crate::verification::VerificationProfile::resolve(
+                            &grounds.root,
+                            grounds.host.verification(),
+                        )
+                    });
+                    super::checkouts::package_command(scope, profile).ok()
+                } else {
+                    None
+                };
+                let target = match command {
+                    Some(command) => {
+                        format!("The targeted check is `{command}` (reference only).")
+                    }
+                    None => format!("Affected packages: {}.", scope.tests.join(", ")),
+                };
                 let _ = write!(
                     task.spec.task,
-                    "\n\nPackage checkout. Affected packages: {}. Their dependencies are also present. \
-{verification} Do not claim the whole workspace was checked.",
-                    scope.tests.join(", ")
+                    "\n\nPackage checkout. {target} Their dependencies are also present. \
+{verification} Do not claim the whole workspace was checked."
+                );
+            } else if results == Results::AcrossRepositories {
+                task.spec.task.push_str(
+                    "\n\nThis plan spans repositories. Each change is reviewed separately. \
+Run the checks for your own change and report any cross-repository checks still needed.",
                 );
             }
         }

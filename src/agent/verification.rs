@@ -726,6 +726,13 @@ impl Agent {
         let ChangedInputs::Known(files) = &self.verification.changed_inputs else {
             return;
         };
+        // A file-only worker already has its package scope. After an edit
+        // it must not be told to run commands unavailable in its checkout.
+        if self.execution_lane.kind == ExecutionLaneKind::Subagent
+            && self.tool_registry.get("bash").is_none()
+        {
+            return;
+        }
         if files.is_empty()
             || self.verification.affected_packages_noted
             || self.verification.active_verification.is_some()

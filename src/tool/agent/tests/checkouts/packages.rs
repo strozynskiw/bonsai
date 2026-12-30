@@ -5,7 +5,8 @@ use super::*;
 
 #[tokio::test]
 async fn package_batch_isolates_each_trusted_workspace_and_its_recovery() {
-    let (project, api) = project_and_api("").await;
+    let (project, api) =
+        project_and_api("[verification]\ntest = ['cargo test --workspace --offline']\n").await;
     std::fs::write(
         api.join(".bonsai/config.toml"),
         "[verification]\ntest = ['echo not-a-package-check']\n",
@@ -61,6 +62,15 @@ async fn package_batch_isolates_each_trusted_workspace_and_its_recovery() {
         assert!(request.contains(&format!("{id}-only")), "{request}");
         assert!(request.contains("Shell and Git are unavailable"));
         assert!(!request.contains("combined run"));
+        // The page can report its own affected tests. The server's
+        // custom profile must never inherit the page's Cargo command.
+        assert_eq!(
+            request.contains("cargo test --offline -p shop-api -p shop-cli -p shop-web"),
+            id == "page",
+            "{request}"
+        );
+        assert_eq!(request.contains("(reference only)"), id == "page");
+        assert!(!request.contains("While you work, check only these packages"));
         let seen = project.script.results(id);
         assert!(seen[1].contains(&format!("group-{id}-only")), "{seen:#?}");
         assert!(seen[1].contains("crates/api/missing"), "{seen:#?}");
