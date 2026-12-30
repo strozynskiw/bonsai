@@ -1,10 +1,10 @@
 // DOM rendering. Every text from the server goes through textContent or the
 // safe markdown renderer; nothing is assigned as HTML.
-import { button as actionButton, el, liveRegion, navigationKey } from './dom.js';
+import { button as actionButton, el, liveRegion, navigationKey, plural } from './dom.js';
 import { patchMarkdown } from './markdown.js';
 import { entryKey } from './responses.js';
 
-export { el };
+export { el, plural };
 
 const DIFF_PREVIEW_LINES = 8;
 const detailLoaders = new WeakMap();
@@ -385,10 +385,6 @@ export function groupActivity(items) {
 
 function capitalize(word) {
   return word.charAt(0).toUpperCase() + word.slice(1);
-}
-
-export function plural(n, noun) {
-  return n + ' ' + (n === 1 ? noun : noun.replace(/y$/, 'ie') + 's');
 }
 
 /** "Read 2 files, searched 2 patterns", counted per verb and noun. */

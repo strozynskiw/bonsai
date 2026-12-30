@@ -4,7 +4,7 @@ import { liveRegion } from './dom.js';
 // that asked and goes through the same endpoint as the console's cards;
 // there is no approve-all.
 
-import { el, renderPrompt, sessionTitle, toolAction } from './view.js';
+import { el, renderPrompt, sessionTitle, toolAction, plural } from './view.js';
 import { entryKey } from './responses.js';
 export { entryKey };
 
@@ -104,7 +104,7 @@ export class InboxState {
 
   status(sessions) {
     if (this.listFailed) return { text: 'Could not check agents for waiting prompts.', retry: true, busy: this.loading };
-    if (this.failed) return { text: `Could not load prompts from ${this.failed} agent${this.failed === 1 ? '' : 's'}.`, retry: true, busy: this.loading };
+    if (this.failed) return { text: `Could not load prompts from ${plural(this.failed, 'agent')}.`, retry: true, busy: this.loading };
     const expected = pendingCount(sessions);
     const loaded = [...this.waiting.values()].reduce((count, session) => count + session.pending.length, 0);
     return { text: !this.initialized || expected > loaded ? 'Checking for waiting prompts…' : '', retry: false, busy: this.loading };

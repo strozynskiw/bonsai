@@ -3,7 +3,7 @@
 import { el, button, liveRegion } from './dom.js';
 import { InboxView, inboxEntries, ageLabel } from './inbox.js';
 import { resultFacts, resultDetails } from './outcomes.js';
-import { sessionTitle, promptFocus, activityText, runClock } from './view.js';
+import { sessionTitle, promptFocus, activityText, runClock, plural } from './view.js';
 
 const outcomes = {
   completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', unsaved: 'Result unsaved',
@@ -22,8 +22,8 @@ export function inboxRows(sessions, peers, queue) {
     const time = working ? row.run_started_at_ms : row.task_ended_at_ms || row.updated_at_ms || 0;
     const questions = row.pending_questions || 0;
     const approvals = waiting - questions;
-    const label = waiting ? [approvals && approvals + (approvals === 1 ? ' approval' : ' approvals'),
-      questions && questions + (questions === 1 ? ' question' : ' questions')].filter(Boolean).join(' · ') : working ? 'Working' : outcomes[status];
+    const label = waiting ? [approvals && plural(approvals, 'approval'),
+      questions && plural(questions, 'question')].filter(Boolean).join(' · ') : working ? 'Working' : outcomes[status];
     const failedCheck = row.checks_failed || row.completion_verification?.status === 'failed';
     const group = waiting ? 0 : working ? 3 : status === 'completed' && !failedCheck ? 2 : 1;
     const key = [row.id, status, time].join(':');

@@ -1,5 +1,5 @@
 import './provider-fields.js';
-import { button, el, liveRegion } from './dom.js';
+import { button, el, liveRegion, plural } from './dom.js';
 
 export function providerError(error) {
   if (error.code === 'scope_denied') return 'Manage providers in the app or bonsai web with an operator token.';
@@ -132,7 +132,7 @@ export async function authorizeProvider(api, refresh, { id, choose, apply } = {}
     const group = models.groups.find(g => g.provider_id === saved.id);
     const count = group?.models.length;
     hint.textContent = count
-      ? count + (count === 1 ? ' model available.' : ' models available.') + ' Existing chats keep their model until you switch.'
+      ? plural(count, 'model') + ' available. Existing chats keep their model until you switch.'
       : 'No models yet. Check Settings → Providers.';
     if (apply && count && saved.id === id) {
       const reload = button('Apply to chat', () => { dialog.close(); apply(); }, 'button primary');

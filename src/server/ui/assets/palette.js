@@ -2,7 +2,7 @@
 // row is marked with a leading `>` (no background highlight, per the picker
 // rule) and details sit in their own right-aligned column.
 
-import { el } from './dom.js';
+import { el, plural } from './dom.js';
 
 /**
  * @typedef {{ id: string, group: string, label: string, sessionId?: number, detail?: string, keywords?: string, run: () => void }} Command
@@ -216,7 +216,7 @@ export class Palette {
     }, (start, end, total) => {
       count.textContent = total > PAGE_SIZE
         ? `${start + 1}–${end} of ${total}`
-        : total === 1 ? '1 result' : `${total} results`;
+        : plural(total, 'result');
       previous.hidden = next.hidden = total <= PAGE_SIZE;
       previous.disabled = !start;
       next.disabled = end === total;

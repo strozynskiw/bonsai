@@ -1,6 +1,6 @@
 // Saved plan library: inspect frozen snapshots and open one in a fresh,
 // idle planning session. Execution remains an explicit Start coding action.
-import { button, el, liveRegion } from './dom.js';
+import { button, el, liveRegion, plural } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { findingWhere, orderFindings } from './plan.js';
 import { planTasks, progressNode, taskState, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
@@ -15,7 +15,7 @@ export function filterPlans(plans, query) {
 export function planCounts(summary) {
   const sections = summary.section_count ?? 0;
   const tasks = summary.task_count ?? 0;
-  return `${sections} section${sections === 1 ? '' : 's'} · ${tasks} task${tasks === 1 ? '' : 's'}`;
+  return `${plural(sections, 'section')} · ${plural(tasks, 'task')}`;
 }
 
 /** Deduplicate pages when a re-save moves an entry while the list is open. */

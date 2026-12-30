@@ -1,3 +1,7 @@
+export function plural(n, noun) {
+  return n + ' ' + (n === 1 ? noun : noun.replace(/y$/, 'ie') + 's');
+}
+
 /** Each draft owner can independently request the browser's leave warning. */
 export function leaveGuard() {
   let active = false;

@@ -1,5 +1,5 @@
 // The settings pages. Server policy stays read-only.
-import { button, el, glyph, segments, selectField, liveRegion } from './dom.js';
+import { button, el, glyph, segments, selectField, liveRegion, plural } from './dom.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
@@ -251,7 +251,7 @@ export class SettingsView {
       const count = g.models.length;
       const manage = button('Manage', () => this.hooks.authorize(g.provider_id), 'link-button');
       manage.setAttribute('aria-label', 'Manage ' + g.label);
-      info.append(el('div', 'meta', count + (count === 1 ? ' model' : ' models') +
+      info.append(el('div', 'meta', plural(count, 'model') +
         (models.default?.provider_id === g.provider_id ? ' · Default provider' : '')));
       const status = el('div', 'meta');
       status.setAttribute('role','status');

@@ -1,6 +1,6 @@
 // Settings pages for what a project can use: agents, skills and MCP servers.
 // The server owns the files; every change answers with the refreshed list.
-import { button, el, leaveGuard, segments, liveRegion } from './dom.js';
+import { button, el, leaveGuard, segments, liveRegion, plural } from './dom.js';
 import { modelLabel } from './mission.js';
 import { effortLabel } from './models.js';
 
@@ -518,7 +518,7 @@ export class McpPage extends LibraryPage {
     const check = this.checks.get(server.name);
     const stdio = server.transport === 'stdio';
     const state = !server.enabled ? 'Off' : check === 'busy' ? 'Connecting…'
-      : check?.status === 'connected' ? `Connected · ${check.tools.length} ${check.tools.length === 1 ? 'tool' : 'tools'}`
+      : check?.status === 'connected' ? `Connected · ${plural(check.tools.length, 'tool')}`
       : check ? 'Did not connect' : 'On';
     const line = this.line({ name: server.name, about: stdio ? 'Runs on this computer' : 'Web address', enabled: server.enabled,
       switchable: server.switchable, expands: true, pick: () => this.expand(server.name),

@@ -4,7 +4,7 @@
 //
 // Every view projects the same plan and its stable dependency IDs (G9).
 // Comments use revision-bound source ranges checked by the server (G10).
-import { button, el, glyph, wireOptions, liveRegion } from './dom.js';
+import { button, el, glyph, wireOptions, liveRegion, plural } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
 import { planParts, draftingKey } from './plan-parts.js';
@@ -492,7 +492,7 @@ export class PlanView {
     (plan.phases ?? []).forEach((p, i) => {
       const head = el('h3', 'plan-phase');
       const name = el('span'); name.append(`Phase ${i + 1} · `, renderPlanText(el('span'), p.name, { kind: 'phase_name', phase: i }));
-      head.append(name, el('span', 'meta', `${p.tasks.length} task${p.tasks.length === 1 ? '' : 's'}`));
+      head.append(name, el('span', 'meta', plural(p.tasks.length, 'task')));
       if (canStart && plan.phases.length > 1) {
         const go = button('Start phase', () => this.start(i), 'link-button');
         go.setAttribute('aria-label', `Start phase ${i + 1} · ${p.name}`);

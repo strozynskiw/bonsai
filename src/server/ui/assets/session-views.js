@@ -7,7 +7,7 @@ import { PullRequests, pullRequestText } from './finish.js';
 import { PlanView, planIsEmpty, planToMarkdown } from './plan.js';
 import { PlanLibraryView } from './plans.js';
 import { isRunning } from './store.js';
-import { completionLinks, el, previewComment, sessionTitle } from './view.js';
+import { completionLinks, el, previewComment, sessionTitle, plural } from './view.js';
 
 export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, commitWorktree, settleConflicts, openWaiting }) {
   const { rewindBlocked, openRewind, select, ensureLive, flashHint } = chat;
@@ -36,7 +36,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     const tasks = (s.plan?.phases ?? []).reduce((n, p) => n + p.tasks.length, 0) || (s.plan?.tasks?.length ?? 0);
     const line = el('div', 'meta', planIsEmpty(s.plan)
       ? 'The plan agent has not written anything yet.'
-      : `${s.plan.title?.trim() || 'Untitled plan'}${tasks ? ` · ${tasks} task${tasks === 1 ? '' : 's'}` : ''}`);
+      : `${s.plan.title?.trim() || 'Untitled plan'}${tasks ? ` · ${plural(tasks, 'task')}` : ''}`);
     const open = el('button', 'link-button', 'Open plan');
     open.addEventListener('click', openPlan);
     dom.planSummary.replaceChildren(line, open);

@@ -17,7 +17,7 @@ import { ThemeController } from './theme.js';
 import { SessionSidebar, matchesSessionScope } from './sidebar.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
 import { hasRuntime, isCompacting, isRunning } from './store.js';
-import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
+import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle, plural } from './view.js';
 import { createConsole, MODE_LABELS } from './console.js';
 import { createLanding, createConfirmation } from './landing.js';
 import { createSpawn } from './spawn.js';
@@ -761,7 +761,7 @@ export function createWorkspace({ state, dom, $ }) {
     const ids = rows.map(s => s.id);
     const name = project ? 'all project history' : '#' + ids[0] + ' ' + sessionTitle(rows[0]);
     const path = state.about?.workspace?.path || projects?.name || dom.project.title;
-    if (!await confirmInPage('Delete ' + name + '?', path + ' · Permanently delete ' + ids.length + (ids.length === 1 ? ' session' : ' sessions') + ', including transcripts and drafts. Project files and saved plans stay.', 'Delete')) return;
+    if (!await confirmInPage('Delete ' + name + '?', path + ' · Permanently delete ' + plural(ids.length, 'session') + ', including transcripts and drafts. Project files and saved plans stay.', 'Delete')) return;
     try {
       await state.api.deleteHistory(ids, project);
       if (ids.includes(state.session?.id)) newAgent();
