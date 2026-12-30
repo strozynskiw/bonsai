@@ -417,6 +417,13 @@ pub(super) enum ShellError {
 }
 
 impl Shell {
+    /// Label the current command without changing its authorization or arguments.
+    pub(super) fn set_check_position(&mut self, label: &str, position: usize, total: usize) {
+        if total > 1 {
+            self.context.origin = Some(format!("{label} {position}/{total}"));
+        }
+    }
+
     /// Never replace a custom verification profile with a guessed command,
     /// or retry a targeted failure by opening the rest of the repository.
     pub(super) async fn check_packages(

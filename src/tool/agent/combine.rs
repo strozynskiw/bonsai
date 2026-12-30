@@ -631,11 +631,20 @@ impl<'a> Combiner<'a> {
         known: &mut Known,
         origin: &str,
     ) -> Result<Fit> {
-        let shell = self.shell(workspace, origin)?;
+        let mut shell = self.shell(workspace, origin)?;
+        let stage = format!("{origin} · check");
+        // Relocating commands into the same checkout can make them identical.
+        // Count each command and directory once, in the requested order.
+        let mut pending: HashSet<_> = wanted
+            .iter()
+            .filter(|check| !known.0.contains(*check))
+            .collect();
+        let total = pending.len();
         for check in wanted {
-            if known.0.contains(check) {
+            if !pending.remove(check) {
                 continue;
             }
+            shell.set_check_position(&stage, total - pending.len(), total);
             let label = || super::checkouts::check_label(&check.command, Some(&check.folder));
             let result = shell.check(check).await;
             ensure!(!self.stop.is_cancelled(), "stopped");
@@ -708,7 +717,13 @@ impl<'a> Combiner<'a> {
                 final_checks.push(check.clone());
             }
         }
-        let shell = self.shell(workspace, "final batch check")?;
+        let stage = "final batch check";
+        let mut shell = self.shell(workspace, stage)?;
+        let total = final_checks
+            .iter()
+            .filter(|check| !known.0.contains(*check) && !self.blocked.contains_key(*check))
+            .count();
+        let mut position = 0;
         let mut checks = Vec::with_capacity(final_checks.len());
         // Keep only the positions of inconclusive commands for display.
         // Redacted command labels need not be unique.
@@ -728,6 +743,8 @@ impl<'a> Combiner<'a> {
                 blocked_result(*reason)
             } else {
                 self.say(&format!("Checking the combined result: {shown}"));
+                position += 1;
+                shell.set_check_position(stage, position, total);
                 let outcome = shell.check(&check).await;
                 let changed = combination
                     .restore_changed_check(workspace.checkout()?)

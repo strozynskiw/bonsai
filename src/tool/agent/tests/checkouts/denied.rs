@@ -105,6 +105,68 @@ async fn batch_check_prompts_distinguish_merges_and_the_final_project_check() {
 }
 
 #[tokio::test]
+async fn batch_check_prompts_count_only_commands_pending_on_each_tree() {
+    let tasks = vec![
+        task(
+            "first",
+            "writer",
+            &[],
+            vec![write("one.txt", "1\n"), bash(CHECK)],
+        ),
+        task(
+            "second",
+            "writer",
+            &[],
+            vec![write("two.txt", "2\n"), bash("printf second")],
+        ),
+        task(
+            "third",
+            "writer",
+            &[],
+            vec![write("three.txt", "3\n"), bash("printf third")],
+        ),
+    ];
+    let mut origins = Vec::new();
+    let (_, report, commands) = reply_to_checks(
+        "[verification]\ntest = ['printf ok', 'printf second', 'printf third', 'printf release', 'printf final']\n",
+        tasks,
+        |_| {},
+        |origin, command| {
+            origins.push(origin.to_owned());
+            command != "printf final"
+        },
+    )
+    .await;
+    assert_eq!(
+        commands,
+        [
+            CHECK,
+            "printf second",
+            CHECK,
+            "printf second",
+            "printf third",
+            "printf release",
+            "printf final"
+        ],
+        "{}",
+        report.text
+    );
+    assert_eq!(
+        origins,
+        [
+            "batch merge · 2 tasks · check 1/2",
+            "batch merge · 2 tasks · check 2/2",
+            "batch merge · 3 tasks · check 1/3",
+            "batch merge · 3 tasks · check 2/3",
+            "batch merge · 3 tasks · check 3/3",
+            "final batch check 1/2",
+            "final batch check 2/2",
+        ]
+    );
+    assert!(report.text.contains("`printf final` was blocked"));
+}
+
+#[tokio::test]
 async fn batch_check_prompts_identify_a_repaired_candidate() {
     let tasks = vec![
         task(

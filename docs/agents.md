@@ -303,6 +303,11 @@ it wants to edit in its own checkout.
   checks and the project's final checks need fresh results on the combined
   files. A successful `unittest` exit with zero tests still leaves verification
   incomplete, even for a configured command.
+- **Repeated approvals.** `batch merge · 3 tasks · check 2/3` means the
+  second of three scheduled checks on the files from three tasks. The
+  count restarts when the combined files change or a repair is ready.
+  The final project checks have their own count. Each command still
+  follows your approval rules.
 - **Checks that rewrite files.** If a check rewrites a source file in the
   combined worktree, Bonsai restores the file before the next check. A
   successful exit on the temporary version leaves the restored files
