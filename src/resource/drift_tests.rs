@@ -321,12 +321,16 @@ fn target_triples(source: &str) -> BTreeSet<String> {
 #[test]
 fn public_install_surfaces_track_the_package_version() {
     let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
-    for (name, source) in [("install.sh", INSTALLER), ("site/index.html", SITE)] {
-        assert!(
-            source.contains(&tag),
-            "{name} must reference the current package tag {tag}"
-        );
-    }
+    assert!(
+        INSTALLER.contains(&tag),
+        "install.sh must reference the current package tag {tag}"
+    );
+    // The site pins its Cargo command only after finding a published release.
+    assert!(
+        SITE.contains(
+            "cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai"
+        )
+    );
 
     assert!(
         GETTING_STARTED.contains("cargo install --git https://github.com/strozynskiw/bonsai.git")

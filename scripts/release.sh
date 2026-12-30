@@ -15,7 +15,7 @@ Examples:
 This script:
   1. summarizes the commits since the last release into the "What's new" notes
      that bonsai shows once after an update, and waits for you to review them
-  2. updates Cargo.toml, Cargo.lock, and public install references
+  2. updates the Cargo manifests, lockfiles, and installer version example
   3. runs fmt, clippy, tests, and release build checks
   4. commits the bump as chore(release): prepare <tag>
   5. creates an annotated <tag>
@@ -26,8 +26,8 @@ the notes ahead of time, run scripts/write-whats-new.py <version> and commit
 src/whats_new/releases.json; existing notes are kept as they are.
 
 --tag only creates the tag: it skips the bump, the checks, and the release
-commit, and tags HEAD. It still requires Cargo.toml and the public install
-references to already be at <version>, so the tag cannot land on a tree that
+commit, and tags HEAD. It still requires the manifests and the installer version
+example to match <version>, so the tag cannot land on a tree that
 disagrees with it. Use this when the bump was committed separately and only
 the tag is missing.
 
@@ -151,10 +151,8 @@ if [ "$tag_only" -eq 1 ]; then
     die "--tag requires Cargo.toml to already be at $version (it is at $old_version)"
   grep -Fqx "version = \"$version\"" desktop/Cargo.toml ||
     die "--tag requires the same Desktop version"
-  for public_file in site/index.html install.sh; do
-    grep -q -- "$tag" "$public_file" ||
-      die "--tag requires $public_file to reference $tag"
-  done
+  grep -Fq -- "$tag" install.sh ||
+    die "--tag requires install.sh to reference $tag"
   python3 scripts/write-whats-new.py --check "$version" ||
     die "--tag requires the What's new notes for $tag"
 else
@@ -189,16 +187,11 @@ updated_manifest, count = re.subn(
 )
 if count != 1:
     raise SystemExit("could not update Cargo.toml package version")
-public_updates = []
-for filename in ("site/index.html", "install.sh"):
-    path = pathlib.Path(filename)
-    original = path.read_text()
-    updated = original.replace(old_tag, new_tag)
-    if updated == original:
-        raise SystemExit(f"could not find {old_tag} in {filename}")
-    # What the website announced for the next release is in this one.
-    updated = re.sub(r' ?<span class="next-release">[^<]*</span>', "", updated)
-    public_updates.append((path, updated))
+installer = pathlib.Path("install.sh")
+original_installer = installer.read_text()
+updated_installer = original_installer.replace(old_tag, new_tag)
+if updated_installer == original_installer:
+    raise SystemExit(f"could not find {old_tag} in {installer}")
 
 desktop = pathlib.Path("desktop/Cargo.toml")
 desktop_manifest = desktop.read_text()
@@ -207,8 +200,13 @@ if updated_desktop == desktop_manifest:
     raise SystemExit("Desktop version does not match the agent")
 desktop.write_text(updated_desktop)
 cargo_toml.write_text(updated_manifest)
-for path, updated in public_updates:
-    path.write_text(updated)
+installer.write_text(updated_installer)
+# Clear the next-release announcement once its work ships.
+site = pathlib.Path("site/index.html")
+original_site = site.read_text()
+updated_site = re.sub(r' ?<span class="next-release">[^<]*</span>', "", original_site)
+if updated_site != original_site:
+    site.write_text(updated_site)
 PY
 
 cargo update -p bonsai --offline

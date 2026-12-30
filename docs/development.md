@@ -179,7 +179,7 @@ scripts/release.sh 0.2.0-rc.1 --no-push
 ```
 
 The script validates a clean tree, writes the **What's new** notes, bumps
-`Cargo.toml` + public install references, runs the release checks, commits
+the Cargo manifests and installer version example, runs the release checks, commits
 `chore(release): prepare v<version>`, and creates the annotated tag; the
 pushed tag triggers the `Release` workflow: four targets, a measured
 performance report per target, `scripts/qualify_artifact.py` re-qualifying
@@ -187,8 +187,13 @@ each packed binary (surface smoke, release-mode unit suite, sandbox probes,
 and the mock evals), checksums, a signed manifest, SBOM, and attestations.
 Signing requires the `BONSAI_RELEASE_PUBLIC_KEY` variable and
 `BONSAI_RELEASE_PRIVATE_KEY` secret; the workflow refuses to publish on a
-mismatch. `scripts/release.sh --help` is the runbook; see
+mismatch. `scripts/release.sh --help` is the runbook. See
 [Security model](security.md#release-integrity) for verification.
+
+The website pins its Cargo command to the first published `vX.Y.Z` release
+returned by GitHub. If the lookup is unavailable, the command builds the
+default branch. Preparing a version bump leaves the website installable
+while its release is pending.
 
 `scripts/write-whats-new.py <version>` writes the notes. It gives the commits
 since the last regular release to bonsai with your saved provider and stores up

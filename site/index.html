@@ -1863,8 +1863,8 @@ test = ["npm test"]</pre>
             </ul>
             <strong>Homebrew · macOS and Linux</strong>
             <div class="install-option"><code>brew install strozynskiw/bonsai/bonsai</code><button class="copy" type="button" aria-label="Copy CLI Homebrew command" data-copy="brew install strozynskiw/bonsai/bonsai">copy</button></div>
-            <strong>Build from source with Rust</strong>
-            <div class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.12.0 --locked bonsai</code><button class="copy" type="button" aria-label="Copy Cargo install command" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.12.0 --locked bonsai">copy</button></div>
+            <strong id="cargo-source-title">Build the default branch with Rust</strong>
+            <div id="cargo-source" class="install-option"><code>cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai</code><button class="copy" type="button" aria-label="Copy Cargo install command" data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai">copy</button></div>
           </div>
           <p class="install-guide">Run <code>bonsai</code> in your project. <a href="https://docs.bonsaicode.ai/getting-started.html#install-the-cli">CLI guide</a> · <a href="https://docs.bonsaicode.ai/ssh-workspace.html">Linux over SSH</a></p>
         </section>
@@ -2194,15 +2194,25 @@ test = ["npm test"]</pre>
   <script>
     // The latest CLI tag can predate Desktop. Keep the installation guide
     // usable offline, when rate limited and until public installers exist.
-    async function showDesktopDownloads() {
+    async function showReleaseDownloads() {
       const repository = "strozynskiw/bonsai";
       const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=30`, {
         credentials: "omit", referrerPolicy: "no-referrer"
       });
       if (!response.ok) return;
+      const releases = (await response.json()).filter(release =>
+        release.draft === false && typeof release.tag_name === "string" && /^v\d+\.\d+\.\d+$/.test(release.tag_name));
+      if (!releases.length) return;
+
+      const tag = releases[0].tag_name;
+      const command = `cargo install --git https://github.com/${repository}.git --tag ${tag} --locked bonsai`;
+      const cargo = document.querySelector("#cargo-source");
+      cargo.querySelector("code").textContent = command;
+      cargo.querySelector("button").dataset.copy = command;
+      document.querySelector("#cargo-source-title").textContent = "Build from source with Rust";
+
       const rows = [...document.querySelectorAll("#desktop-packages li")];
-      for (const { draft, tag_name: tag, assets } of await response.json()) {
-        if (draft || !/^v\d+\.\d+\.\d+$/.test(tag)) continue;
+      for (const { tag_name: tag, assets } of releases) {
         const names = new Set(assets.filter(asset => asset.state === "uploaded").map(asset => asset.name));
         const files = rows.map(row => `bonsai-desktop-${tag}-${row.dataset.suffix}`);
         if (!["SHA256SUMS", "SHA256SUMS.sig", "desktop-manifest.json", "desktop-manifest.json.sig", ...files].every(file => names.has(file))) continue;
@@ -2237,7 +2247,7 @@ test = ["npm test"]</pre>
     function loadInstallOptions() {
       // Keep the static guide available if either host is unreachable.
       showAptPackages().catch(() => {});
-      showDesktopDownloads().catch(() => {});
+      showReleaseDownloads().catch(() => {});
     }
     if ("IntersectionObserver" in window) {
       const downloads = new IntersectionObserver(([entry]) => {
