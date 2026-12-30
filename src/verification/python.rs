@@ -149,7 +149,10 @@ fn unittest_files(root: &Path) -> Option<Vec<String>> {
     let mut rules = ignore::gitignore::GitignoreBuilder::new(root);
     for marker in [".gitignore", ".ignore"] {
         if entries.iter().any(|(name, _)| name == marker) {
-            for line in python_source(root, Path::new(marker))?.lines() {
+            // add_line skips the file-level BOM handling in GitignoreBuilder::add.
+            let source = python_source(root, Path::new(marker))?;
+            let rules_text = source.strip_prefix('\u{feff}').unwrap_or(&source);
+            for line in rules_text.lines() {
                 rules.add_line(None, line).ok()?;
             }
         }
@@ -468,6 +471,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(python_tests(root.path()), ["python -m pytest"]);
+    }
+
+    #[test]
+    fn python_runner_honors_a_bom_only_at_the_start_of_an_ignore_file() {
+        for marker in [".gitignore", ".ignore"] {
+            let root = python_fixture();
+            let path = root.path().join(marker);
+            let rule = "\u{feff}tests/test_one.py\r\n";
+            std::fs::write(&path, rule).unwrap();
+            assert_eq!(python_tests(root.path()), ["python -m pytest"], "{marker}");
+
+            std::fs::write(path, format!("# tests\r\n{rule}")).unwrap();
+            assert_eq!(python_tests(root.path()), [DISCOVER], "{marker}");
+        }
     }
 
     #[test]
