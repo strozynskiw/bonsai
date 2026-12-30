@@ -1017,13 +1017,26 @@ fn classify_verification_check(
     }) {
         return None;
     }
-    Some(match (program, args.as_slice()) {
+    // The Windows Python launcher accepts an optional -3 or -3.N before
+    // interpreter flags. Never scan past a script name for a later -m.
+    let args = match (program, args.as_slice()) {
+        ("py", [version, rest @ ..])
+            if *version == "-3" || version.strip_prefix("-3.").is_some_and(decimal_count) =>
+        {
+            rest
+        }
+        (_, args) => args,
+    };
+    Some(match (program, args) {
         ("cargo", ["test", ..]) => (Test, CargoTest),
         ("go", ["test", ..]) => (Test, GoTest),
-        ("python" | "python3", ["-m", "unittest", ..] | ["-B", "-m", "unittest", ..]) => {
+        ("python" | "python3" | "py", ["-m", "unittest", ..] | ["-B", "-m", "unittest", ..]) => {
             (Test, Unittest)
         }
-        ("pytest" | "py.test", _) | ("python" | "python3", ["-m", "pytest", ..]) => (Test, Pytest),
+        ("pytest" | "py.test", _)
+        | ("python" | "python3" | "py", ["-m", "pytest", ..] | ["-B", "-m", "pytest", ..]) => {
+            (Test, Pytest)
+        }
         ("cargo", ["nextest", "run", ..] | ["bench", ..])
         | ("deno", ["test", ..])
         | ("python" | "python3", ["-m", "doctest", ..]) => (Test, ExitStatus),
@@ -1813,6 +1826,58 @@ mod tests {
                 None,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn windows_python_launcher_requires_test_evidence() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        for command in [
+            "py -m unittest",
+            "py.exe -3 -m unittest discover",
+            r#""C:/QA tools/Py.ExE" -3.12 -B -m unittest"#,
+        ] {
+            assert_eq!(
+                observed_check_output(command, "", "Ran 0 tests in 0.000s\r\n\r\nOK\r\n"),
+                Pending,
+                "{command}"
+            );
+            assert_eq!(observed_check_output(command, "", ""), Pending, "{command}");
+            assert_eq!(
+                observed_check_output(command, "", "Ran 1 test in 0.001s\nOK\n"),
+                Passed,
+                "{command}"
+            );
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test),
+                "{command}"
+            );
+        }
+
+        let command = "PY.EXE -3.11 -m pytest";
+        assert_eq!(
+            observed_check_output(command, "1 skipped in 0.02s", ""),
+            Pending
+        );
+        assert_eq!(
+            observed_check_output(command, "1 failed in 0.02s", ""),
+            Failed
+        );
+        assert_eq!(
+            observed_check_output(command, "1 passed in 0.02s", ""),
+            Passed
+        );
+        for command in [
+            "py.exe run.py -m unittest",
+            "py -3. -m unittest",
+            "py -3.bad -m pytest",
+            "py -3 -m unittest --help",
+            "python.exe -3 -m unittest",
+            "mypy.exe -m unittest",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
         }
     }
 
