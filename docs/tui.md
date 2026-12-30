@@ -178,6 +178,10 @@ with syntax-highlighted code fences), reasoning summaries, tool cards,
 execution groups, command output, diffs/edit cards, todo updates, completion
 reports, errors, and blue peer-message cards.
 
+- **Text and code** use different widths. Prose wraps at 110 columns.
+  Fenced code and tables can use the full chat width. A `↪` in the left
+  edge of a code block marks a continuation. Select code across rows to
+  copy the original lines without the frame, padding or wrap markers.
 - **Lists and quotes** in replies keep their indentation when you resize
   the terminal. Wrapped lines align with the item text, and each quoted
   line carries the quote bar. Copying a selection omits the extra padding.

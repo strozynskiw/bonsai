@@ -105,9 +105,74 @@ fn code_block_uses_full_top_and_bottom_borders() {
 }
 
 #[test]
+fn transcript_width_reserves_wide_rows_for_code_and_tables() {
+    let code = "x".repeat(132);
+    let source = format!("```text\n{code}\n```");
+    let table = format!("| Value |\n|---|\n| {code} |");
+    for width in [140, 220] {
+        let lines = rendered_text(render_markdown(&source, width));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[1].contains(&code));
+        let cells = rendered_text(render_markdown(&table, width));
+        assert_eq!(cells.len(), 5);
+        assert!(cells[3].contains(&code));
+    }
+}
+
+#[test]
+fn transcript_width_keeps_prose_readable_without_soft_breaks_in_copy() {
+    let text = "read ".repeat(60) + "end";
+    for item in [
+        TranscriptItem::AssistantMessage { text: text.clone() },
+        TranscriptItem::UserMessage { text: text.clone() },
+    ] {
+        let rows = match &item {
+            TranscriptItem::UserMessage { .. } => user_text_lines(&text, 220)
+                .into_iter()
+                .map(|row| row.line)
+                .collect(),
+            _ => render_markdown(&text, 220),
+        };
+        assert!((100..=120).contains(&rows[0].width()));
+        assert!(rows.iter().all(|row| row.width() <= 120));
+        assert_eq!(selection_text_for(&item, 220), text);
+    }
+}
+
+#[test]
+fn transcript_width_copies_source_without_frame_padding_or_continuation_marks() {
+    let code = format!("    {}  \n\nlet done = true;", "界e\u{301}👩‍💻".repeat(38));
+    let text = format!("```rust\n{code}\n```");
+    for width in [8, 40, 80, 140, 220] {
+        for item in [
+            TranscriptItem::AssistantMessage { text: text.clone() },
+            TranscriptItem::UserMessage { text: text.clone() },
+        ] {
+            assert_eq!(selection_text_for(&item, width), code, "{width}");
+        }
+        let rows = rendered_text(render_markdown(&text, width));
+        assert!(rows.iter().all(|row| row.width() == width), "{rows:?}");
+        if width < 140 {
+            assert!(rows.iter().any(|row| row.starts_with("│↪ ")), "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn transcript_width_keeps_code_offsets_inside_quotes() {
+    let code = "X".repeat(190);
+    let text = format!("Intro\n\n> ```text\n> {code}\n> ```\n\nAfter");
+    let item = TranscriptItem::AssistantMessage { text };
+    for width in [40, 80, 140] {
+        assert_eq!(
+            selection_text_for(&item, width),
+            format!("Intro\n\n│ {code}\n\nAfter")
+        );
+    }
+}
+
+#[test]
 fn code_block_wraps_long_lines_inside_the_frame() {
-    // The frame caps itself at min(width, 80); a code line longer than that
-    // must wrap inside the box instead of poking out past the right border.
     let long = format!(
         "```rust\nlet run_failed = result.is_err() || matches!(&result, Ok(AgentRunOutcome::Failed)); // {}\n```",
         "x".repeat(60)
@@ -124,10 +189,9 @@ fn code_block_wraps_long_lines_inside_the_frame() {
         })
         .collect();
 
-    let frame_width = width.min(80);
     let code_rows: Vec<&String> = rendered
         .iter()
-        .filter(|line| line.starts_with("│ "))
+        .filter(|line| line.starts_with('│'))
         .collect();
     assert!(
         code_rows.len() >= 2,
@@ -135,8 +199,8 @@ fn code_block_wraps_long_lines_inside_the_frame() {
     );
     for row in &code_rows {
         assert!(
-            row.chars().count() <= frame_width,
-            "code row must stay inside the frame ({frame_width} cols): {row:?}"
+            row.width() <= width,
+            "code row must stay inside the frame ({width} cols): {row:?}"
         );
     }
     // Nothing was lost to truncation: the wrapped rows still carry the tail.
@@ -320,6 +384,39 @@ fn table_mouse_selection_copies_a_wrapped_cell_by_display_column() {
             .transcript
             .selected_text(Some(TranscriptSelection { anchor, caret }));
         assert_eq!(selected.as_deref(), Some(target), "{rows:?}");
+    }
+}
+
+#[test]
+fn transcript_width_drag_across_code_wraps_skips_decoration() {
+    let source = format!("Q{}界e\u{301}Z", "inside ".repeat(36));
+    for width in [40, 80, 140, 220] {
+        let area = Rect::new(0, 0, width, 36);
+        for linear in [false, true] {
+            let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+            app.modes.screen_reader_mode = linear;
+            app.transcript.push(TranscriptItem::AssistantMessage {
+                text: format!("```text\n{source}\n```"),
+            });
+            let rows = rendered_text(transcript_lines(&app, usize::from(width - 4)));
+            let position = |letter, after| {
+                let (index, line) = rows
+                    .iter()
+                    .enumerate()
+                    .find(|(_, line)| line.contains(letter))
+                    .unwrap();
+                let column = line.split_once(letter).unwrap().0.width() as u16 + 2 + after;
+                position_at(&app, area, column, index as u16 + 1).unwrap()
+            };
+            let selection = TranscriptSelection {
+                anchor: position('Q', 0),
+                caret: position('Z', 1),
+            };
+            assert_eq!(
+                app.transcript.selected_text(Some(selection)).as_deref(),
+                Some(source.as_str())
+            );
+        }
     }
 }
 

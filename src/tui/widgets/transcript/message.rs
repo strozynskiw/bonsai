@@ -183,7 +183,7 @@ pub(super) fn user_text_lines(text: &str, width: usize) -> Vec<BodyRow> {
                 source[index].to_owned(),
                 super::markdown::md(theme::palette().text),
             ));
-            lines.extend(plain_rows(&line, width));
+            lines.extend(plain_rows(&line, width.min(PROSE_WIDTH)));
             index += 1;
         }
     }

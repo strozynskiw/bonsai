@@ -168,14 +168,18 @@ pub(super) fn positioned_rows(rows: Vec<BodyRow>) -> impl Iterator<Item = (BodyR
             offset += 1;
         }
         let start = offset;
-        offset += line_grapheme_count(&row.line) - row.decoration.len();
+        offset += row.content_end() - row.decoration.len();
         (row, start)
     })
 }
 
 impl BodyRow {
+    fn content_end(&self) -> usize {
+        line_grapheme_count(&self.line) - self.trailing
+    }
+
     fn hit(&self, column: usize) -> usize {
-        let index = cells_to_grapheme_index(&self.line, column);
+        let index = cells_to_grapheme_index(&self.line, column).min(self.content_end());
         index
             - index
                 .saturating_sub(self.decoration.start)
@@ -189,6 +193,11 @@ impl BodyRow {
         let boundary = offset + self.decoration.start;
         let size = self.decoration.len();
         let start = start.max(offset);
+        let end = if self.trailing > 0 {
+            end.min(offset + self.content_end() - size)
+        } else {
+            end
+        };
         let range = ItemSelection::Range {
             start: if start >= boundary {
                 start.saturating_add(size)
@@ -231,13 +240,17 @@ pub(crate) fn selection_text_for(item: &TranscriptItem, width: usize) -> String 
         if index > 0 && !row.continued {
             body.push('\n');
         }
-        if row.decoration.is_empty() {
+        if row.decoration.is_empty() && row.trailing == 0 {
             for span in row.line.spans {
                 body.push_str(&span.content);
             }
         } else {
             use unicode_segmentation::UnicodeSegmentation;
-            for (index, part) in line_text(&row.line).graphemes(true).enumerate() {
+            for (index, part) in line_text(&row.line)
+                .graphemes(true)
+                .take(row.content_end())
+                .enumerate()
+            {
                 if !row.decoration.contains(&index) {
                     body.push_str(part);
                 }

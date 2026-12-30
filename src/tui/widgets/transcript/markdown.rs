@@ -13,6 +13,8 @@ pub(super) struct BodyRow {
     pub line: Line<'static>,
     pub continued: bool,
     pub decoration: std::ops::Range<usize>,
+    /// Right padding and border, or an entire horizontal frame.
+    pub trailing: usize,
 }
 
 impl BodyRow {
@@ -20,7 +22,8 @@ impl BodyRow {
         self.line
             .spans
             .insert(0, Span::styled(text, md(theme::palette().muted)));
-        self.decoration = decoration;
+        // A quote or list indent on a code row abuts the left frame.
+        self.decoration = decoration.start..decoration.end + self.decoration.len();
     }
 
     fn plain(line: Line<'static>) -> Self {
@@ -28,9 +31,13 @@ impl BodyRow {
             line,
             continued: false,
             decoration: 0..0,
+            trailing: 0,
         }
     }
 }
+
+/// Prose needs a readable measure even when the terminal is much wider.
+pub(super) const PROSE_WIDTH: usize = 110;
 
 pub(super) fn plain_rows(
     line: &Line<'static>,
@@ -383,10 +390,7 @@ impl Block {
                 "─".repeat(width.min(64)),
                 md(theme::palette().dim),
             ))],
-            Self::Code { lang, body } => render_code_block(&lang, &body, width)
-                .iter()
-                .flat_map(|line| plain_rows(line, width))
-                .collect(),
+            Self::Code { lang, body } => render_code_block(&lang, &body, width),
             Self::Table(table) => render_table(&table, width)
                 .into_iter()
                 .map(BodyRow::plain)
@@ -408,6 +412,10 @@ struct Prefix {
 
 impl Prefix {
     fn wrap(self, block: Block, width: usize) -> Vec<BodyRow> {
+        let width = match block {
+            Block::Paragraph(_) => width.min(PROSE_WIDTH),
+            _ => width,
+        };
         if self.indent == 0 && self.quote_depth == 0 && self.marker.is_none() {
             return block.rows(width);
         }
@@ -504,59 +512,59 @@ pub(super) fn nested_markdown_fence_body(code: &str) -> Option<String> {
     Some(lines[1..end].join("\n").trim_end_matches('\n').to_string())
 }
 
-pub(super) fn render_code_block(
-    lang: &str,
-    code_lines: &[String],
-    width: usize,
-) -> Vec<Line<'static>> {
-    let width = width.max(8);
-    let label = code_block_label(lang);
-    let total_bar = width.min(80);
-    let prefix_len = 3 + label.chars().count() + 1; // "┌─ " + label + " "
-    let remaining = total_bar.saturating_sub(prefix_len + 1);
-    let bottom = format!("└{}┘", "─".repeat(total_bar.saturating_sub(2)));
+fn render_code_block(lang: &str, code_lines: &[String], width: usize) -> Vec<BodyRow> {
+    use super::super::text::{excerpt, wrap_styled_cells};
 
-    let mut lines = vec![Line::from(vec![
-        Span::styled("┌─ ".to_string(), md(theme::palette().muted)),
-        Span::styled(
-            label.clone(),
-            Style::default()
-                .fg(theme::palette().tool)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" {}┐", "─".repeat(remaining)),
-            md(theme::palette().muted),
-        ),
-    ])];
-
-    // The frame is narrower than the transcript (capped at 80 cols), so code
-    // must wrap at the frame's interior width — the outer layout only wraps
-    // at pane width, which would let long lines poke out past the border.
-    let interior = total_bar.saturating_sub(4).max(1);
-    for code_line in code_lines {
-        let highlighted = Line::from(crate::tui::widgets::syntax::highlight_line(code_line, lang));
-        for wrapped in super::message::wrap_card_line(&highlighted, interior) {
-            let mut spans = vec![Span::styled("│ ", code_style(theme::palette().dim))];
-            spans.extend(wrapped.spans);
-            let used: usize = spans
-                .iter()
-                .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
-                .sum();
-            // Pad to the frame width and close the right edge.
-            let pad = total_bar.saturating_sub(used + 1);
-            spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled("│", code_style(theme::palette().dim)));
-            lines.push(Line::from(spans));
-        }
+    let frame = md(theme::palette().muted);
+    let border = code_style(theme::palette().dim);
+    // Very deep lists can leave only enough space for one wide character.
+    let framed = width >= 6;
+    let interior = if framed { width - 4 } else { width };
+    let mut rows = Vec::new();
+    if framed {
+        let label = excerpt(&code_block_label(lang), 0, width - 5);
+        let bar = "─".repeat(width - 5 - label.width());
+        let top = Line::from(vec![
+            Span::styled("┌─ ", frame),
+            Span::styled(label, md_bold(theme::palette().tool)),
+            Span::styled(format!(" {bar}┐"), frame),
+        ]);
+        rows.push(BodyRow {
+            trailing: super::selection::line_grapheme_count(&top),
+            ..BodyRow::plain(top)
+        });
     }
 
-    lines.push(Line::from(vec![Span::styled(
-        bottom,
-        md(theme::palette().muted),
-    )]));
-
-    lines
+    for (index, code) in code_lines.iter().enumerate() {
+        let highlighted = Line::from(crate::tui::widgets::syntax::highlight_line(code, lang));
+        for (part, line) in wrap_styled_cells(&highlighted, interior)
+            .into_iter()
+            .enumerate()
+        {
+            let mut row = BodyRow::plain(line);
+            // The first code row follows a display-only title. Subsequent
+            // source lines, including empty lines, retain their hard breaks.
+            row.continued = part > 0 || (framed && index == 0);
+            if framed {
+                let left = if part == 0 { "│ " } else { "│↪ " };
+                let pad = width.saturating_sub(left.width() + row.line.width() + 1);
+                row.line.spans.insert(0, Span::styled(left, border));
+                row.line.spans.push(Span::raw(" ".repeat(pad)));
+                row.line.spans.push(Span::styled("│", border));
+                row.decoration = 0..left.chars().count();
+                row.trailing = pad + 1;
+            }
+            rows.push(row);
+        }
+    }
+    if framed {
+        rows.push(BodyRow {
+            continued: true,
+            trailing: width,
+            ..BodyRow::plain(Line::styled(format!("└{}┘", "─".repeat(width - 2)), frame))
+        });
+    }
+    rows
 }
 
 fn render_table(table: &MarkdownTable, width: usize) -> Vec<Line<'static>> {
