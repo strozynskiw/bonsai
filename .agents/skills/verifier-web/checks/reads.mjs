@@ -317,6 +317,22 @@ assert.equal(rows.children.includes(thought), false);
     kind:'answered', key:'grant-' + i, decision:'allow_once',
     text:'Allowed once · 17:0' + i + ' · node --test test' + i + '.js',
   }));
+  // Preserve the work a parallel run did when receipts fold behind it.
+  const worker = {...read('batch'), name:'agent',
+    args:JSON.stringify({tasks:[{id:'parse'}, {id:'report'}]})};
+  render([worker, ...grants]);
+  const batch = transcript.firstChild;
+  assert.equal(batch.firstChild.firstChild.textContent, '2 tasks: parse, report');
+  assert.equal(batch.children[1].children.length, 6);
+  assert.deepEqual(batch.children[1].children.slice(1).map(n => n.textContent), grants.map(g => g.text));
+  const tasks = Array.from({length:16}, (_, i) => ({id:'section-' + i}));
+  render([{...worker, args:JSON.stringify({tasks}), version:2}, ...grants]);
+  const label = transcript.firstChild.firstChild.firstChild.textContent;
+  assert.match(label, /^16 tasks: section-0, .*…$/);
+  assert.ok(label.length <= 73);
+  render([{...worker, args:'{', version:3}, ...grants]);
+  assert.equal(transcript.firstChild.firstChild.firstChild.textContent, '1 tool call');
+
   render(grants.slice(0, 1));
   assert.equal(transcript.firstChild.textContent, grants[0].text);
   render(grants.slice(0, 2));

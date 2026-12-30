@@ -427,11 +427,14 @@ function taskNotice(item) {
   return /^Removed \d+ open tasks?(?=\n|$)/.exec(text)?.[0];
 }
 
+function fileSummary(files, count = files.length) {
+  return count === 1 ? files[0].path.split('/').pop() : plural(count, 'file');
+}
+
 function updateReadSummary(summary, entries) {
   const tools = entries.filter(t => t.kind === 'tool');
   const edits = tools.flatMap(t => editFiles(recordedDiff(t)));
-  const paths = new Set(edits.map(file => file.path));
-  const files = paths.size;
+  const files = new Set(edits.map(file => file.path)).size;
   const reads = [];
   let commands = 0, tasks = 0, other = 0;
   for (const tool of tools) {
@@ -442,13 +445,14 @@ function updateReadSummary(summary, entries) {
       else other++;
     }
   }
+  const agent = tools.length === 1 && tools[0].name === 'agent' && oneLine(summarizeArgs(tools[0]));
   const label = [
     !tools.length && entries.length + ' one-time approvals',
     summarizeReads(reads),
     commands && 'Ran ' + plural(commands, 'command'),
-    files && 'Edited ' + (files === 1 ? [...paths][0].split('/').pop() : plural(files, 'file')),
+    files && 'Edited ' + fileSummary(edits, files),
     tasks && plural(tasks, 'task update'),
-    other && plural(other, 'tool call'),
+    other && (agent || plural(other, 'tool call')),
   ].filter(Boolean).join(' · ');
   summary.dataset.kind = files ? 'edit' : commands ? 'command' : 'read';
   // Parallel calls overlap. Use the recorded wall-clock span, never a sum.
@@ -662,7 +666,7 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
     if (recorded) details.append(el('div', 'command-meta mono', commandMeta(item.content)));
     const changed = editFiles(item.changes);
     if (changed.length) {
-      const label = el('span', 'command-changes', 'Changed ' + (changed.length === 1 ? changed[0].path.split('/').pop() : plural(changed.length, 'file')) + ' ');
+      const label = el('span', 'command-changes', 'Changed ' + fileSummary(changed) + ' ');
       label.append(fileTotals(changed));
       summary.append(label);
       changed.forEach((file, index) => {
