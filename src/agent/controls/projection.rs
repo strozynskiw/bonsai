@@ -663,18 +663,17 @@ fn command_tail_start(
     else {
         return None;
     };
-    let body = match (stdout.as_str(), stderr.as_str()) {
-        (stream, "") | ("", stream) if !stream.is_empty() => stream,
-        _ => return None,
-    };
-    if detail.name != "bash"
-        || body.len() > run_loop::COMMAND_OUTPUT_KEEP_FULL_CHARS
-        || rendered != content
+    if detail.name != "bash" || rendered != content {
+        return None;
+    }
+    let limit = run_loop::COMMAND_OUTPUT_KEEP_FULL_CHARS;
+    if stdout.len() + stderr.len() > limit
+        && stdout.chars().count() + stderr.chars().count() > limit
     {
         return None;
     }
     let budget = crate::tool::BashOutputBudget::normal();
-    match *code {
+    let check = |body: &str| match *code {
         0 if lane == ExecutionLaneKind::Subagent => budget.repeated_tail_start(rendered, body),
         code if code > 0 => budget.repeated_failure_tail_start(
             rendered,
@@ -683,6 +682,17 @@ fn command_tail_start(
             code,
             (stdout.len(), stderr.len()),
         ),
+        _ => None,
+    };
+    match (stdout.as_str(), stderr.as_str()) {
+        ("", "") => None,
+        (stream, "") | ("", stream) => check(stream),
+        // The two pipes can arrive in either order. Only drop the tail if
+        // both captures match the failure body verbatim. Never reorder or
+        // try to reconstruct interleaved chunks.
+        (out, err) if *code > 0 => {
+            check(&[out, err].concat()).or_else(|| check(&[err, out].concat()))
+        }
         _ => None,
     }
 }

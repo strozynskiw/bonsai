@@ -1392,7 +1392,7 @@ async fn failed_command_tail_keeps_the_real_diagnostics_and_history() {
 }
 
 #[tokio::test]
-async fn failed_command_tail_requires_the_original_single_stream_and_both_exit_codes() {
+async fn failed_command_tail_requires_the_original_capture_and_both_exit_codes() {
     let fixture = TestFixture::new();
     let mut agent = review_agent(&fixture, String::new());
     let call = test_tool_call("failed", "bash", r#"{"command":"run-tests"}"#);
@@ -1462,6 +1462,54 @@ async fn failed_command_tail_requires_the_original_single_stream_and_both_exit_c
         reply(&raw, "", Some(3), false, None),
     ] {
         assert_eq!(project(incomplete, &raw), raw);
+    }
+}
+
+#[tokio::test]
+async fn failed_command_tail_requires_both_streams_in_one_exact_order() {
+    let fixture = TestFixture::new();
+    let mut agent = review_agent(&fixture, String::new());
+    agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+    let call = test_tool_call("failed", "bash", r#"{"command":"run-tests"}"#);
+    let mut check = |stdout: &str, stderr: &str, body: &str, duplicate: bool| {
+        let kept = format!(
+            "[Command failure summary]\ncommand: run-tests\nexit_code: 1\ntimed_out: false\n\n\
+             {body}\n\n[Command summary]\ncommand: run-tests\nexit_code: 1\ntimed_out: false\n\
+             duration: 1s\nstdout_bytes: {}\nstderr_bytes: {}\ncombined_output_chars: {}",
+            stdout.len(),
+            stderr.len(),
+            body.chars().count(),
+        );
+        let mut tail = body.lines().rev().take(8).collect::<Vec<_>>();
+        tail.reverse();
+        let raw = format!("{kept}\nlast_output:\n{}", tail.join("\n"));
+        let result = ToolOutput::Command {
+            rendered: raw.clone(),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            exit_code: Some(1),
+            timed_out: false,
+            truncation: None,
+        };
+        let detail = crate::agent::output::tool_context_detail(&call, &result);
+        agent.tool_context_details.insert(call.id.clone(), detail);
+        let wire = agent.outgoing_messages_for(&[tool_result_message("failed", &raw)]);
+        let text = crate::agent::message_content_string(&wire[0]);
+        assert_eq!(text, if duplicate { kept } else { raw });
+    };
+
+    let stdout = "case α\ncase β\n";
+    let stderr = "expected 7, got 3\n";
+    check(stdout, stderr, &format!("{stdout}{stderr}"), true);
+    check(stdout, stderr, &format!("{stderr}{stdout}"), true);
+    check(stdout, stderr, &format!("case α\n{stderr}case β\n"), false);
+    check(stdout, stderr, "case α\ncase β\nexpected 7, got 4\n", false);
+
+    // Stay within the same character limit as model excerpts, even for
+    // localized logs whose UTF-8 byte count alone exceeds it.
+    for (count, duplicate) in [(1_500, true), (2_000, false)] {
+        let log = "項目合格済\n".repeat(count);
+        check(&log, stderr, &format!("{log}{stderr}"), duplicate);
     }
 }
 
