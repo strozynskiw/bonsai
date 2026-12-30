@@ -1051,7 +1051,7 @@ impl ResponsesStream {
             ));
         }
         self.finish_reason = Some(reason);
-        if let Some(usage) = json.pointer("/response/usage") {
+        if let Some(usage) = json.pointer("/response/usage").filter(|u| !u.is_null()) {
             self.token_usage = Some(usage::responses_usage_from_value(usage));
             self.reported_output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
         }
@@ -1661,6 +1661,32 @@ mod tests {
             make_lite_provider(&session)
         } else {
             make_provider(&session)
+        }
+    }
+
+    #[test]
+    fn terminal_usage_distinguishes_omitted_and_null_from_zero() {
+        for (response, expected) in [
+            (json!({}), None),
+            (json!({"usage": null}), None),
+            (
+                json!({"usage": {"input_tokens": 0, "output_tokens": 0}}),
+                Some(crate::provider::TokenUsage::default()),
+            ),
+        ] {
+            let event = json!({"response": response});
+            let mut completed = ResponsesStream::default();
+            completed.completed(&event).unwrap();
+            let mut incomplete = ResponsesStream::default();
+            incomplete.incomplete(&event).unwrap();
+
+            for stream in [completed, incomplete] {
+                assert_eq!(stream.token_usage, expected);
+                assert_eq!(
+                    stream.reported_output_tokens,
+                    expected.map(|usage| u64::from(usage.completion_tokens))
+                );
+            }
         }
     }
 
