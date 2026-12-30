@@ -123,13 +123,10 @@ async fn finish_setup(
     app.onboarding.first_run_step = None;
     app.reduce(AppAction::Modal(ModalAction::CloseModal));
     app.reduce(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
+    app.onboarding.saved_trust = Some(trust);
     if trust == crate::workspace_trust::WorkspaceTrust::Trusted {
-        app.notices.project_reload_pending = true;
-        push_command_message(
-            app,
-            CommandOutputKind::Status,
-            "Workspace trusted. Project-owned features activate on the next launch.",
-        );
+        app.notices.project_reload_pending = !app.workspace.trusted;
+        push_command_message(app, CommandOutputKind::Status, "Workspace trusted.");
     }
     if !app.onboarding.send_when_connected {
         push_command_message(

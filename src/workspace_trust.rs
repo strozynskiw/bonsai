@@ -85,19 +85,18 @@ impl WorkspaceTrustGate {
         }
     }
 
-    /// Queue the one-time interactive question once the TUI event loop is
-    /// about to start. Startup has already deliberately used the restricted
-    /// posture, so a newly trusted workspace becomes active on the next launch
-    /// rather than spawning configured code halfway through a session.
+    /// Send only an explicit, saved decision to the TUI. A closed channel
+    /// leaves the restricted runtime alone, without recording a dismissal.
     pub(crate) fn prompt_after_startup(
         &self,
         interaction: Arc<InteractionService>,
         project_root: &Path,
-    ) {
+    ) -> tokio::sync::oneshot::Receiver<Result<WorkspaceTrust>> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
         if !self.needs_prompt() {
-            return;
+            return receiver;
         }
-        let permissions = self.permissions.clone();
+        let gate = self.clone();
         let root = project_root.display().to_string();
         tokio::spawn(async move {
             let outcome = interaction
@@ -111,7 +110,7 @@ impl WorkspaceTrustGate {
                         QuestionOption {
                             label: "Trust this project".to_string(),
                             description:
-                                "Use its .bonsai config, MCP, hooks, skills and subagents from the next start."
+                                "Use its .bonsai config, MCP, hooks, skills and subagents now."
                                     .to_string(),
                             preselected: false,
                         },
@@ -126,25 +125,19 @@ impl WorkspaceTrustGate {
                 })
                 .await;
 
-            match outcome {
-                Ok(InteractionOutcome::Question(Some(InteractionAnswer::Choices(choices))))
-                    if choices.contains(&0) =>
-                {
-                    if let Err(error) = permissions.allow_for_project(PROJECT_TRUST_PATTERN).await {
-                        tracing::warn!(%error, "failed to persist workspace trust decision");
-                    }
-                }
-                Ok(InteractionOutcome::Question(Some(InteractionAnswer::Choices(_)))) => {
-                    if let Err(error) = permissions.deny_for_project(PROJECT_TRUST_PATTERN).await {
-                        tracing::warn!(%error, "failed to persist restricted workspace decision");
-                    }
-                }
-                Ok(_) | Err(_) => {
-                    // Cancellation/noninteractive failure is intentionally not
-                    // persisted: the next interactive launch can ask again.
-                }
-            }
+            let Ok(InteractionOutcome::Question(Some(InteractionAnswer::Choices(choices)))) =
+                outcome
+            else {
+                return;
+            };
+            let decision = match choices.as_slice() {
+                [0] => WorkspaceTrust::Trusted,
+                [1] => WorkspaceTrust::Restricted,
+                _ => return,
+            };
+            let _ = sender.send(gate.set_state(decision).await.map(|()| decision));
         });
+        receiver
     }
 }
 
@@ -203,7 +196,7 @@ mod tests {
 
         let (service, mut rx) = InteractionService::new();
         let service = Arc::new(service);
-        gate.prompt_after_startup(service.clone(), fixture.project_path());
+        let decision = gate.prompt_after_startup(service.clone(), fixture.project_path());
 
         let request = rx.recv().await.expect("trust question reaches the UI");
         let InteractionRequest::Question { request_id, .. } = request else {
@@ -216,6 +209,7 @@ mod tests {
             )
             .await
             .expect("answer must be deliverable");
+        let _ = decision.await;
         (fixture, project_id)
     }
 
@@ -228,27 +222,10 @@ mod tests {
             .unwrap()
     }
 
-    /// Wait for the spawned prompt task's persistence to become visible, or
-    /// time out and return the last observed gate.
-    async fn reload_until(
-        fixture: &crate::storage::test_utils::TestStorage,
-        id: i64,
-        settled: impl Fn(&WorkspaceTrustGate) -> bool,
-    ) -> WorkspaceTrustGate {
-        for _ in 0..100 {
-            let gate = reload(fixture, id).await;
-            if settled(&gate) {
-                return gate;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        reload(fixture, id).await
-    }
-
     #[tokio::test]
     async fn startup_prompt_trust_choice_persists_trusted() {
         let (fixture, id) = prompt_and_answer(Some(vec![0])).await;
-        let gate = reload_until(&fixture, id, |gate| !gate.needs_prompt()).await;
+        let gate = reload(&fixture, id).await;
         assert_eq!(gate.state(), WorkspaceTrust::Trusted);
         assert!(!gate.needs_prompt(), "decision must be durable");
     }
@@ -256,12 +233,18 @@ mod tests {
     #[tokio::test]
     async fn startup_prompt_restricted_choice_persists_and_never_asks_again() {
         let (fixture, id) = prompt_and_answer(Some(vec![1])).await;
-        let gate = reload_until(&fixture, id, |gate| !gate.needs_prompt()).await;
+        let gate = reload(&fixture, id).await;
         assert_eq!(gate.state(), WorkspaceTrust::Restricted);
         assert!(
             !gate.needs_prompt(),
             "an explicit 'keep restricted' must not re-ask on the next launch"
         );
+    }
+
+    #[tokio::test]
+    async fn startup_prompt_ambiguous_choice_cannot_grant_trust() {
+        let (fixture, id) = prompt_and_answer(Some(vec![0, 1])).await;
+        assert!(reload(&fixture, id).await.needs_prompt());
     }
 
     /// The deliberate cancel-vs-deny distinction: dismissing the question
@@ -270,8 +253,6 @@ mod tests {
     #[tokio::test]
     async fn startup_prompt_dismissal_persists_nothing_and_asks_again() {
         let (fixture, id) = prompt_and_answer(None).await;
-        // Nothing to await: give the spawned task time to (wrongly) persist.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let gate = reload(&fixture, id).await;
         assert_eq!(gate.state(), WorkspaceTrust::Restricted);
         assert!(

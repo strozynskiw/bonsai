@@ -2,7 +2,7 @@
 // row is marked with a leading `>` (no background highlight, per the picker
 // rule) and details sit in their own right-aligned column.
 
-import { el, plural } from './dom.js';
+import { TRUST_HINT, el, plural } from './dom.js';
 
 /**
  * @typedef {{ id: string, group: string, label: string, sessionId?: number, detail?: string, keywords?: string, run: () => void }} Command
@@ -536,7 +536,7 @@ export function wireCompletions(input, popup, { commands, open, generation, sear
       show(rows, partial ? 'No match in indexed files' : 'No matching files');
     } catch (error) {
       if (!signal.aborted && current()) show([], error.code === 'workspace_untrusted'
-        ? 'File suggestions need a trusted workspace' : 'File suggestions unavailable');
+        ? TRUST_HINT : 'File suggestions unavailable');
     }
   };
   input.addEventListener('input', e => {

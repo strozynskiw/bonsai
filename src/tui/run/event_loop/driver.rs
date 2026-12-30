@@ -38,6 +38,9 @@ impl Frame {
 
 /// Every handle and per-loop mutable value one frame needs.
 pub(super) struct TuiLoop {
+    pub(super) startup_trust:
+        Option<tokio::sync::oneshot::Receiver<Result<crate::workspace_trust::WorkspaceTrust>>>,
+    pub(super) add_dirs: Vec<String>,
     pub(super) action_deps: Arc<RuntimeActionDeps>,
     pub(super) agent: Arc<Mutex<Agent>>,
     pub(super) session_store: Arc<Mutex<SessionStore>>,
@@ -126,6 +129,7 @@ impl TuiLoop {
         if let Some(flow) = self.drain_inputs(&mut frame).await? {
             return Ok(flow);
         }
+        frame.needs_redraw |= self.apply_saved_trust().await?;
         if let Some(flow) = self.drive_deferred_work(&mut frame).await? {
             return Ok(flow);
         }
@@ -633,12 +637,14 @@ impl TuiLoop {
             &self.model_catalog,
             &mut self.last_model_cache_signature,
         );
-        if send_held_task(
-            &mut self.app,
-            &self.tasks,
-            &self.session_store,
-            &self.registry,
-        ) {
+        if self.app.onboarding.saved_trust.is_none()
+            && send_held_task(
+                &mut self.app,
+                &self.tasks,
+                &self.session_store,
+                &self.registry,
+            )
+        {
             self.redraw_requested = true;
             return self.on_submit(KeyIntent::Submit).await;
         }

@@ -1,5 +1,5 @@
 // The settings pages. Server policy stays read-only.
-import { button, el, glyph, segments, selectField, liveRegion, plural } from './dom.js';
+import { TRUST_HINT, button, el, glyph, segments, selectField, liveRegion, plural } from './dom.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
@@ -358,7 +358,7 @@ export class SettingsView {
             catch { this.error.textContent = 'Could not open workspace trust. Reopen this folder.'; }
           }));
         } else {
-          this.workspace.append(el('p', 'meta', 'Change trust in Bonsai Desktop or the terminal app.'));
+          this.workspace.append(el('p', 'meta', w.trust === 'trusted' ? 'Manage trust in Bonsai Desktop.' : TRUST_HINT));
         }
         this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]), button("What's new", async () => {
           try { await this.hooks.whatsNew(); }

@@ -159,6 +159,7 @@ impl TuiRunContext {
 /// Complete runtime consumed by the interactive event loop.
 pub(crate) struct TuiRuntime {
     agent: Agent,
+    add_dirs: Vec<String>,
     workspace_trust: crate::workspace_trust::WorkspaceTrustGate,
     run_budget: crate::run_budget::RunBudget,
     run_session: crate::runtime::run_session::RunSession,
@@ -225,11 +226,11 @@ impl TuiRuntime {
             session_project_root,
             recovery_id,
             issue,
-            // The runtime opened them.
-            add_dirs: _,
+            add_dirs,
         } = run_context;
         Self {
             agent,
+            add_dirs,
             workspace_trust,
             run_budget: runtime.run_budget,
             run_session,

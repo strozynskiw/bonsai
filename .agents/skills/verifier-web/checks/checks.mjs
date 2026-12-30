@@ -74,3 +74,5 @@ for (const kind of ['test', 'build']) {
 }
 
 console.log('running and fixing checks passed');
+
+assert.match(checksError({code:'workspace_untrusted'}), /bonsai trust.*retry/i);

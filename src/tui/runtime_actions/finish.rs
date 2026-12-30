@@ -285,8 +285,8 @@ fn work(
     }
 }
 
-/// Even a preview can run Git filters or contact the forge. A trust
-/// decision saved during setup only takes effect on the next launch.
+/// Even a preview can run Git filters or contact the forge. Check the
+/// active runtime, not just a stored decision or UI mirror.
 fn open(
     app: &mut AppState,
     deps: &RuntimeActionDeps,
@@ -306,10 +306,16 @@ fn open(
             ))
         }
         Ok(_) => {
-            refuse(
-                &mut form,
-                "Trust this project and restart Bonsai to open this preview.",
-            );
+            let message = if app.notices.project_reload_pending {
+                format!(
+                    "Workspace trusted. To reload project settings, quit and run bonsai -c {session}."
+                )
+            } else {
+                format!(
+                    "Restricted workspace. To enable project settings, quit, run bonsai trust here, then bonsai -c {session}."
+                )
+            };
+            refuse(&mut form, &message);
             None
         }
         Err(_) => {

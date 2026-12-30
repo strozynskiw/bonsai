@@ -1,5 +1,5 @@
 // Running the project's own checks from a result, and asking for a fix.
-import { button as actionButton, el } from './dom.js';
+import { TRUST_HINT, button as actionButton, el } from './dom.js';
 import { reportCheckSummary } from './view.js';
 
 const FAILED = new Set(['failed', 'timed_out']);
@@ -39,7 +39,7 @@ export function checksError(e, kind = null) {
     checks_unavailable: 'No command found. Set [verification].' + (kind || 'test') + ' in .bonsai/config.toml',
     checks_need_coding_agent: 'Switch to the coding agent to run checks',
     session_busy: 'Checks can run after the agent finishes',
-    workspace_untrusted: 'Trust this workspace to run its commands',
+    workspace_untrusted: TRUST_HINT,
   })[e.code] ?? `Checks not started: ${e.code ?? e.message}`;
 }
 

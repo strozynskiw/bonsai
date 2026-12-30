@@ -103,7 +103,7 @@ const PROVIDER_CHOICES: [(&str, &str); 3] = [
 ];
 
 const SAFETY_CHOICES: [(&str, &str); 3] = [
-    ("Trust this workspace", "enable on next launch"),
+    ("Trust this workspace", "enable now"),
     ("Keep restricted", "use your own settings"),
     ("Sandbox and autonomy", "review settings"),
 ];
@@ -150,9 +150,9 @@ fn brief_lines(
         FirstRunStep::Safety => (
             SAFETY_TITLE,
             if columns {
-                "Trust takes effect at the next launch."
+                "Trust takes effect now."
             } else {
-                "Trust enables project tools and instructions at the next launch."
+                "Trust enables project tools and instructions now."
             },
             SAFETY_CHOICES,
             [
@@ -647,7 +647,7 @@ mod tests {
                     assert!(text.contains(&format!("> {selected}")), "{text}");
                     assert_eq!(text.matches("> ").count(), 1, "{text}");
                     if step == FirstRunStep::Safety && cursor == 0 {
-                        for part in ["tools", "instructions", "next launch"] {
+                        for part in ["tools", "instructions", "now"] {
                             assert!(text.contains(part), "missing {part}\n{text}");
                         }
                     }
@@ -684,9 +684,9 @@ mod tests {
         ] {
             let trust = rendered_at_size(FirstRunStep::Safety, 0, width, height);
             assert!(
-                trust.lines().any(
-                    |row| row.contains("> Trust this workspace") && row.contains("next launch")
-                ),
+                trust
+                    .lines()
+                    .any(|row| row.contains("> Trust this workspace") && row.contains("now")),
                 "{trust}"
             );
             assert!(
@@ -717,10 +717,7 @@ mod tests {
         for (cursor, (choice, _)) in SAFETY_CHOICES.into_iter().enumerate() {
             let frame = rendered_for(&app, step, cursor, 80, 15);
             assert!(frame.contains(&format!("> {choice}")), "{frame}");
-            assert!(
-                frame.contains("Trust takes effect at the next launch."),
-                "{frame}"
-            );
+            assert!(frame.contains("Trust takes effect now."), "{frame}");
             assert!(
                 frame.contains("Autonomy") && frame.contains("Esc later"),
                 "{frame}"

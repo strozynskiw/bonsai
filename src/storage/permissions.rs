@@ -112,6 +112,46 @@ impl Storage {
         project_id: i64,
         kind: RuleKind,
     ) -> Result<Vec<StoredPermissionRule>> {
+        Self::project_rules(&self.pool, project_id, kind).await
+    }
+
+    /// Check the same rules as the runtime before reading a workspace .env.
+    /// No project, database or permission record is created on first launch.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the existing database or trust rules cannot be read.
+    pub(crate) async fn read_workspace_trust(database: &Path, root: &Path) -> Result<bool> {
+        use sqlx::Connection;
+
+        let path = database.canonicalize()?;
+        let idle = !sidecar_path(&path, "-wal").try_exists()?
+            && !sidecar_path(&path, "-journal").try_exists()?;
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .immutable(idle);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+        let project: Option<i64> = sqlx::query_scalar("SELECT id FROM projects WHERE path = ?")
+            .bind(canonical_project_path(root))
+            .fetch_optional(&mut connection)
+            .await?;
+        let Some(id) = project else {
+            connection.close().await?;
+            return Ok(false);
+        };
+        let rules = Self::project_rules(&mut connection, id, RuleKind::WorkspaceTrust).await?;
+        connection.close().await?;
+        let mut service = crate::permissions::PermissionService::empty();
+        service.load_persisted(&rules);
+        Ok(service.check(crate::workspace_trust::PROJECT_TRUST_PATTERN) == Permission::Allow)
+    }
+
+    async fn project_rules<'a>(
+        executor: impl sqlx::Executor<'a, Database = Sqlite>,
+        project_id: i64,
+        kind: RuleKind,
+    ) -> Result<Vec<StoredPermissionRule>> {
         let rows = sqlx::query(
             r#"
             SELECT id, pattern, decision, scope
@@ -122,7 +162,7 @@ impl Storage {
         )
         .bind(kind.as_db_str())
         .bind(project_id)
-        .fetch_all(&self.pool)
+        .fetch_all(executor)
         .await
         .context("Failed to load permission rules")?;
 

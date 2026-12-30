@@ -47,7 +47,11 @@ pub(crate) async fn run_tui(
     // restores the persisted theme — so a persisted custom theme resolves before
     // the first frame. Malformed files are skipped with a warning; the same
     // errors surface in-TUI the next time `/theme` triggers a rescan.
-    for theme_error in crate::tui::theme::init_theme_files(&project_root, storage.home_dir()) {
+    for theme_error in crate::tui::theme::init_theme_files(
+        &project_root,
+        storage.home_dir(),
+        workspace_trust.state(),
+    ) {
         tracing::warn!(%theme_error, "skipping invalid theme file");
     }
     let (interaction, interaction_rx) = crate::interaction::InteractionService::new();
@@ -85,7 +89,7 @@ pub(crate) async fn run_tui(
 
     crate::tui::run::run_tui(tui_runtime).await
 }
-fn start_tui_catalog(
+pub(crate) fn start_tui_catalog(
     storage: &Storage,
     project_root: &std::path::Path,
     workspace_trust: &crate::workspace_trust::WorkspaceTrustGate,

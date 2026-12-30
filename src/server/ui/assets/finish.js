@@ -1,7 +1,7 @@
 // Finish: turn a session's work into one commit, from Review: chosen files in
 // the checkout, or a worktree's whole change.
 // bonsai runs Git itself; nothing here sends a message to the model.
-import { button as actionButton, el, liveRegion } from './dom.js';
+import { TRUST_HINT, button as actionButton, el, liveRegion } from './dom.js';
 import { plural } from './view.js';
 
 /** @typedef {{path: string, added: number, removed: number, kind: 'added'|'modified'|'deleted', owned: boolean}} FinishFile */
@@ -68,7 +68,7 @@ export function receiptText({ commit, branch, files }) {
 
 const REASONS = {
   session_busy: 'Wait for the agent to finish.',
-  workspace_untrusted: 'Trust this workspace in the terminal.',
+  workspace_untrusted: TRUST_HINT,
   slot_busy: 'Checkout busy. Try again later.',
   changes_moved: 'Files, branch or destination changed since preview. Review again.',
   interrupted_acceptance: 'Interrupted. Check the branch before retrying.',

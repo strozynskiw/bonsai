@@ -393,6 +393,8 @@ pub(crate) struct OnboardingState {
     pub(crate) first_run_step: Option<crate::onboarding::FirstRunStep>,
     /// The project was explicitly kept restricted before setup asked.
     pub(crate) workspace_restricted: bool,
+    /// Apply this explicit decision once the current runtime is idle.
+    pub(crate) saved_trust: Option<crate::workspace_trust::WorkspaceTrust>,
     /// The composer holds a task that is sent as soon as nothing is open and
     /// the active provider is connected. Closing the provider list keeps the
     /// text and drops this.

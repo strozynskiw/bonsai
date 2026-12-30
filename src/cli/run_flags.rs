@@ -84,7 +84,7 @@ pub(super) fn parse(args: &[String]) -> anyhow::Result<CliMode> {
     flags.finish()
 }
 
-pub(super) const COMMANDS: [&str; 16] = [
+pub(super) const COMMANDS: [&str; 17] = [
     "acp",
     "bug",
     "completions",
@@ -96,6 +96,7 @@ pub(super) const COMMANDS: [&str; 16] = [
     "review",
     "serve",
     "sessions",
+    "trust",
     "ui",
     "update",
     "web",

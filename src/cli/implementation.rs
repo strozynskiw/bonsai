@@ -81,6 +81,8 @@ pub(crate) enum CliMode {
     Completions {
         shell: CompletionShell,
     },
+    /// Reconsider trust locally, without loading the project.
+    Trust,
     /// `bonsai update [--check]` — run the native self-update now, ignoring
     /// the startup interval; `--check` reports without installing.
     Update {
@@ -168,6 +170,11 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
         }
         .ok_or_else(|| anyhow::anyhow!("Usage: bonsai completions bash|zsh|fish"))?;
         return Ok(CliMode::Completions { shell });
+    }
+
+    if args.get(1).is_some_and(|arg| arg == "trust") {
+        anyhow::ensure!(args.len() == 2, "Usage: bonsai trust");
+        return Ok(CliMode::Trust);
     }
 
     if args.get(1).is_some_and(|arg| arg == "update") {
@@ -587,6 +594,7 @@ Usage:
   bonsai model-catalog check <models-dev.json>
   bonsai model-catalog refresh
   bonsai doctor [--json] [--online | --gc]
+  bonsai trust                 review trust for the current folder in a terminal
   bonsai update [--check]
   bonsai bug --description <text> [--include-log]
   bonsai sessions [--limit <n>] [--json]   list this project's sessions and their ids
@@ -1034,6 +1042,17 @@ mod tests {
                 add_dirs: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn trust_command_never_accepts_a_decision_or_project_as_an_argument() {
+        let mut args = vec![String::from("bonsai"), String::from("trust")];
+        assert!(parse_cli_args(&args).is_ok());
+        for arg in ["--yes", "--allow", "trusted", ".", "--yolo", "--json"] {
+            args.push(arg.into());
+            assert!(parse_cli_args(&args).is_err(), "{arg}");
+            args.pop();
+        }
     }
 
     #[test]

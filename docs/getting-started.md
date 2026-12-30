@@ -135,7 +135,9 @@ installation shows two screens, then you type:
    store or this session only.
 2. **Choose what this project may do.** Trust the workspace or keep it
    restricted. Project config, MCP servers, hooks, skills, agents, and steering
-   files stay inert until the workspace is trusted and bonsai restarts. See
+   files stay inactive until you grant trust. Bonsai applies your choice
+   when idle and keeps your chat and draft. To reconsider a restriction,
+   run `bonsai trust` in the project folder. See
    [Security model](security.md#workspace-trust). The same screen shows the
    sandbox, autonomy and model in use, and **Sandbox and autonomy** changes the
    first two before you start. The [sandbox](sandbox.md) is on wherever the host

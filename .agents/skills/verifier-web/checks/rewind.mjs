@@ -188,3 +188,5 @@ try {
   assert.deepEqual(JSON.parse(calls[3].options.body), { request_id: request.request_id, checkpoint_id: 8, revision: request.revision });
 } finally { globalThis.fetch = fetchBefore; }
 console.log('checkpoint selection, guarded modes, navigation, refusals and uncertain receipt recovery passed');
+
+assert.match(rewindReason('workspace_untrusted'), /bonsai trust.*retry/i);

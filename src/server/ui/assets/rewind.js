@@ -1,6 +1,6 @@
 // Explicit checkpoint recovery. Uncertain requests survive closing the dialog
 // in this tab, and keep their original receipt and exact restore selection.
-import { button, el as node } from './dom.js';
+import { TRUST_HINT, button, el as node } from './dom.js';
 import { requestId } from './api.js';
 
 export const REWIND_MODES = [
@@ -19,7 +19,7 @@ export function rewindReason(code) {
     checkpoint_changed: 'Session changed. Refresh checkpoints.',
     checkpoint_not_found: 'Checkpoint unavailable. Refresh checkpoints.',
     rewind_conflict: 'File conflict or missing history. Check files or rewind conversation only.',
-    workspace_untrusted: 'Trust this workspace before restoring files or creating worktrees.',
+    workspace_untrusted: TRUST_HINT,
     recovery_required: 'Stop the server and use local recovery before resuming.',
     interrupted_acceptance: 'Rewind unconfirmed. Stop the server and use local recovery before resuming.',
     request_conflict: 'Check local recovery before resuming.',

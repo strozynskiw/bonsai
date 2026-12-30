@@ -106,14 +106,21 @@ fn main() -> anyhow::Result<()> {
     startup::process_started();
     let args: Vec<String> = std::env::args().collect();
     acp::external::pin_operator_paths();
+    // The local trust prompt must use the operator’s home, never a project override.
     // A long-lived desktop shell must not inherit the first folder's
     // .env (including its Bonsai home and provider URLs) for every window.
     if args
         .get(1)
-        .is_none_or(|arg| !matches!(arg.as_str(), "ui" | "review"))
+        .is_none_or(|arg| !matches!(arg.as_str(), "ui" | "review" | "trust"))
         && dotenv_enabled(std::env::var("BONSAI_DOTENV").ok().as_deref())
+        && let Ok(root) = std::env::current_dir()
+        && let Ok(file) = root.join(".env").symlink_metadata()
+        && file.is_file()
+        && let Ok(paths) = storage::BonsaiPaths::discover()
+        && trusted_dotenv(paths.db_path(), &root)
     {
-        let _ = dotenvy::dotenv();
+        // Never climb to an unrelated parent's configuration.
+        let _ = dotenvy::from_path(root.join(".env"));
     }
     let cli_mode = match cli::parse_cli_args(&args) {
         Ok(mode) => mode,
@@ -308,6 +315,7 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        CliMode::Trust => block_on_with_shutdown(cli::trust::run())?,
         CliMode::Sessions { command } => {
             logging::init_headless_tracing();
             let project = std::env::current_dir()?;
@@ -416,6 +424,20 @@ fn report_update_outcome(outcome: &update::UpdateOutcome) {
     }
 }
 
+// Only pay for the read-only preflight when a local .env exists. Finish
+// it before changing process environment or starting the application runtime.
+fn trusted_dotenv(database: &std::path::Path, root: &std::path::Path) -> bool {
+    database.is_file()
+        && tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .is_ok_and(|runtime| {
+                runtime
+                    .block_on(storage::Storage::read_workspace_trust(database, root))
+                    .unwrap_or(false)
+            })
+}
+
 fn dotenv_enabled(value: Option<&str>) -> bool {
     !value.is_some_and(|value| {
         matches!(
@@ -461,6 +483,41 @@ where
 #[cfg(test)]
 mod tests {
     use super::dotenv_enabled;
+
+    #[test]
+    fn trust_command_dotenv_requires_a_grant_for_this_exact_folder() -> anyhow::Result<()> {
+        use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
+        let home = tempfile::tempdir()?;
+        let project = tempfile::tempdir()?;
+        let database = home.path().join("test.db");
+        let root = project.path();
+        let file = root.join(".env");
+        std::fs::write(&file, "LOCAL_ONLY=true")?;
+        assert!(!super::trusted_dotenv(&database, root));
+        assert!(!database.exists());
+        let set = |state| {
+            super::block_on_with_shutdown(async {
+                let storage = crate::storage::Storage::open_at(&database).await?;
+                let id = storage.ensure_project(root).await?;
+                WorkspaceTrustGate::load(storage.clone(), id)
+                    .await?
+                    .set_state(state)
+                    .await?;
+                storage.close().await;
+                anyhow::Ok(())
+            })?
+        };
+        set(WorkspaceTrust::Restricted)?;
+        assert!(!super::trusted_dotenv(&database, root));
+        set(WorkspaceTrust::Trusted)?;
+        assert!(super::trusted_dotenv(&database, root));
+        let other = root.join("child");
+        std::fs::create_dir(&other)?;
+        assert!(!super::trusted_dotenv(&database, &other));
+        set(WorkspaceTrust::Restricted)?;
+        assert!(!super::trusted_dotenv(&database, root));
+        Ok(())
+    }
 
     #[test]
     fn benchmark_can_disable_repository_dotenv_loading() {

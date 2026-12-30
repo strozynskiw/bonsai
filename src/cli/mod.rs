@@ -3,6 +3,7 @@
 mod implementation;
 mod run_flags;
 pub(crate) mod sessions;
+pub(crate) mod trust;
 
 pub(crate) use implementation::*;
 

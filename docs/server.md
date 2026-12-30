@@ -101,6 +101,9 @@ API with the Bearer token it holds in memory; other origins still need
 
 Browser Settings displays workspace trust and agent limits as read-only.
 Change trust locally in [Desktop](desktop.md#workspace-trust) or the TUI.
+For a restricted folder, run `bonsai trust` in a terminal in that folder.
+Check the path before confirming. Reopen the commit preview in the same
+browser chat to use the saved decision.
 To change the agent limit, restart the server with `--agents`.
 Notification event choices (approval, question, done, failed) and appearance are saved in browser storage. **New chats** stores
 new-chat defaults for this browser origin and overrides by workspace path.

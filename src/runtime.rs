@@ -215,6 +215,12 @@ pub(crate) struct RuntimeBuilder {
     request: RuntimeBuildRequest,
 }
 
+#[derive(PartialEq, Eq)]
+enum RuntimeStart {
+    Launch,
+    TrustChanged,
+}
+
 impl RuntimeBuilder {
     pub(crate) fn new(request: RuntimeBuildRequest) -> Self {
         Self { request }
@@ -228,6 +234,18 @@ impl RuntimeBuilder {
     /// extension services cannot initialize, the selected provider is invalid,
     /// or the requested surface/session combination is inconsistent.
     pub(crate) async fn build(self) -> Result<RuntimeCore> {
+        self.assemble(RuntimeStart::Launch).await
+    }
+
+    /// Keep a live TUI session. Its SessionStart hooks have already run.
+    pub(crate) async fn rebuild_after_trust(self) -> Result<RuntimeCore> {
+        if self.request.surface != SurfaceKind::Tui {
+            bail!("Only the interactive terminal can change workspace trust");
+        }
+        self.assemble(RuntimeStart::TrustChanged).await
+    }
+
+    async fn assemble(self, start: RuntimeStart) -> Result<RuntimeCore> {
         let mut startup = crate::startup::StartupTimer::new(self.request.surface.label());
         let RuntimeBuildRequest {
             surface,
@@ -618,7 +636,7 @@ impl RuntimeBuilder {
                 && capabilities.volatile_context == VolatileContextMode::RefreshEachTurn,
         );
 
-        if surface != SurfaceKind::HeadlessCommand {
+        if start == RuntimeStart::Launch && surface != SurfaceKind::HeadlessCommand {
             fire_session_start_hooks(&mut agent, &hooks).await;
         }
         startup.record("session_start_hooks");

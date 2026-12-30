@@ -1,3 +1,6 @@
+// Only the local operator can grant trust. The browser retries the same action.
+export const TRUST_HINT = 'Run bonsai trust in this folder, then retry.';
+
 export function plural(n, noun) {
   return n + ' ' + (n === 1 ? noun : noun.replace(/y$/, 'ie') + 's');
 }

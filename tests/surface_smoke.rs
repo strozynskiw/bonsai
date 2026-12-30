@@ -64,6 +64,63 @@ fn recovery_helper(program: &str, home: &Path, root: &Path) -> std::process::Com
     command
 }
 
+#[test]
+fn trust_command_rejects_noninteractive_confirmation_before_opening_storage() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let data = home.path().join("data");
+    let mut child = std::process::Command::new(surface_binary()?)
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BONSAI_HOME", &data)
+        .env("BONSAI_DISABLE_KEYRING", "1")
+        .current_dir(root.path())
+        .arg("trust")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        // A fast rejection may already have closed the pipe.
+        let _ = input.write_all(b"trust\n");
+    }
+    let output = child.wait_with_output()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("interactive terminal"));
+    assert!(!data.exists());
+    Ok(())
+}
+
+#[test]
+fn trust_command_unknown_workspace_cannot_set_the_provider_before_startup() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join(".env"), "BONSAI_PROVIDER=local-fixture\n")?;
+    let output = std::process::Command::new(surface_binary()?)
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BONSAI_HOME", home.path().join("data"))
+        .env("BONSAI_DISABLE_KEYRING", "1")
+        .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+        .env("PATH", inherited_path())
+        .current_dir(root.path())
+        .args(["doctor", "--json"])
+        .output()?;
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let auth = report["checks"]
+        .as_array()
+        .context("missing doctor checks")?
+        .iter()
+        .find(|row| row["id"] == "provider_auth")
+        .context("missing doctor provider check")?;
+    assert!(
+        !auth["summary"]
+            .as_str()
+            .context("missing summary")?
+            .contains("Selected by BONSAI_PROVIDER")
+    );
+    Ok(())
+}
+
 #[derive(Clone)]
 struct RewindChat {
     requests: Arc<AtomicUsize>,

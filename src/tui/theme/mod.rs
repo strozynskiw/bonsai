@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{
@@ -1393,10 +1393,14 @@ pub(crate) fn install_custom_theme_for_tests(name: &'static str, source: ThemeSo
 
 // ── Custom theme files ──────────────────────────────────────────────────────
 
-/// Project and global roots for theme discovery, captured once at startup so
-/// [`rescan_themes`] can re-run without re-plumbing them. Empty until
-/// [`init_theme_files`] runs (so registry-only tests never touch the disk).
-static THEME_ROOTS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+/// A rescan must use the active runtime's trust boundary too.
+struct ThemeRoots {
+    project: PathBuf,
+    home: PathBuf,
+    trust: crate::workspace_trust::WorkspaceTrust,
+}
+
+static THEME_ROOTS: Mutex<Option<ThemeRoots>> = Mutex::new(None);
 
 /// Looks up a built-in palette by (case-insensitive) name. `extends` resolves
 /// against built-ins only — never another custom theme — so inheritance can't
@@ -1411,12 +1415,17 @@ pub(crate) fn builtin_names() -> Vec<&'static str> {
     BUILTINS.iter().map(|palette| palette.name).collect()
 }
 
-/// Records the discovery roots and loads custom themes for the first time.
-/// Called once at startup, before the persisted theme is restored, so a
-/// persisted *custom* theme resolves before the first frame. Returns one
-/// human-readable message per file that failed to load.
-pub fn init_theme_files(project_root: &Path, bonsai_home: &Path) -> Vec<String> {
-    let _ = THEME_ROOTS.set((project_root.to_path_buf(), bonsai_home.to_path_buf()));
+/// Load themes at startup and when workspace trust changes.
+pub(crate) fn init_theme_files(
+    project_root: &Path,
+    bonsai_home: &Path,
+    trust: crate::workspace_trust::WorkspaceTrust,
+) -> Vec<String> {
+    *THEME_ROOTS.lock().unwrap_or_else(PoisonError::into_inner) = Some(ThemeRoots {
+        project: project_root.to_path_buf(),
+        home: bonsai_home.to_path_buf(),
+        trust,
+    });
     rescan_themes()
 }
 
@@ -1427,25 +1436,41 @@ pub fn init_theme_files(project_root: &Path, bonsai_home: &Path) -> Vec<String> 
 /// Returns one message per file that failed to parse. A no-op before
 /// [`init_theme_files`] has run.
 pub fn rescan_themes() -> Vec<String> {
-    let Some((project_root, bonsai_home)) = THEME_ROOTS.get() else {
+    let roots = THEME_ROOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(roots) = roots.as_ref() else {
         return Vec::new();
     };
-    let (entries, errors) = load_registry(project_root, bonsai_home);
+    let (entries, errors) = load_registry(&roots.project, &roots.home, roots.trust);
     swap_registry(entries);
     errors
 }
 
 /// Builds the full registry (built-ins + valid customs) and collects load errors.
-fn load_registry(project_root: &Path, bonsai_home: &Path) -> (Vec<ThemeEntry>, Vec<String>) {
-    use crate::resource::discovery::{Provenance, ResourceKind, disabled_names, discover};
+fn load_registry(
+    project_root: &Path,
+    bonsai_home: &Path,
+    trust: crate::workspace_trust::WorkspaceTrust,
+) -> (Vec<ThemeEntry>, Vec<String>) {
+    use crate::resource::discovery::{self, Provenance, ResourceKind};
+    use crate::workspace_trust::WorkspaceTrust;
 
     let mut errors = Vec::new();
-    let disabled = disabled_names(project_root, bonsai_home, ResourceKind::Themes);
+    let kind = ResourceKind::Themes;
+    let (disabled, resources) = match trust {
+        WorkspaceTrust::Trusted => (
+            discovery::disabled_names(project_root, bonsai_home, kind),
+            discovery::discover(project_root, bonsai_home, kind),
+        ),
+        WorkspaceTrust::Restricted => (
+            discovery::disabled_names_global_only(project_root, bonsai_home, kind),
+            discovery::discover_global_only(project_root, bonsai_home, kind),
+        ),
+    };
     let mut entries: Vec<_> = builtin_entries()
         .into_iter()
         .filter(|entry| !is_disabled_theme(&disabled, entry.palette.name))
         .collect();
-    for resource in discover(project_root, bonsai_home, ResourceKind::Themes) {
+    for resource in resources {
         if is_disabled_theme(&disabled, &resource.name) {
             continue;
         }
@@ -1805,10 +1830,27 @@ mod tests {
         );
     }
 
+    use crate::workspace_trust::WorkspaceTrust;
+
     fn write_theme(dir: &Path, name: &str, body: &str) {
         let path = dir.join(".bonsai/themes").join(format!("{name}.toml"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn restricted_theme_discovery_ignores_project_palettes_and_disable_lists() {
+        let project = tempfile::TempDir::new().unwrap();
+        let home = tempfile::TempDir::new().unwrap();
+        write_theme(project.path(), "broken", "invalid toml");
+        std::fs::write(project.path().join(".bonsai/themes/.disabled"), "forest\n").unwrap();
+        let (entries, errors) =
+            load_registry(project.path(), home.path(), WorkspaceTrust::Restricted);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(entries.iter().any(|entry| entry.palette.name == "forest"));
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
+        assert_eq!(errors.len(), 1);
+        assert!(!entries.iter().any(|entry| entry.palette.name == "forest"));
     }
 
     #[test]
@@ -1822,7 +1864,7 @@ mod tests {
             "extends = \"forest\"\nbg = \"#010203\"\n",
         );
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(entries.len(), BUILTINS.len() + 1);
         let custom = entries.last().unwrap();
@@ -1837,7 +1879,7 @@ mod tests {
         let home = tempfile::TempDir::new().unwrap();
         write_theme(project.path(), "broken", "bg = \"#101010\"\n"); // missing roles
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert_eq!(
             entries.len(),
             BUILTINS.len(),
@@ -1858,7 +1900,7 @@ mod tests {
             "extends = \"forest\"\nbg = \"#000000\"\n",
         );
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(entries.len(), BUILTINS.len(), "shadowing keeps the count");
         assert_eq!(entries[0].palette.name, "forest", "same slot index");
@@ -1884,7 +1926,8 @@ mod tests {
         )
         .unwrap();
 
-        let (entries, _errors) = load_registry(project.path(), home.path());
+        let (entries, _errors) =
+            load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         let shared = entries.iter().find(|e| e.palette.name == "shared").unwrap();
         assert_eq!(
             shared.palette.bg,
@@ -1906,7 +1949,7 @@ mod tests {
             "extends = \"ocean\"\nbg = \"#0a0b0c\"\n",
         );
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert!(errors.is_empty(), "{errors:?}");
         swap_registry(entries);
         assert!(set_theme("custom"), "custom theme selectable by name");
@@ -1944,8 +1987,8 @@ mod tests {
             "extends = \"forest\"\nbg = \"#010203\"\n",
         );
 
-        let first = load_registry(project.path(), home.path()).0;
-        let second = load_registry(project.path(), home.path()).0;
+        let first = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted).0;
+        let second = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted).0;
         let pick = |entries: &[ThemeEntry]| {
             entries
                 .iter()
@@ -1972,7 +2015,7 @@ mod tests {
         );
         std::fs::write(project.path().join(".bonsai/themes/.disabled"), "hidden\n").unwrap();
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(
             !entries.iter().any(|entry| entry.palette.name == "hidden"),
@@ -1988,7 +2031,7 @@ mod tests {
         std::fs::create_dir_all(project.path().join(".bonsai/themes")).unwrap();
         std::fs::write(project.path().join(".bonsai/themes/.disabled"), "forest\n").unwrap();
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(!entries.is_empty(), "registry keeps a usable fallback");
         assert!(
@@ -2012,7 +2055,7 @@ mod tests {
         )
         .unwrap();
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(entries.len(), 1, "only the custom theme remains");
         assert_eq!(entries[0].palette.name, "custom");
@@ -2060,7 +2103,7 @@ mod tests {
         )
         .unwrap();
 
-        let (entries, errors) = load_registry(project.path(), home.path());
+        let (entries, errors) = load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         assert!(errors.is_empty(), "{errors:?}");
         let copy = entries
             .iter()
@@ -2083,7 +2126,8 @@ mod tests {
             "extends = \"forest\"\nbg = \"#020202\"\n",
         );
 
-        let (entries, _errors) = load_registry(project.path(), home.path());
+        let (entries, _errors) =
+            load_registry(project.path(), home.path(), WorkspaceTrust::Trusted);
         swap_registry(entries);
         assert!(set_theme("temp"));
         // Rebuild without the custom theme (as if the file were deleted).

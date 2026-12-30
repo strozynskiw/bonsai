@@ -10,6 +10,21 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Trust a workspace without losing your chat (next release)
+
+In the terminal, choose **Trust this workspace** during setup. Open
+`/finish` once the session is idle. Your conversation and draft stay in
+place. The preview makes no commit.
+
+To test a restriction, choose **Keep restricted** in a second disposable
+folder. Open the commit preview in the browser. In a terminal in that
+folder, run `bonsai trust`. Check the displayed path and press Enter to
+leave the restriction in place. Run it again, type `trust` and retry the
+preview in the same browser chat. The browser itself cannot grant trust.
+
+Only a folder trusted before startup can supply a local `.env` file.
+Existing shell variables take precedence.
+
 ## Review package checks in two repositories
 
 Start in a Cargo workspace with a second trusted workspace at `../api`.

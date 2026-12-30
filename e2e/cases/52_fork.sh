@@ -77,11 +77,19 @@ tui_keys "Plant a maple" Enter
 expect "the fork continues" "Model reply 3."
 if python3 - "$requests" <<'PY'
 import json, sys
-second, fork = [json.loads(line) for line in open(sys.argv[1])][1:3]
-text = json.dumps(fork["messages"])
-shared = second["messages"][:-1]
-assert "Plant an oak" in text and "Plant a maple" in text and "Plant a birch" not in text
-assert fork["messages"][1 : len(shared)] == shared[1:], "the shared history changed"
+second, fork = [json.loads(line)["messages"] for line in open(sys.argv[1])][1:3]
+# Trust now activates Git in this process. Its volatile state follows
+# each prompt and must describe the right checkout, not shared history.
+for messages, prompt, branch in [(second, "Plant a birch", "main"), (fork, "Plant a maple", "none (detached HEAD)")]:
+    assert messages[-2]["role"] == "user" and messages[-2]["content"] == prompt
+    state = messages[-1]
+    assert state["role"] == "user" and state["content"].startswith("Harness note: Bonsai runtime state")
+    assert f"- git branch: {branch}" in state["content"].splitlines()
+shared = second[1:-2]
+assert shared[-2]["content"] == "Plant an oak" and shared[-1]["content"] == "Model reply 1."
+assert fork[1 : 1 + len(shared)] == shared, "the shared history changed"
+assert "Plant a birch" not in json.dumps(fork)
+assert 'source="user shell command"' in fork[-3]["content"] and "uncommitted" in fork[-3]["content"]
 PY
 then _pass "the provider gets the same earlier history"
 else _fail "the forked request is wrong"; fi

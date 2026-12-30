@@ -22,9 +22,11 @@ CLI > env > .env > project > global > defaults
   override itself comes from the environment, so it works even in an
   untrusted workspace).
 - **global** — `$BONSAI_HOME/config.toml` (default `~/.bonsai/config.toml`).
-- `.env` is loaded automatically (disable with `BONSAI_DOTENV=0`) and never
-  overrides an already-set environment variable, so "env beats .env" needs
-  nothing from you.
+- At startup a previously trusted folder can supply its own regular `.env`
+  file. Parent folders and symlinks are skipped. Existing environment
+  variables take precedence. Set `BONSAI_DOTENV=0` to skip this step.
+  To use project variables on first launch, grant trust first with
+  `bonsai trust` in that folder.
 - There is no `--config` CLI flag yet; the env override covers that need.
 
 Merge rules per section:
@@ -466,7 +468,7 @@ variables are listed in [Providers](providers.md#built-in-connections).
 | --- | --- |
 | `BONSAI_HOME` | Home directory (default `~/.bonsai`) |
 | `BONSAI_CONFIG` | Replace the project config path |
-| `BONSAI_DOTENV` | `0/false/off/no` disables `.env` loading |
+| `BONSAI_DOTENV` | `0/false/off/no` skips the trusted workspace’s `.env` |
 | `BONSAI_PROVIDER` | Provider for a new headless run |
 | `BONSAI_AUTONOMY` | Startup autonomy level |
 | `BONSAI_SELF_REVIEW` | `auto\|on\|ask\|off` startup self-review mode |

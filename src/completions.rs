@@ -47,7 +47,7 @@ const BASH: &str = r#"_bonsai() {
   esac
 
   if (( COMP_CWORD == 1 )); then
-    COMPREPLY=( $(compgen -W "sessions export recheck web ui eval model-catalog doctor update recovery completions serve acp review work bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
+    COMPREPLY=( $(compgen -W "sessions export recheck web ui eval model-catalog doctor trust update recovery completions serve acp review work bug -h --help -V --version -c --continue -p --print --isolation --reduced-motion --screen-reader" -- "$cur") )
     return
   fi
 
@@ -118,6 +118,7 @@ _bonsai() {
       'ui:open the desktop app'
       'eval:run an evaluation suite or adapter'
       'model-catalog:validate a models.dev catalog'
+      'trust:review trust for this folder'
       'doctor:run release diagnostics'
       'update:install the newest signed release'
       'recovery:manage recovery worktrees'
@@ -179,6 +180,7 @@ complete -c bonsai -n __fish_bonsai_needs_command -a web -d 'Open the web UI'
 complete -c bonsai -n __fish_bonsai_needs_command -a ui -d 'Open the desktop app'
 complete -c bonsai -n __fish_bonsai_needs_command -a eval -d 'Run an evaluation suite or adapter'
 complete -c bonsai -n __fish_bonsai_needs_command -a model-catalog -d 'Validate a models.dev catalog'
+complete -c bonsai -n __fish_bonsai_needs_command -a trust -d 'Review trust for this folder'
 complete -c bonsai -n __fish_bonsai_needs_command -a doctor -d 'Run release diagnostics'
 complete -c bonsai -n __fish_bonsai_needs_command -a update -d 'Install the newest signed release'
 complete -c bonsai -n __fish_bonsai_needs_command -a recovery -d 'Manage recovery worktrees'
@@ -230,6 +232,7 @@ mod tests {
                 "eval",
                 "model-catalog",
                 "doctor",
+                "trust",
                 "update",
                 "recovery",
                 "completions",

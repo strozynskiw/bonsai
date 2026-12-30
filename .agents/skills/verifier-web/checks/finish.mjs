@@ -560,3 +560,5 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   assert.ok(ids({ ...idle, worktree: true }).includes('finish'));
 }
 console.log('finish checks passed');
+
+assert.match(finishError({code:'workspace_untrusted'}), /bonsai trust.*retry/i);

@@ -40,7 +40,7 @@ pub(in crate::tui::run) async fn persist_before_session_rotation(
 
 // Resuming another session also needs a durable flush, but it does not
 // permanently end the outgoing conversation's active episode.
-pub(super) async fn persist_required_snapshot(
+pub(in crate::tui::run) async fn persist_required_snapshot(
     storage: &Storage,
     session_id: SessionId,
     app: &mut AppState,

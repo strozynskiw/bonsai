@@ -3,7 +3,7 @@
 //! user extends bonsai by editing config, never by touching source.
 //!
 //! Precedence, highest first: `CLI > env > .env > project > global >
-//! defaults`. `.env` is loaded by `dotenvy::dotenv()` before this module ever
+//! defaults`. A trusted folder's `.env` is loaded by dotenvy before this module ever
 //! runs (`src/main.rs`) and dotenvy never overwrites a pre-set process env
 //! var, so "env > .env" falls out for free — nothing to build here. The CLI
 //! layer (a `--config <path>` flag) is not wired up yet; only the env

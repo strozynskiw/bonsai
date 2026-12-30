@@ -2441,6 +2441,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     let mut startup = crate::startup::StartupTimer::new("tui-surface");
     let TuiRuntime {
         mut agent,
+        add_dirs,
         workspace_trust,
         run_budget,
         run_session,
@@ -2551,7 +2552,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         );
         let mut app = AppState::new(&provider, model, cwd, branch);
         app.reasoning = reasoning;
-        app.refresh_agent_mirrors(&agent);
         app.modes.serenity_mode = serenity_mode;
         let configured = agent.config().vim_mode;
         app.modes.vim_mode_configured = configured.is_some();
@@ -2569,17 +2569,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         if let Some(form) = app.auth_form_mut() {
             form.credential_persistence = credential_persistence;
         }
-        app.resources.subagent_model_overrides = subagent_model_overrides;
-        // Share the agent's live custom-agent registry so the persona cycle + composer
-        // label resolve custom personas (composer edits hot-swap it).
-        app.resources.custom_agents = agent.custom_agents_handle();
-        // Hot-swap handles for `/skills` and `/agents`: both must open mid-run,
-        // and a running turn holds the agent lock for its entire duration, so
-        // their rows build from these instead of locking the agent.
-        app.resources.skills = agent.skills_handle();
-        app.resources.custom_commands = commands;
-        app.resources.keys = agent.config().keys.clone();
-        app.resources.builtin_subagents = agent.builtin_subagent_settings_handle();
+        trust::bind_resources(&mut app, &agent, commands, subagent_model_overrides);
         app
     };
     // Canonicalized so it matches the resolved absolute paths tools emit, letting
@@ -2589,13 +2579,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         .unwrap_or_else(|_| project_root.clone());
     if let Some(path_search) = path_search {
         app.set_path_search(path_search);
-    }
-    if let Some(step) = first_run_step {
-        app.onboarding.workspace_restricted = !workspace_trust.needs_prompt()
-            && workspace_trust.state() == crate::workspace_trust::WorkspaceTrust::Restricted;
-        crate::tui::runtime_actions::open_first_run_step(&mut app, step);
-    } else if workspace_trust.needs_prompt() {
-        workspace_trust.prompt_after_startup(interaction.clone(), &session_project_root);
     }
     let mut current_session_id = {
         let guard = session_store.lock().await;
@@ -2664,7 +2647,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         app.composer.draft_issue_request(issue);
         // After a trust question, sending is the user's next step.
         app.onboarding.send_when_connected =
-            app.onboarding.first_run_step.is_some() || !workspace_trust.needs_prompt();
+            first_run_step.is_some() || !workspace_trust.needs_prompt();
     }
     set_session_identity_or_default(
         &mut app,
@@ -2841,8 +2824,19 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
 
     push_startup_notices(&mut app, &registry, &session_store, &agent).await;
 
-    // Restoring a session clears the previous modal. Claim release notes only
-    // after that reset, leaving setup, trust and other dialogs undisturbed.
+    // Restoring a session clears modals and invalidates outstanding answers
+    // from the previous conversation. Ask only after the switch has settled,
+    // before allowing release notes to claim an otherwise empty screen.
+    let startup_trust = if let Some(step) = first_run_step {
+        app.onboarding.workspace_restricted = !workspace_trust.needs_prompt()
+            && workspace_trust.state() == crate::workspace_trust::WorkspaceTrust::Restricted;
+        crate::tui::runtime_actions::open_first_run_step(&mut app, step);
+        None
+    } else if workspace_trust.needs_prompt() {
+        Some(workspace_trust.prompt_after_startup(interaction.clone(), &session_project_root))
+    } else {
+        None
+    };
     if first_run_step.is_none() && !workspace_trust.needs_prompt() && app.modal.is_none() {
         let releases = crate::whats_new::take_unseen(&storage).await;
         if !releases.is_empty() {
@@ -2875,6 +2869,8 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         peer_bus: Some(peer_bus.clone()),
     });
     let mut frame_loop = driver::TuiLoop {
+        startup_trust,
+        add_dirs,
         action_deps,
         agent,
         session_store,
@@ -3811,6 +3807,7 @@ mod scroll;
 mod shell;
 mod shutdown;
 mod slash;
+mod trust;
 
 use shell::submit_shell_draft;
 #[cfg(test)]

@@ -112,7 +112,7 @@ for (const trust of ['restricted', 'trusted']) {
   const [heading, ...fields] = settings.workspace.children;
   assert.equal(heading.children[1].textContent, trustLabel(trust));
   assert.ok(fields.every(field => field.type !== 'button'));
-  assert.ok(fields.some(field => field.textContent?.includes('Bonsai Desktop')));
+  assert.ok(fields.some(field => field.textContent?.includes(trust === 'trusted' ? 'Bonsai Desktop' : 'bonsai trust')));
 }
 
 const {localDefaults, agentDefaults, approvalChoices, modelName} = await import(`${dir}/defaults.js`);

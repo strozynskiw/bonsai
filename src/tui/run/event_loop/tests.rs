@@ -13391,7 +13391,7 @@ async fn delivery_previews_require_trust_in_the_active_launch() {
         first.app.refresh_agent_mirrors(&agent);
         Arc::make_mut(&mut first.deps).agent = Arc::new(Mutex::new(agent));
         if trust == WorkspaceTrust::Restricted {
-            // Setup grants trust for the next launch only.
+            // A saved decision alone cannot grant access before the agent is replaced.
             crate::tui::runtime_actions::open_first_run_step(
                 &mut first.app,
                 crate::onboarding::FirstRunStep::Safety,
@@ -13419,7 +13419,7 @@ async fn delivery_previews_require_trust_in_the_active_launch() {
             if trust == WorkspaceTrust::Restricted {
                 let reason = form.error.as_deref().unwrap_or_default();
                 assert!(
-                    reason.contains("Trust this project") && reason.contains("restart"),
+                    reason.contains("Workspace trusted") && !reason.contains("Trust this project"),
                     "{input}: {reason}"
                 );
                 assert!(events.is_empty());

@@ -43,8 +43,19 @@ share a decision for each project root.
   the agent loads project settings. The private child process checks the
   folder path on the reply. A missing or invalid first choice stops startup.
   A later change reopens only that project.
-- The terminal asks after startup, so a new grant takes effect on the next
-  launch. Browser, HTTP and editor clients cannot grant trust.
+- The terminal applies your choice when the session is idle. You can open
+  `/finish` in that session. Granting trust does not approve any file edit,
+  command or publication.
+- To reconsider **Keep restricted**, open a terminal in the project folder
+  and run `bonsai trust`. Check the full path and type `trust` only if you
+  trust the project. Pressing Enter leaves the decision unchanged. There
+  is no noninteractive confirmation flag. The command ignores project
+  settings and `.env`.
+- Browser, HTTP and editor clients cannot grant trust. After a local grant,
+  retry the browser's commit preview in the same chat.
+- The process environment is set at launch. Only a previously trusted
+  folder can supply its own regular `.env` file. Export variables in the
+  shell if you need them before choosing trust.
 - **Headless runs cannot answer the prompt**, so they keep the restricted
   posture until an interactive session has trusted the workspace. Recovery
   worktrees also require prior trust, so internal Git snapshot operations
