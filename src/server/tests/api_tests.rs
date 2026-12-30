@@ -4803,27 +4803,50 @@ async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
 
 #[tokio::test]
 async fn http_stream_tail_joins_the_previous_transcript_page() {
+    async fn first_frame(request: reqwest::RequestBuilder) -> (String, Value) {
+        let mut stream = request.timeout(STATE_WAIT).send().await.unwrap();
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = stream.chunk().await.unwrap().unwrap();
+            for &byte in chunk.iter() {
+                if byte != b'\r' {
+                    bytes.push(byte);
+                }
+                if bytes.ends_with(b"\n\n") {
+                    let frame = std::str::from_utf8(&bytes).unwrap();
+                    let field =
+                        |key: &str| frame.lines().find_map(|s| s.strip_prefix(key)).unwrap();
+                    return (
+                        field("id: ").to_owned(),
+                        serde_json::from_str(field("data: ")).unwrap(),
+                    );
+                }
+            }
+        }
+    }
+
     let h = HttpFixture::new().await;
     h.resume().await;
     let (_, sink) = h.ctl().snapshot().await.unwrap();
     for index in 0..235 {
         sink.user_message(&format!("message {index}"));
     }
+    let counts = &h.f.db.storage.read_counts;
+    counts.take();
     let path = format!("/sessions/{}", h.f.id);
-    let mut stream = h.get(&format!("{path}/events")).send().await.unwrap();
-    let chunk = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
-    let tail: Value = serde_json::from_str(
-        chunk
-            .lines()
-            .find_map(|line| line.strip_prefix("data: "))
-            .unwrap(),
-    )
-    .unwrap();
+    let events = format!("{path}/events");
+    let (cursor, tail) = first_frame(h.get(&events)).await;
     assert_eq!(tail["total"], 235);
     assert_eq!(tail["offset"], 135);
     assert_eq!(tail["transcript"].as_array().unwrap().len(), 100);
     assert_eq!(tail["transcript"][0]["data"]["text"], "message 135");
-    drop(stream);
+    assert_eq!(counts.take(), [0, 0, 100], "stream snapshot");
+    sink.user_message("after disconnect");
+    let (_, event) = first_frame(h.get(&events).header("last-event-id", cursor)).await;
+    assert_eq!(event["kind"], "user_message");
+    assert_eq!(event["text"], "after disconnect");
+    assert!(counts.take()[2] <= 100, "replay copied older history");
+
     let previous: Value = h
         .get(&format!("{path}?offset=35&limit=100"))
         .send()
@@ -4837,6 +4860,23 @@ async fn http_stream_tail_joins_the_previous_transcript_page() {
     assert_eq!(previous["session_id"], tail["session_id"]);
     assert_eq!(previous["offset"], 35);
     assert_eq!(previous["transcript"][99]["data"]["text"], "message 134");
+
+    // The byte budget may drop more than the oldest entries outside the
+    // window. Both the first remaining row and the retry boundary stay absolute.
+    use crate::output::OutputSink;
+    sink.user_message(&"x".repeat(crate::server::contract::SNAPSHOT_BYTES));
+    sink.user_message("after large message");
+    sink.attempt_started();
+    sink.assistant_delta("partial");
+    let (_, trimmed) = first_frame(h.get(&events)).await;
+    assert_eq!(trimmed["total"], 239);
+    assert_eq!(trimmed["offset"], 237);
+    assert_eq!(trimmed["attempt_start"], 238);
+    assert_eq!(trimmed["transcript"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        trimmed["transcript"][0]["data"]["text"],
+        "after large message"
+    );
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 

@@ -1876,7 +1876,8 @@ impl Controller {
         Ok((snapshot, receiver))
     }
 
-    /// Obtain the replay owner under the same session fence as the snapshot.
+    /// Copy only the newest page under the same session fence as the replay
+    /// owner. The stream may trim more rows to fit its byte budget.
     pub(crate) async fn subscribe_stream(
         &self,
     ) -> Result<(
@@ -1884,7 +1885,11 @@ impl Controller {
         tokio::sync::broadcast::Receiver<super::sink::OrderedEvent>,
         Arc<SessionSink>,
     )> {
-        self.subscribe_window(|total| 0..total, true).await
+        self.subscribe_window(
+            |total| total.saturating_sub(super::contract::SNAPSHOT_ENTRIES)..total,
+            true,
+        )
+        .await
     }
 
     pub(crate) async fn page(

@@ -1666,11 +1666,12 @@ async fn stream(api: &Api, id: &Identity, sid: SessionId, headers: &HeaderMap) -
                 json!({"reason":"cursor_unavailable"}),
             ));
         }
-        let offset = contract::tail_offset(
+        let skip = contract::tail_offset(
             &snapshot.transcript,
             contract::SNAPSHOT_ENTRIES,
             contract::SNAPSHOT_BYTES,
         );
+        let offset = snapshot.transcript_offset + skip;
         initial.push_back((
             "snapshot",
             snapshot.watermark,
