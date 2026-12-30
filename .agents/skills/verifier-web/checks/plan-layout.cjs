@@ -33,6 +33,12 @@ async function check() {
         const first = await page.locator('#plan .plan-body').first().boundingBox();
         assert.ok(first.y + first.height <= 460, 'Show the goal on the first screen');
         if (width <= 760) {
+          assert.ok(await page.evaluate(() => ['.topbar .brand','#inbox-open','.plan-back','.plan-picker','.plan-options','.plan-head .primary'].every(selector => {
+            const item = document.querySelector(selector);
+            const {left, top, width, height} = item.getBoundingClientRect();
+            const target = document.elementFromPoint(left + width / 2, top + height / 2);
+            return width >= 44 && height >= 44 && item.contains(target);
+          })), 'Inbox and Mission Control share the phone toolbar without covering its actions');
           assert.ok(await head.evaluate(n => [...n.querySelectorAll('button,select')].every(b => {
             const rect = b.getBoundingClientRect();
             return !rect.width || (rect.width >= 44 && rect.height >= 44 && rect.x >= 0 && rect.right <= innerWidth);

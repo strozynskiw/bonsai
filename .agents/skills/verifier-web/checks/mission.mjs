@@ -224,7 +224,7 @@ assert.equal(isHeld({state:'held'}),true);
 
 // Agents of other open projects join the view, and never by guesswork.
 {
-  const { peerSessions, projectSections } = await import(`${dir}/mission.js`);
+  const { peerSessions, projectSections, controlSections, matchesSession } = await import(`${dir}/mission.js`);
   const agent = (id, extra = {}) => ({ id, title: 'Agent ' + id, updated_at_ms: now - 1000, progress_done: 1, progress_total: 2, ...extra });
   const pear = { label: 'b', name: 'Pear', agents: [agent(1, { pending_interactions: 1, working: true }), agent(2, { queued: true }), agent(3, { checks_failed: true, checks_passed: 1, checks_total: 2 })] };
   const { sessions: peers, queue: waiting } = peerSessions([
@@ -244,6 +244,10 @@ assert.equal(isHeld({state:'held'}),true);
   const { columns } = boardColumns([s(1, { working: true }), ...peers], waiting, {}, { now });
   assert.deepEqual(columns.needs.map(card => card.summary.id), ['b:1']);
   const sections = [{ name: 'needs', cards: columns.needs }, { name: 'running', cards: columns.running }];
+  assert.ok(matchesSession(peers[0], '', '#1'), 'search by the visible peer number');
+  const board = controlSections(columns, false, true);
+  assert.deepEqual(board.flatMap(section => section.cards.map(c => c.summary.id)), ['b:1', 1, 'b:2', 'b:3'],
+    'peer requests stay on the board because the local decision lane cannot show them');
   const grouped = projectSections(sections, [{ label: 'a', name: 'Apple', current: true }, pear]);
   assert.deepEqual(grouped.map(section => section.cards.map(card => card.summary.id)), [[1], ['b:1', 'b:2']]);
 }

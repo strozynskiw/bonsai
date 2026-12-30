@@ -35,12 +35,11 @@ assert.equal(matchesSessionScope({},'unknown'),true);
 
 // Two projects can have the same session id. Local live status only replaces
 // the corresponding local snapshot, and closed projects cannot report work.
-const { activityRows } = await import(`${dir}/sidebar.js`);
-const peer = {label:'other',agents:[{id:1,working:true},{id:2,queued:true},{id:3,updated_at_ms:30}]};
-const groups = activityRows([{id:1, working:true},{id:2},{id:3,updated_at_ms:20},{id:4,updated_at_ms:40}],
-  [peer,{...peer,current:true},{...peer,saved:true},{...peer,loading:true}],new Set([2]),1,
-  {running:true,pending:[{kind:'permission'}]});
-assert.deepEqual(groups.get('Needs you').map(r=>r.session.id), [1]);
-assert.deepEqual(groups.get('Running').map(r=>r.peer),[peer]);
-assert.equal(groups.get('Queued').length,2);
-assert.deepEqual(groups.get('Recent').map(r=>r.session.updated_at_ms),[40,30,20]);
+const { workCounts } = await import(dir + '/sidebar.js');
+const peer = {label:'other',agents:[{id:1,working:true},{id:2,queued:true},{id:3,working:true,pending_interactions:2}]};
+const peers = [peer,{...peer,current:true},{...peer,saved:true},{...peer,loading:true}];
+const local = [{id:1,working:true},{id:2,queued:true},{id:3}];
+assert.deepEqual(workCounts(local, peers), { running:2, pending:2 });
+assert.deepEqual(workCounts(local, peers, {id:1,running:true,pending:[{kind:'permission'}]}), { running:1, pending:3 });
+assert.deepEqual(workCounts(local, peers, {id:1,running:false,pending:[]}), { running:1, pending:2 });
+assert.deepEqual(workCounts([], undefined, {id:4,running:true,pending:[]}), { running:1, pending:0 });

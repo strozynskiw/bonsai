@@ -9,6 +9,8 @@ class Element extends EventTarget {
   dataset = {};
   children = [];
   classList = { toggle() {} };
+  getAttribute(name) { return this[name]; }
+  querySelector() { return null; }
   setAttribute(name, value) { this[name] = value; }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
@@ -85,11 +87,19 @@ assert.equal(view.current, 1);
   const lines = view.log.children.slice(1).map(row => row.children[0].textContent);
   assert.deepEqual(lines, ['Fixed parse_amount in src/parser.py:3', 'Still typing `next', 'Keep ``a`` and \\`literal`', '$ echo `date`']);
 }
-view.tabs.get('timeline').click();
+assert.deepEqual([...view.tabs.values()].map(button => button.textContent), ['List', 'Board']);
+assert.equal(view.timing['aria-pressed'], 'false');
+view.timing.click();
+assert.equal(view.timing['aria-pressed'], 'true');
+assert.equal(view.tabs.get('desk')['aria-pressed'], 'true');
+assert.equal(view.range.hidden, false);
 assert.equal(view.current, 1);
 view.tabs.get('board').click();
 assert.deepEqual(sections(), ['Done']);
+assert.ok(view.timing.hidden && view.range.hidden);
 view.tabs.get('desk').click();
+assert.equal(view.range.hidden, false, 'returning to List keeps the timeline');
+view.timing.click();
 view.more.focus();
 view.more.dispatchEvent(new Event('click'));
 assert.equal(view.more['aria-expanded'], 'true');
@@ -217,8 +227,25 @@ view.filter.value = '';
 phone.matches = false;
 view.render([{ id: 8, updated_at_ms: now, completion_status: 'completed', worktree: { id: 'ready' } }], [], now);
 assert.equal(view.board.children[0].className, 'column review-next', 'the lane must not inherit full-screen Review layout');
-console.log('mission view checks passed');
-
+// The old saved scope and grouping survive a timing change and a reload.
+{
+  const prefs = new Map([['bonsai.mission', JSON.stringify({scope:'one',group:'project'})]]);
+  globalThis.localStorage = {getItem: key => prefs.get(key), setItem: (key,value) => prefs.set(key,value)};
+  try {
+    const solo = new MissionView(new Element(), view.hooks);
+    solo.render([sessions[0]], [], now);
+    assert.ok(solo.board.hidden && !solo.info.hidden, 'one completed conversation needs no second copy');
+    solo.step(1);
+    assert.equal(document.activeElement, solo.cards[0], 'keyboard travel never opens a chat');
+    solo.cards[0].click();
+    assert.equal(opened.at(-1), 1);
+    solo.timing.click();
+    const restored = new MissionView(new Element(), view.hooks);
+    restored.render([sessions[0]], [], now);
+    assert.deepEqual(restored.choices.map(node => node.value), ['one','project']);
+    assert.ok(!restored.board.hidden && !restored.range.hidden);
+  } finally { delete globalThis.localStorage; }
+}
 // A model and autonomy picked for one draft survive a preference refresh.
 // The next successful submission returns the form to the saved defaults.
 view.setAutonomy({levels:[{id:'ask'}, {id:'balanced'}]});
@@ -287,3 +314,23 @@ for (const [label, selected, title] of [
     assert.equal(empty.textContent, undefined);
   }
 }
+
+// The board has room for one preview of the task. A generated title
+// ending in an ellipsis must not repeat the beginning of a long brief.
+{
+  const board = new MissionView(new Element(), view.hooks);
+  board.mode = 'board';
+  const prefix = 'Update ' + 'the project guide '.repeat(3);
+  const brief = prefix + 'for new contributors';
+  board.render([
+    { id: 8, title: prefix + '…', goal_objective: brief, updated_at_ms: now },
+    { id: 9, title: 'Run checks', goal_objective: 'Test the examples', updated_at_ms: now },
+  ], [], now);
+  const [same, different] = board.cards;
+  const detail = node => node.children.find(n => n.className === 'card-brief');
+  assert.equal(detail(same), undefined, 'do not repeat a shortened task title');
+  assert.equal(same.children[0].children.find(n => n.className === 'card-title').textContent, brief);
+  assert.equal(detail(different).textContent, 'Test the examples');
+}
+
+console.log('mission view checks passed');

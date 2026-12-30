@@ -47,6 +47,11 @@ async function check() {
         await page.fill('#message', 'Draft');
         await page.fill('#message', '');
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        for (const selector of ['#inbox-open','.topbar .brand']) {
+          if (width > 760 && selector.includes('brand')) continue;
+          const link = await page.locator(selector).boundingBox();
+          assert.ok(link && link.x >= 0 && link.x + link.width <= width && link.height >= (width > 760 ? 32 : 44));
+        }
         const panel = page.locator('#approval');
         const bounds = await panel.boundingBox();
         assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height);
@@ -180,6 +185,7 @@ async function check() {
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'chat-menu-open');
     await page.setViewportSize({width:1250,height:800});
+    await page.waitForFunction(() => document.querySelector('#inbox-count').textContent === '2');
     await page.click('#new-session');
     await send('Queued task');
     await page.click('#all-sessions');
@@ -188,16 +194,19 @@ async function check() {
     await page.locator('.needs .mission-pick').filter({hasText:'ask checks'}).click();
     const option = page.locator('.inbox-card .option').first();
     await option.click();
-    await mode('Work board');
+    await mode('Board');
     await page.waitForFunction(() => document.querySelectorAll('.inbox-card:not([hidden])').length === 2);
-    await mode('Run timeline');
+    assert.ok(await page.getByRole('button', {name:'Timeline',exact:true}).isHidden());
+    await mode('List');
+    await mode('Timeline');
+    assert.equal(await page.locator('.mission-modes [aria-pressed=true]').innerText(), 'List');
     assert.equal(await option.getAttribute('aria-pressed'), 'true');
     await page.selectOption('.mission-tools select:visible', '120');
     await page.waitForSelector('.run-track .queued');
     await page.locator('.queued .mission-pick').click();
     await mode('Remove from queue');
     await page.waitForSelector('.queued .mission-pick', {state:'detached'});
-    await mode('Decision desk');
+    await mode('Timeline');
     await page.keyboard.press(']');
     await page.waitForSelector('.inbox-card:focus');
     await page.keyboard.press(']');
@@ -208,12 +217,16 @@ async function check() {
     await page.waitForSelector('.inbox-card:visible .target');
     await mode('Deny');
     await page.waitForSelector('.inbox-card', {state:'detached'});
-    await mode('Run timeline');
+    await mode('Timeline');
     await page.waitForSelector('.run-track .done');
     // The short phone board should show the three recent titles, including
     // the queued chat, without shrinking or obscuring the review action.
     await page.setViewportSize({width:320,height:568});
-    await mode('Work board');
+    await mode('Board');
+    await mode('List');
+    await page.waitForSelector('.run-track .done');
+    assert.equal(await page.locator('[aria-label="Timeline window"]').inputValue(), '120');
+    await mode('Board');
     const recent = page.locator('.mission .recent');
     const review = recent.getByRole('button', {name:'Review changes'});
     await review.waitFor();

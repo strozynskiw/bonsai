@@ -40,7 +40,6 @@ export function inboxRows(sessions, peers, queue) {
 
 export function createInbox({ state, projects, $, answer, open, refresh, review, invalidate, preferences, save, recover, reconnect, switchModel, fix }) {
   const dialog = $('unified-inbox');
-  const badge = $('inbox-count');
   const body = el('div', 'rewind-body');
   const filters = el('div', 'segmented');
   const prompts = new InboxView(el('div', 'inbox'), {
@@ -191,8 +190,6 @@ export function createInbox({ state, projects, $, answer, open, refresh, review,
   function draw() {
     const unseen = r => !reviewed(r);
     const count = items => items.reduce((sum, item) => sum + (item.group ? 1 : item.row.pending_interactions), 0);
-    const urgent = count(rows.filter(r => r.group < 2 && unseen(r)));
-    badge.textContent = urgent || '';
     if (!dialog.open) return;
     const missing = peers?.filter(p => !p.current && (p.loading || !p.agents)) ?? [];
     coverage.hidden = !missing.length;

@@ -95,11 +95,23 @@ own order. Pins are stored by folder path. Choose **+** beside any
 folder to start a new chat there, or **Add folder** to open a new project.
 Switching preserves drafts while the project stays open.
 
-**Activity** shows chats from open projects, grouped by **Needs you**,
-**Running**, **Queued** and **Recent**. Select a row to open the chat in
-its own project. Waiting requests take precedence over running work.
-The activity list shows elapsed time, progress and blockers. Closed
-projects stay out of this live view.
+### Find chats and decisions
+
+| Where | What can I do here? |
+| --- | --- |
+| Chats | Find a conversation, resume it or start a new one. |
+| Inbox | See which requests need an answer. |
+| Mission Control | Check what is running, waiting or ready for review across open projects. |
+
+The browser opens **Mission Control** at `/`, a new chat at `/new` and a
+conversation at `/s/<id>`. Its review and plan add `/review` and `/plan`
+to that address. Settings use `/settings` and saved plans use `/plans`
+or `/plans/<id>`.
+
+Choose **Inbox** in the top bar on any page. The Inbox badge shows the
+number of outstanding requests across open projects. Press **Esc** to
+return to the same page, draft and scroll position. Inbox opens over the
+page and keeps its address.
 
 **Inbox** groups requests, issues, completed work and running agents. Filter by project or
 by outcome. Answer a question or approve a command on its card. For a
@@ -190,27 +202,29 @@ saved, the same place says so. In a browser, exports are ordinary downloads.
 
 ### Mission Control
 
-Choose **Mission Control** in the sidebar or press **G then M**. The
-sidebar stays in place, and **New chat** still opens the composer directly.
-With more than one project open, choose **All projects** or **This project**
-and group the agents by status or by project. **Open in…** takes you to a
-request in another project, because only that project can answer it.
+Choose **Mission Control** in the sidebar, tap the leaf in the top bar
+or press **G then M**. The running count covers open projects and excludes
+agents waiting for an answer or a slot. With multiple projects open, choose
+**All projects** or **This project** and group by status or project. Select
+**Open chat** to continue in the project that owns the request or queue.
 
-- **Decision desk** opens first. Select an agent to see its current request,
+- **List** opens first. Select an agent to see its current request,
   recent activity, progress and available actions. Use **[** and **]** to
   move between waiting requests, or **J** and **K** to step through agents.
-  **Open chat** takes you to the full conversation.
-- **Work board** shows pending decisions alongside running, queued, paused
+  A single finished chat opens directly in its detail pane.
+- **Board** shows pending decisions alongside running, queued, paused
   and finished work. Choose **Review changes** for an idle worktree.
   **Pause goal** and **Resume goal** control ongoing goals. **Stop run**
   asks before interrupting an ordinary run and leaves existing changes intact.
-- **Run timeline** shows the latest task per agent over 30 minutes, two
-  hours or one day. Select a row to inspect it. Stripes show time since
-  the app first saw a pending request. Dashes mark a queued start. Missing
-  timestamps and tasks that ended before the window are labeled separately.
+
+Turn on **Timeline** in **List** to compare each agent’s latest task over
+30 minutes, two hours or one day. Stripes show time since the app first
+saw a pending request. Dashes mark a queued start. Missing timestamps and
+tasks that ended before the window are labeled separately. The app remembers
+the toggle, project scope and grouping.
 
 Use the filter to find agents by title, task, model or session number
-(for example, `#42`). The Work board keeps approval requests visible even
+(for example, `#42`). Board keeps local approval requests visible even
 when the filter narrows the other lanes.
 
 The app reads task titles and session metadata from its private agent using
@@ -375,11 +389,11 @@ app with test support or a browser that allows notifications.
 
 In the palette, type a session number such as `#7` to jump to a session.
 Include a project name to narrow the results. Search for a settings page
-or an action such as **Agent activity**. Choose **Open inbox** or type
+or an action such as **Mission Control**. Choose **Open inbox** or type
 `/inbox` at the start of a message to browse requests and results.
 
 The desktop tray counts sessions with pending requests across open projects.
-**Needs you** counts individual requests in the current workspace.
+The **Inbox** badge counts individual requests across open projects.
 **Folder → Open Waiting Session** works even with alerts off or the tray
 hidden. When a request is waiting, the bracket keys also open the inbox
 from Review, Plan and Settings. Use Tab to focus a decision, then Enter

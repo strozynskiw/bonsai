@@ -10,6 +10,17 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Follow several agents (next release)
+
+In the browser or desktop app, open **Mission Control**. Choose **List**
+to inspect an agent or **Board** to compare progress. Turn on **Timeline**
+in List to see which runs overlapped.
+
+Try starting two chats in a disposable project. Leave a request waiting
+in one and type a draft in the other. Open **Inbox** from the top bar.
+Check that the request is there, then press **Esc**. Your draft and
+scroll position should be just as you left them.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

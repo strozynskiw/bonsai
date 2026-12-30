@@ -3,34 +3,26 @@
 import { loadBriefs, matchesSession } from './mission.js';
 import { wireOptions, navigationKey, verticalStep } from './dom.js';
 import { stepSession } from './route.js';
-import { el, sessionMeta, sessionTitle, activityText, runClock } from './view.js';
+import { el, sessionMeta, sessionTitle } from './view.js';
 
-const RECENT = 3;
 /** Chats shown under each day before "Show older". */
 const CHATS = 8;
 
-/** Exclude cold snapshots. Live prompts override a stale local status. */
-export function activityRows(local, peers, queued, current, live, includeRecent = true) {
-  const groups = new Map(['Needs you', 'Running', 'Queued', 'Recent'].map(label => [label, []]));
-  function add(session, peer) {
-    const active = !peer && session.id === current && live;
-    const pending = active ? live.pending.length : session.pending_interactions;
-    const running = active ? live.running : session.working;
-    const waiting = peer ? session.queued : queued.has(session.id);
-    const group = pending ? 'Needs you' : running ? 'Running' : waiting ? 'Queued' : 'Recent';
-    if (includeRecent || group !== 'Recent') groups.get(group).push({session, peer});
+/** Counts for the two shortcuts. A stream replaces just its local snapshot. */
+export function workCounts(sessions, projects, live) {
+  let running = 0, pending = 0;
+  function add(row) {
+    if (row.pending_interactions) pending += row.pending_interactions;
+    else if (row.working) running++;
   }
-  for (const session of local) add(session);
-  for (const peer of peers) {
-    if (!peer.current && !peer.loading && !peer.saved) {
-      for (const session of peer.agents ?? []) add(session, peer);
-    }
+  if (live) add({working:live.running, pending_interactions:live.pending.length});
+  for (const row of sessions) if (row.id !== live?.id) add(row);
+  for (const p of projects ?? []) {
+    if (!p.current && !p.loading && !p.saved) p.agents?.forEach(add);
   }
-  const recent = groups.get('Recent');
-  recent.sort((a,b) => (b.session.updated_at_ms ?? 0) - (a.session.updated_at_ms ?? 0));
-  recent.splice(RECENT);
-  return groups;
+  return {running, pending};
 }
+
 const COLLAPSED = 'bonsai.sidebar.collapsed';
 
 /** Waiting requests take precedence over running work; queued/idle work stays in All. */
@@ -79,14 +71,13 @@ export class SessionSidebar {
     filter.addEventListener('keydown', navigate);
     sessions.addEventListener('keydown', navigate);
     if (!dom.sessionPanel) return;
-    this.views = {projects:dom.projectSwitch, search:dom.searchOpen, activity:dom.activityOpen};
+    this.views = {projects:dom.projectSwitch, search:dom.searchOpen};
     if (!projects?.mode) dom.projectSwitch.before(project);
     for (const [view, control] of Object.entries(this.views)) {
       control.onclick = () => this.show(view === this.mode ? '' : view);
     }
     wireOptions(dom.sidebarMore, dom.sidebarOptions);
     dom.sidebarBack.onclick = () => this.show();
-    dom.sidebarBack.onkeydown = dom.activityList.onkeydown = navigate;
     dom.sessionPanel.addEventListener('keydown', e => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       if (this.mode) {
@@ -105,14 +96,13 @@ export class SessionSidebar {
     this.filter.value = this.query = '';
     this.lookup();
     this.filter.placeholder = view === 'projects' ? 'Find a project' : 'Search chats';
-    d.sideTools.hidden = !!view;
+    d.newSession.hidden = !!view;
     d.sidebarBack.hidden = !view;
     this.filter.setAttribute('aria-label', this.filter.placeholder);
     this.filter.setAttribute('aria-controls', view === 'projects' ? 'project-choices' : 'sessions');
-    d.sideSearch.hidden = !view || view === 'activity';
+    d.sideSearch.hidden = !view;
     d.sessionScopes.hidden = !this.scopesEnabled || view !== 'search';
-    d.activityList.hidden = view !== 'activity';
-    d.sessions.parentElement.hidden = view === 'projects' || view === 'activity';
+    d.sessions.parentElement.hidden = view === 'projects';
     for (const [name, control] of Object.entries(this.views)) control.setAttribute('aria-expanded', String(view === name));
     this.projects?.mode?.(view);
     if (this.scope !== 'all') this.setScope('all');
@@ -122,7 +112,7 @@ export class SessionSidebar {
   }
 
   entry() {
-    return this.mode === 'activity' ? this.dom.sidebarBack : this.mode ? this.filter : this.dom.searchOpen;
+    return this.mode ? this.filter : this.dom.searchOpen;
   }
 
   search() {
@@ -170,14 +160,7 @@ export class SessionSidebar {
     if (e.defaultPrevented) return;
     const key = navigationKey(e);
     const delta = verticalStep(key);
-    if (this.mode === 'activity') {
-      if (!delta) return;
-      e.preventDefault();
-      const rows = [this.dom.sidebarBack, ...this.dom.activityList.querySelectorAll('button')];
-      rows[rows.indexOf(e.target) + delta]?.focus();
-      return;
-    }
-    if (this.mode === 'projects' || e.target === this.dom.sidebarBack) return;
+    if (this.mode === 'projects') return;
     const input = e.target === this.filter;
     if (key === 'Escape') {
       if (this.filter.value) {
@@ -201,7 +184,7 @@ export class SessionSidebar {
     if (!delta || (!input && !e.target.dataset.id)) return;
     e.preventDefault();
     const current = input ? null : Number(e.target.dataset.id);
-    if (current === this.ids[0] && delta < 0) (this.dom.sideSearch?.hidden ? this.dom.activityOpen : this.filter).focus();
+    if (current === this.ids[0] && delta < 0) (this.dom.sideSearch?.hidden ? this.dom.newSession : this.filter).focus();
     else this.step(current, delta, true);
   }
 
@@ -223,58 +206,17 @@ export class SessionSidebar {
   render(sessions, queue, workspace, current, live, now = Date.now(), drafts = new Set()) {
     // Streaming tokens don't affect the list. Only compare small, live fields.
     const key = JSON.stringify([workspace?.name, workspace?.path, current, live?.running,
-      live?.goal, this.mode === 'activity' && live?.status, live?.pending.map(p => p.kind), Math.floor(now / 60000), ...drafts]);
+      live?.goal, live?.pending.map(p => p.kind), Math.floor(now / 60000), ...drafts]);
     const peers = this.projects?.peers;
     if (key === this.key && sessions === this.sessions && queue === this.queue && this.peers === peers) return;
     this.peers = peers;
+    if (this.dom.runningCount) {
+      const counts = workCounts(sessions, peers, live);
+      this.dom.runningCount.textContent = counts.running ? counts.running + ' running' : '';
+      this.dom.inboxCount.textContent = counts.pending || '';
+    }
     Object.assign(this, { key, sessions, queue, workspace, current, live, now, drafts });
     this.draw();
-  }
-
-  activity(name, queued) {
-    const { activityList, activityCount, projects } = this.dom;
-    if (!activityList) return;
-    const groups = activityRows(this.sessions, this.peers ?? [], queued, this.current, this.live, !activityList.hidden);
-    const running = groups.get('Running').length;
-    // Inbox, one line up, counts the agents that wait.
-    activityCount.textContent = running ? running + ' running' : '';
-    if (activityList.hidden) return;
-    const focused = activityList.contains(document.activeElement) && document.activeElement.dataset.chat;
-    const nodes = [];
-    for (const [label, entries] of groups) {
-      if (entries.length) nodes.push(el('li', 'side-label', label));
-      for (const {session, peer} of entries) {
-        const li = el('li');
-        const row = el('button', 'session');
-        row.dataset.chat = (peer?.label ?? '') + ':' + session.id;
-        row.title = sessionTitle(session);
-        row.setAttribute('aria-current', String(!peer && session.id === this.current));
-        const folder = projects?.activityName?.(peer) ?? peer?.name ?? name;
-        row.append(el('span', 'title', row.title), el('span', 'meta', '#' + session.id + ' · ' + folder));
-        if (label === 'Running' || label === 'Needs you') {
-          const live = !peer && session.id === this.current && this.live;
-          const task = activityText(session, live || null);
-          const line = el('span', 'activity-task');
-          if (session.run_started_at_ms) line.append(runClock(session.run_started_at_ms));
-          line.append(el('span', '', task));
-          row.title += ' · ' + task;
-          row.append(line);
-        } else if (label === 'Queued' && !peer && queued.get(session.id)?.state === 'held') {
-          row.append(el('span', 'meta', 'Held · Open Mission Control'));
-        } else if (label === 'Recent' && session.completion_status) {
-          row.lastChild.textContent += ' · ' + session.completion_status.replaceAll('_', ' ');
-        }
-        row.onclick = () => {
-          this.show();
-          if (peer) projects.openChat(peer, session.id);
-          else this.open(session.id);
-        };
-        li.append(row);
-        nodes.push(li);
-      }
-    }
-    activityList.replaceChildren(...(nodes.length ? nodes : [el('li', 'meta empty-list', 'No activity yet.')]));
-    if (focused) ([...activityList.querySelectorAll('button')].find(row => row.dataset.chat === focused) ?? this.dom.sidebarBack).focus({preventScroll:true});
   }
 
   draw(toggledOlder = false) {
@@ -282,7 +224,6 @@ export class SessionSidebar {
     const { query, project, list, workspace, current } = this;
     const name = workspace?.name || 'This workspace';
     const queued = new Map(this.queue.map(entry => [entry.id, entry]));
-    this.activity(name, queued);
     const filtered = query || this.scope !== 'all';
     if (this.projects?.mode) project.hidden = this.mode !== 'search' || !filtered;
     const briefs = query ? loadBriefs() : {};

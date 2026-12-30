@@ -309,9 +309,10 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await page.locator('#all-sessions').click();
     await page.locator('.inbox-card').waitFor();
     await matrix('busy');
-    await page.getByRole('button', {name:'Work board', exact:true}).click();
+    await page.getByRole('button', {name:'Board', exact:true}).click();
     await matrix('board');
-    await page.getByRole('button', {name:'Run timeline', exact:true}).click();
+    await page.getByRole('button', {name:'List', exact:true}).click();
+    await page.getByRole('button', {name:'Timeline', exact:true}).click();
     await matrix('timeline');
     assert.deepEqual(report.errors, []);
     console.log(`PASS ${report.comparisons.length} CSS appearance comparisons; detector sensitivity verified. Images and report: ${output}`);

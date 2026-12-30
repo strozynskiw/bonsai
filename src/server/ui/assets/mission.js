@@ -13,7 +13,7 @@ import { resizeMessageInput } from './chat.js';
 import { renderMarkdown } from './markdown.js';
 import { effortLabel, isOffered } from './models.js';
 import { lastResult, nextSteps } from './outcomes.js';
-import { diffCounts, el, formatCost, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, verificationSummary } from './view.js';
+import { diffCounts, el, formatCost, runClock, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, verificationSummary } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited']);
@@ -35,7 +35,7 @@ export function approvalOption({ id, summary }) {
 /** Match the same session details on the board and in the console sidebar. */
 export function matchesSession(summary, brief, filter) {
   if (!filter) return true;
-  if (/^#\d+$/.test(filter)) return filter === `#${summary.id}`;
+  if (/^#\d+$/.test(filter)) return filter === '#' + (summary.peer?.id ?? summary.id);
   return [sessionTitle(summary), brief, summary.model]
     .some(value => String(value ?? '').toLowerCase().includes(filter));
 }
@@ -297,14 +297,15 @@ export function missionSections(columns, phone = false) {
 }
 
 /** Use the same order for navigation and reading, with queued starts in FIFO order.
- * Work board already has a separate lane for interactive requests. */
+ * Board has a separate lane for local requests. Peer requests open in their own project. */
 export function controlSections(columns, phone, board) {
   const running = columns.running.filter(c => !c.queued);
   const queued = columns.running.filter(c => c.queued);
   const sections = missionSections({...columns, running}, phone);
   const live = sections.find(s => s.name === 'running');
+  const needs = board ? columns.needs.filter(c => c.summary.peer) : columns.needs;
   return [
-    ...(!board ? [{name:'needs',title:'Needs you',cards:columns.needs}] : []),
+    ...(needs.length ? [{name:'needs',title:'Needs you',cards:needs}] : []),
     ...(live ? [live] : []),
     ...(queued.length ? [{name:'queued',title:'Queued',cards:queued}] : []),
     ...sections.filter(s => s !== live),
@@ -482,7 +483,7 @@ export class MissionView {
     modes.setAttribute('role', 'group');
     modes.setAttribute('aria-label', 'Mission Control view');
     this.tabs = new Map();
-    for (const [mode, title] of [['desk','Decision desk'], ['board','Work board'], ['timeline','Run timeline']]) {
+    for (const [mode, title] of [['desk','List'], ['board','Board']]) {
       const tab = button(title, () => {
         this.mode = mode;
         this.refilter();
@@ -491,6 +492,14 @@ export class MissionView {
       this.tabs.set(mode, tab);
       modes.append(tab);
     }
+    const save = () => {
+      try { localStorage.setItem(VIEW_KEY, JSON.stringify(this.view)); } catch {}
+      this.refilter();
+    };
+    this.timing = button('Timeline', () => {
+      this.view.timing = !this.view.timing;
+      save();
+    });
     this.range = selectField([[30,'30 min'], [120,'2 hours'], [1440,'24 hours']], 'Timeline window');
     this.range.onchange = () => {
       this.span = Number(this.range.value) * 60000;
@@ -504,12 +513,11 @@ export class MissionView {
       select.addEventListener('change', () => {
         this.view[key] = select.value;
         this.selected = this.current;
-        try { localStorage.setItem(VIEW_KEY, JSON.stringify(this.view)); } catch {}
-        this.refilter();
+        save();
       });
       return select;
     });
-    this.tools.append(...this.choices, this.range, this.filter);
+    this.tools.append(...this.choices, this.timing, this.range, this.filter);
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
     const content = el('div', 'mission-main');
@@ -641,15 +649,17 @@ export class MissionView {
     groupBy.hidden = !this.here;
     const byProject = this.here && this.view.group === 'project';
     this.tools.hidden = !sessions.length && !queue.length && single;
-    const key = JSON.stringify([this.root.hidden, this.here, byProject, this.mode, this.selected, this.span, ...this.waits, sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
+    const key = JSON.stringify([this.root.hidden, this.here, byProject, this.mode, this.view.timing, this.selected, this.span, ...this.waits, sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
     // Keep result activation in sync even when typing and pressing Enter
     // within the same animation frame.
     this.refilter = () => this.render(own.sessions, own.queue);
     const board = this.mode === 'board';
-    const timeline = this.mode === 'timeline';
-    this.root.dataset.view = this.mode;
+    const timeline = !board && this.view.timing === true;
+    this.root.dataset.view = timeline ? 'timeline' : this.mode;
+    this.timing.hidden = board;
+    this.timing.setAttribute('aria-pressed', String(timeline));
     this.range.hidden = !timeline;
     for (const [mode, tab] of this.tabs) tab.setAttribute('aria-pressed', String(mode === this.mode));
     this.cards = [];
@@ -658,14 +668,17 @@ export class MissionView {
     const focusId = focused?.dataset.sessionId;
     const focusAction = document.activeElement?.dataset.cardAction;
     const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, query });
-    const sections = byProject ? projectSections(controlSections(columns, this.phone.matches, false), open)
-      : controlSections(columns, this.phone.matches, board);
+    const groups = controlSections(columns, this.phone.matches, board);
+    const sections = byProject ? projectSections(groups, open) : groups;
     const list = sections.flatMap(section => section.cards);
     const chosen = list.find(c => c.summary.id === this.selected) ?? list[0];
     if (this.current !== chosen?.summary.id) this.inspect.scrollTop = 0;
     this.current = chosen?.summary.id;
     this.firstId = list[0]?.summary.id;
     this.firstPeer = list[0]?.summary.peer;
+    // A single finished chat opens directly in its detail pane.
+    this.board.hidden = !board && !timeline && !query && !olderDone &&
+      list.length === 1 && chosen.column === 'done' && !landable(chosen.summary);
     this.info.hidden = this.log.hidden = board || !chosen;
     this.info.replaceChildren();
     this.filterPrompts();
@@ -695,7 +708,7 @@ export class MissionView {
     const active = [], finished = [];
     const older = name => name === 'done' || name === 'recent' || name === 'older';
     if (byProject && olderDone > 0) sections.push({ name: 'older', title: 'Older', cards: [], empty: '' });
-    const nodes = sections.filter(section => section.cards.length || (older(section.name) && olderDone > 0)).map(({ name, title, empty, cards }) => {
+    const nodes = this.board.hidden ? [] : sections.filter(section => section.cards.length || (older(section.name) && olderDone > 0)).map(({ name, title, empty, cards }) => {
       const column = el('section', `column ${name === 'review' ? 'review-next' : name}`);
       column.setAttribute('aria-label', title);
       const heading = el('h2', 'label', title);
@@ -752,6 +765,7 @@ export class MissionView {
   step(delta) {
     const index = this.cards.findIndex(button => button.getAttribute('aria-pressed') === 'true');
     const next = index < 0 ? this.cards.at(delta > 0 ? 0 : -1) : this.cards[index + delta];
+    if (this.board.hidden) return next?.focus();
     next?.click();
     this.board.querySelector('[aria-pressed=true]')?.focus();
   }
@@ -759,12 +773,12 @@ export class MissionView {
   choose(id) {
     this.selected = id;
     this.refilter();
-    if (this.mode === 'timeline' || this.root.clientWidth <= 640) this.inspect.scrollIntoView({block:'start'});
+    if (this.view.timing || this.root.clientWidth <= 640) this.inspect.scrollIntoView({block:'start'});
   }
 
   #row(card, now) {
     const {summary:s} = card;
-    const timeline = this.mode === 'timeline';
+    const timeline = this.view.timing === true;
     const node = el('div', 'mission-row');
     node.dataset.sessionId = String(s.id);
     const pick = button('', () => this.choose(s.id), 'mission-pick' + (card.column === 'needs' ? ' asks' : ''));
@@ -772,7 +786,7 @@ export class MissionView {
     pick.dataset.cardAction = 'select';
     pick.addEventListener('keydown', e => this.navigate(e));
     const title = sessionTitle(s);
-    pick.title = title;
+    pick.title = '#' + (s.peer?.id ?? s.id) + ' · ' + title;
     const meta = sessionMeta(s, null, now).text;
     const status = card.held ? 'Held' : card.queued ? 'Queued' : card.column === 'needs' ? meta
       : s.working ? 'Running' : landable(s) ? 'Review' : card.column === 'paused' ? cardActivity(card) : 'Done';
@@ -788,7 +802,8 @@ export class MissionView {
       const sub = card.column === 'needs' ? status : card.queued ? (card.held ? 'Held' : 'Waiting for a slot')
         : cardVerification(s)?.label || cardActivity(card) || modelLabel(s.model);
       if (sub || project) name.append(el('span', 'mission-sub', [project, sub].filter(Boolean).join(' · ')));
-      if (!['needs','paused'].includes(card.column)) pick.append(el('span', 'meta', meta));
+      if ((s.working || s.pending_interactions) && s.run_started_at_ms) pick.append(runClock(s.run_started_at_ms));
+      else if (!['needs','paused'].includes(card.column)) pick.append(el('span', 'meta', meta));
     }
     node.append(pick);
     this.cards.push(pick);
@@ -882,7 +897,8 @@ export class MissionView {
     const node = el('article', `card${card.column === 'needs' ? ' attention' : ''}`);
     node.dataset.sessionId = String(summary.id);
     const open = el('button', 'card-open');
-    if (!detail) {
+    const standalone = !detail || this.board.hidden;
+    if (standalone) {
       this.cards.push(open);
       open.addEventListener('keydown', e => this.navigate(e));
     }
@@ -890,8 +906,13 @@ export class MissionView {
     const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
     const head = el('div', 'card-head');
     if (!detail) head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`));
-    head.append(el(detail ? 'h2' : 'span', 'card-title', sessionTitle(summary)));
-    if (!detail) head.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
+    // A shortened prompt and its brief otherwise use both preview rows
+    // for the same words. Let the board wrap the full text once.
+    const title = sessionTitle(summary);
+    const heading = !detail && title.endsWith('…') && card.brief?.startsWith(title.slice(0, -1))
+      ? card.brief : title;
+    head.append(el(detail ? 'h2' : 'span', 'card-title', heading));
+    if (standalone) head.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     if (detail) {
       node.setAttribute('aria-label', sessionTitle(summary));
       open.textContent = 'Open chat';
@@ -900,12 +921,11 @@ export class MissionView {
     const body = detail ? node : open;
     const { peer } = summary;
     if (peer && detail && card.column === 'needs') {
-      open.textContent = 'Open in ' + peer.project.name;
       body.append(el('p', 'card-brief', `Open ${peer.project.name} to reply.`));
     } else if (this.here && (detail || this.view.group !== 'project')) {
       body.append(el('p', 'card-worktree', peer?.project.name ?? this.here));
     }
-    if (card.brief && card.brief !== summary.title) body.append(el('p', 'card-brief', card.brief));
+    if (card.brief && card.brief !== heading) body.append(el('p', 'card-brief', card.brief));
     const progress = todoProgress(summary.todos);
     if (progress) {
       const wrapper = el('div', 'card-progress');
@@ -920,7 +940,7 @@ export class MissionView {
     else if (landedLabel(summary.landed)) body.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = !detail && cardActivity(card);
     if (activity) body.append(el('p', 'card-activity mono', activity));
-    const evidence = !detail && !card.queued && cardVerification(summary);
+    const evidence = standalone && !card.queued && cardVerification(summary);
     if (evidence) {
       const badge = el('p', `verification ${evidence.tone}`, evidence.label);
       badge.title = `Last run · ${evidence.detail}`;
@@ -931,6 +951,8 @@ export class MissionView {
     body.append(foot);
     open.addEventListener('click', () => peer ? this.hooks.openPeer(peer) : this.hooks.open(summary.id));
     node.append(open);
+    // A peer id only makes sense in the other project's window.
+    if (peer) return node;
     if (summary.loaded && !card.queued && card.column !== 'needs') {
       const action = summary.goal_state === 'active' ? 'pause' : summary.goal_state === 'paused' ? 'resume' : summary.working ? 'stop' : null;
       if (action) {

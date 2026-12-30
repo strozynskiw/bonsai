@@ -37,7 +37,7 @@
     <a class="meta mono" id="pull-request" target="_blank" rel="noopener" hidden></a>
     <div class="run-summary" id="run-summary" hidden><span id="run-state"></span><span id="run-progress"></span></div>
     <span class="spacer"></span>
-    <button id="needs-you" type="button" title="Open inbox" hidden>Needs you <span class="mono"></span></button>
+    <button id="inbox-open" class="button quiet" title="Open inbox" type="button" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 14 6 4h12l4 10v6H2zM2 14h6l2 3h4l2-3h6"/></svg>Inbox<span id="inbox-count" class="meta"></span></button>
     <button class="ctx-meter" id="ctx-meter" type="button" aria-controls="context-panel" hidden><span class="ctx-word">Context</span><span class="ctx-bar" aria-hidden="true"><i></i></span><span id="ctx-share"></span></button>
     <span class="meta mono" id="usage"></span>
     <button class="panel-open" id="find-open" type="button" aria-label="Find in chat" aria-controls="chat-find" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg></button>
@@ -53,11 +53,7 @@
       <button id="project-switch" class="project-name" type="button" aria-expanded="false" hidden>Projects</button>
       <button id="search-open" class="icon-button" type="button" aria-label="Search chats" title="Search chats" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg></button>
     </div>
-    <div class="side-tools" id="side-tools">
-      <button id="new-session" class="all-sessions" type="button" title="New chat"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>New chat</button>
-      <button id="inbox-open" class="all-sessions" type="button" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 14 6 4h12l4 10v6H2zM2 14h6l2 3h4l2-3h6"/></svg>Inbox<span id="inbox-count" class="meta"></span></button>
-      <button id="activity-open" class="all-sessions" type="button" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Activity<span id="activity-count" class="meta"></span></button>
-    </div>
+    <button id="new-session" class="all-sessions" type="button" title="New chat"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>New chat</button>
     <button class="all-sessions" type="button" id="sidebar-back" hidden>‹ Back to chats</button>
     <div id="side-search" hidden>
       <div class="sidebar-head">
@@ -76,14 +72,13 @@
         <button class="project-name" id="project-name" type="button" aria-expanded="true" aria-controls="sessions">This workspace</button>
         <ul class="session-list" id="sessions"></ul>
       </div>
-      <ul class="session-list" id="activity-list" hidden></ul>
     </div>
     <div id="sidebar-options" hidden>
       <button class="all-sessions" id="saved-plans" type="button">Saved plans</button>
       <button id="manage-history" class="all-sessions" type="button">Manage history</button>
     </div>
     <div class="side-footer">
-      <a id="all-sessions" class="all-sessions" href="/"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z"/></svg>Mission Control</a>
+      <a id="all-sessions" class="all-sessions" href="/"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z"/></svg>Mission Control<span class="meta" id="running-count"></span></a>
       <button id="sidebar-more" class="icon-button" type="button" aria-controls="sidebar-options" aria-expanded="false" aria-label="More options" title="More options">⋯</button>
     </div>
     <div id="divider" role="separator" aria-label="Sidebar width" aria-orientation="vertical" aria-controls="session-panel" aria-valuemin="224" aria-valuemax="400" aria-valuenow="264" tabindex="0" title="Drag or use arrow keys to resize. Double-click to reset."></div>

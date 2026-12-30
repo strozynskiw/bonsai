@@ -251,9 +251,9 @@ the edge to reset its width.
 
 - **Add folder…** opens another repository. You can also press **⌘O** on
   Mac or **Ctrl+O** on Linux, or run `bonsai ui` in the other repository.
-- **Mission Control** in the sidebar opens the selected project's board.
-  Use the project picker beside **bonsai** to switch boards. A project
-  with no chats opens a blank chat.
+- **Mission Control** shows agents across open projects. Choose **This
+  project** to narrow the list. Use the project picker beside **bonsai**
+  to switch projects.
 - **Close this project…** in the picker stops that project's server and
   removes it from the next launch. Saved chats stay in the sidebar.
   Quitting stops all open servers.
@@ -284,7 +284,11 @@ and resolve unfinished worktrees first. Run `/new` to leave a current TUI task.
 
 ### Using Mission control
 
-Open **Mission control** for a project overview. Answer prompts in **Needs you**.
+Open **Mission Control** from the sidebar, tap the leaf in the top bar or
+press **G then M**. Choose **List** to inspect one agent or **Board** to
+compare several. In List, turn on **Timeline** to see when tasks overlapped.
+
+Answer prompts in **Needs you**.
 Completed worktrees appear under **Review next**. Open **Review changes** to
 inspect the patch and checks, then **Finish** it: one commit under your name, on a new
 or the current branch. **Commit and open PR** shows the exact destination and pushes
@@ -292,9 +296,7 @@ only when you confirm. If your project changed the same lines meanwhile, choose
 **Resolve conflicts** first. Applying without a commit and discarding are under **More**.
 
 Use **Filter agents** to find sessions by name, task or model, including
-older sessions. Press **Esc** to clear the filter. The inbox always shows
-requests from every agent in the selected project and closes when the last
-request is resolved.
+older sessions. Press **Esc** to clear the filter.
 
 **Paused · blocked** includes failed and interrupted runs. On a phone,
 look under **Recent** for the same status. Finished worktrees stay visible
@@ -305,13 +307,13 @@ desktop includes open projects and the latest saved results from closed
 projects. **Respond** opens the waiting card in its own project. Prompt text
 and decisions stay there. **Mark reviewed** hides a result in this window
 until you restore it under **Reviewed** or the agent finishes new work.
-**Activity** shows running time, progress and what each agent is waiting for.
+
 Use **⌘K** or **Ctrl+K** to find agents by project, name or session number,
 jump to a settings page or run an action.
 
-The **Needs you** count includes approvals and questions across the workspace.
-Click it to open the inbox without losing your chat draft. Select the session
-name on a request to see that exact prompt in chat. Outside a text field,
+The **Inbox** badge counts approvals and questions across open projects.
+Open it from any page and press **Esc** to return without losing your draft
+or scroll position. Select a session name to see the prompt in chat. Outside a text field,
 press `[` or `]` to move between requests, including from Review, Plan or
 Settings. Tab to a decision and press Enter to confirm it.
 When **Allow once** is available, look under **More options** for matching,

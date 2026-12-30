@@ -34,7 +34,7 @@ export function createWorkspace({ state, dom, $ }) {
   });
   // Theme setup can schedule an immediate attention update when a restored
   // project starts hidden, before the first animation frame. The update reads
-  // the notifier and the panels.
+  // the notifier.
   const theme = new ThemeController(schedule);
 
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -170,7 +170,7 @@ export function createWorkspace({ state, dom, $ }) {
     },
     spawn: (...args) => spawn(...args),
     open: (id) => select(id).catch(openFailed),
-    projects: () => projects?.peers,
+    projects: () => projects?.peers?.map(p => ({...p, name:projects.activityName?.(p) ?? p.name})),
     openPeer: ({ project, id }) => projects.openChat(project, id),
     unqueue: (id) => queueAction(id, false),
     release: (id) => queueAction(id, true),
@@ -274,16 +274,12 @@ export function createWorkspace({ state, dom, $ }) {
 
   function updateAttention() {
     const live = liveSession();
-    // The sidebar's Inbox already shows the count.
-    const covered = !panels.state.sessions && !state.reviewing;
-    const key = `${state.sessionsVersion}:${live?.id}:${live?.pending.length}:${covered}`;
+    const key = `${state.sessionsVersion}:${live?.id}:${live?.pending.length}`;
     if (key === state.attentionKey) return;
     state.attentionKey = key;
     notifier.waiting(state.sessions, live);
     const count = pendingCount(state.sessions, live);
     document.title = count ? `(${count}) bonsai` : 'bonsai';
-    dom.needsYou.hidden = !count || covered;
-    dom.needsYou.firstElementChild.textContent = String(count);
   }
 
   function toggleFocus() {
@@ -304,7 +300,7 @@ export function createWorkspace({ state, dom, $ }) {
     }
     unified.render();
     sidebar.render(state.sessions, state.queue, projects?.name ? {...workspace, name:projects.name} : workspace, s?.id,
-      live && { pending: live.pending, status: live.status, todos: live.todos, running: isRunning(live), goal: live.goal?.state }, Date.now(), chat.draftIds);
+      live && { id: live.id, pending: live.pending, running: isRunning(live), goal: live.goal?.state }, Date.now(), chat.draftIds);
     const summary = s && state.sessions.find((x) => x.id === s.id);
     const queued = s && state.queue.find(entry => entry.id === s.id);
     if (s) fresh = false;
@@ -325,6 +321,8 @@ export function createWorkspace({ state, dom, $ }) {
       : fresh ? (panels.narrow.matches || !projects) && workspace ? 'New chat · ' + (projects?.name || workspace.name) : 'New chat' : '';
     const isolation = summary?.worktree ? summary.worktree.combined ? 'combined result' : 'worktree' : '';
     const phase = queued ? queued.state === 'held' ? 'held' : 'queued' : state.readOnly ? 'read-only' : '';
+    const counts = home ? mission.tools : dom.allSessions;
+    if (dom.runningCount.parentElement !== counts) counts.append(dom.runningCount);
     dom.detail.textContent = s && !state.settings && !state.library ? [isolation, phase].filter(Boolean).join(' · ') : '';
     dom.title.title = [dom.title.textContent, dom.detail.textContent].filter(Boolean).join(' · ');
     dom.detail.title = isolation ? 'In a separate Git worktree. Open Review to commit, apply or discard the changes.' : '';
@@ -868,12 +866,7 @@ export function createWorkspace({ state, dom, $ }) {
   function openPalette() {
     if (!state.api) return;
     panels.close(false);
-    const shortcuts = [
-      {id:'activity', group:'Go to', label:'Agent activity', keywords:'progress running queue blockers', run:() => {
-        if (panels.state.sessions) panels.open('sessions');
-        sidebar.show('activity');
-      }},
-    ];
+    const shortcuts = [];
     if (state.sessions.length) shortcuts.push({id:'history', group:'Go to', label:'Manage history', keywords:'delete remove project agent sessions', run:manageHistory});
     const project = projects?.name || state.about?.workspace?.name;
     if (project) shortcuts.push({id:'project', group:'Project', label:project, keywords:'current folder', run:() => goHome()});
@@ -894,7 +887,7 @@ export function createWorkspace({ state, dom, $ }) {
     chat.wire(views.exportSession);
     window.addEventListener('focus', schedule);
     setInterval(() => {
-      if (!document.hidden && (isRunning(state.session) || unified.visible || !dom.activityList.hidden)) updateClocks();
+      if (!document.hidden && (isRunning(state.session) || unified.visible || !dom.mission.hidden)) updateClocks();
     }, 1000);
     notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
@@ -902,7 +895,6 @@ export function createWorkspace({ state, dom, $ }) {
     panels.layout.setAttribute('aria-keyshortcuts', MAC ? 'Meta+\\' : 'Control+\\');
     panels.layout.addEventListener('click', toggleFocus);
     dom.paletteOpen.addEventListener('click', openPalette);
-    dom.needsYou.addEventListener('click', () => showInbox());
     dom.settingsOpen.addEventListener('click', (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();

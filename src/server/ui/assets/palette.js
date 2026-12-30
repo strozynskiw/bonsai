@@ -118,7 +118,7 @@ export function buildCommands(ctx, act) {
   if (act.authorize) add('authorize', 'Settings', 'Connect a provider…', act.authorize, '/authorize', 'add new authorize credentials api key login models');
   if (act.settings) add('settings', 'Go to', 'Settings', act.settings, 'workspace and preferences', 'shortcuts keyboard notifications appearance density trust limits versions');
   if (act.library) add('plans', 'Go to', 'Saved plans', act.library, 'plan library', 'plans saved load snapshot');
-  if (s || ctx.canGoHome) add('home', 'Go to', 'Mission control', act.home, 'g m', 'home board agents');
+  if (s || ctx.canGoHome) add('home', 'Go to', 'Mission control', act.home, 'g m', 'home board agents activity running queue blockers');
   if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
     for (const level of ctx.autonomy.levels) {
       const current = level.id === ctx.autonomy.level;

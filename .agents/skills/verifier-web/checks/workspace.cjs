@@ -16,7 +16,8 @@ function desktopFixture() {
     current: i === 0,
     saved: i > 1,
     agents: Array.from({length: i === 1 ? 100 : 1}, (_, id) => ({
-      id: id + 1, title: 'Update reference ' + id, working: i === 1 && id === 0, pending_interactions: i === 1 && id === 1 ? 1 : 0,
+      id: id + 1, title: 'Update reference ' + id, working: i === 1 && (id === 0 || id === 3), pending_interactions: i === 1 && id === 1 ? 1 : 0,
+      queued: i === 1 && id === 2, run_started_at_ms: id === 0 || id === 3 ? Date.now() - 60000 : undefined,
     })),
   }));
   window.switches = [];
@@ -46,16 +47,40 @@ async function checkProjects(page) {
   await page.fill('#palette-input', 'archive reference #98');
   await page.press('#palette-input', 'Enter');
   assert.deepEqual(await page.evaluate(() => window.switches.pop()), {type:'switch', label:'project-1', destination:{chat:98}});
-  await page.click('#activity-open');
-  const activity = page.locator('#activity-list');
-  assert.equal(await activity.locator('.session').count(), 5);
-  assert.match(await activity.locator('.session').first().innerText(), /Update reference 1.*Archive › orchard-client-management-frontend/s);
+  assert.equal(await page.locator('#activity-open,#activity-list').count(), 0);
+  assert.equal(await page.innerText('#running-count'), '2 running');
+  await page.click('#all-sessions');
+  const mission = page.locator('#mission');
+  const selected = () => page.evaluate(() => document.activeElement.parentElement.dataset.sessionId);
+  await mission.locator('.running time[data-start]').nth(1).waitFor();
+  assert.equal(await mission.locator('.running time[data-start]').count(), 2);
+  assert.match(await mission.locator('.needs .mission-pick').innerText(), /Update reference 1.*Archive › orchard-client-management-frontend/s);
+  await mission.locator('.mission-tools input').press('ArrowDown');
+  assert.equal(await selected(), 'project-1:2');
   await page.keyboard.press('ArrowDown');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.chat), 'project-1:2');
+  assert.equal(await selected(), 'project-1:1');
   await page.keyboard.press('ArrowDown');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.chat), 'project-1:1');
-  await page.keyboard.press('ArrowUp');
+  assert.equal(await selected(), 'project-1:4');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await selected(), 'project-1:3');
   await page.keyboard.press('Enter');
+  assert.equal(await mission.getByRole('button', {name:'Remove from queue'}).count(), 0, 'peer queue belongs to the peer');
+  await mission.getByRole('button', {name:'Board',exact:true}).click();
+  assert.equal(await mission.locator('.needs .card').count(), 1);
+  assert.equal(await mission.locator('.queued .card').count(), 1);
+  await mission.getByRole('button', {name:'List',exact:true}).click();
+  const group = mission.getByLabel('Group by');
+  const timing = mission.getByRole('button', {name:'Timeline',exact:true});
+  await group.selectOption('project');
+  await timing.click();
+  const heading = mission.locator('.column.project > .label');
+  assert.ok(await heading.isVisible(), 'project name stays visible with timing');
+  assert.match(await heading.innerText(), /Archive/);
+  await timing.click();
+  await group.selectOption('status');
+  await mission.locator('.needs .mission-pick').click();
+  await mission.locator('.card-open').press('Enter');
+  await page.click('#new-session');
   await picker.click();
   const tree = page.locator('.project-list');
   const focus = () => page.evaluate(() => document.activeElement.dataset.key || document.activeElement.id);
@@ -663,12 +688,25 @@ async function check() {
     await visible('#conversation');
     await click('#settings-open');
     await visible('#settings-title');
+    await page.press('#inbox-open','Enter');
+    await visible('#inbox-title:focus');
+    await key('Escape');
+    await visible('#inbox-open:focus');
+    await visible('#settings-title');
     await key('Escape');
     await visible('#conversation');
     assert.equal(await page.inputValue('#message'), 'Preserve this draft');
     await click('#all-sessions');
-    // The desktop app lists the other projects too.
-    await page.locator('.mission-pick').filter({hasText:'First task'}).first().click();
+    await visible('#mission .card-open');
+    // A single finished chat opens directly in the detail pane.
+    if (desktop) await page.locator('.mission-pick').filter({hasText:'First task'}).first().click();
+    else {
+      assert.equal(await page.locator('#mission [data-session-id]').count(), 1);
+      assert.equal(await page.locator('#mission .column-empty').count(), 0);
+      const title = page.locator('#mission .card-title');
+      assert.ok(await title.isVisible(), 'The only chat still needs a visible heading');
+      assert.match(await title.innerText(), /First task/);
+    }
     await click('.card-open');
     await visible('#message');
     assert.equal(await page.inputValue('#message'), 'Preserve this draft');
@@ -710,9 +748,10 @@ async function check() {
       await page.waitForFunction(() => document.querySelectorAll('.mission-pick').length >= 2);
       await click('.mission-modes button:nth-child(2)');
       await page.waitForFunction(() => document.querySelectorAll('.card-open').length >= 2);
-      await click('.mission-modes button:nth-child(3)');
-      await visible('.run-track');
       await click('.mission-modes button:first-child');
+      await click('.mission-tools [aria-pressed=false]');
+      await visible('.run-track');
+      await click('.mission-tools [aria-pressed=true]');
       await visible('.mission-info .card-open');
       await page.waitForRequest(r => r.url().endsWith('/messages') && r.postDataJSON().text === 'last', {timeout:30000});
       assert.deepEqual(sent, ['slow', 'next', 'last']);
@@ -795,14 +834,14 @@ async function check() {
     await visible('#filter:focus');
     assert.equal(await page.inputValue('#filter'), 'Second task');
     await click('#sidebar-back');
-    await click('#activity-open');
+    await visible('#search-open:focus');
     await click('#drawer-close');
-    await click('#sessions-open');
-    await visible('#sidebar-back:focus');
-    await key('ArrowDown');
-    await visible('#activity-list .session:focus');
+    await visible('#sessions-open:focus');
+    await page.press('#inbox-open','Enter');
+    await visible('#inbox-title:focus');
     await key('Escape');
-    await visible('#activity-open:focus');
+    await visible('#inbox-open:focus');
+    await click('#sessions-open');
     await openHistory('All project history');
     assert.match(await page.innerText('#confirm-text'), /1 session\b/);
     await click('#confirm-ok');
