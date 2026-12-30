@@ -616,6 +616,9 @@ impl RuntimeBuilder {
             agent_builder = agent_builder.episode_store(episode_store);
         }
         let mut agent = agent_builder.build()?;
+        if surface == SurfaceKind::Server {
+            agent.use_planner_buttons();
+        }
         agent.set_context_sizes(context_sizes);
         startup.record("agent");
         agent.enable_session_checkpoints(storage.clone());

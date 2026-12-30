@@ -689,6 +689,12 @@ the result cannot be confirmed, use **Check rewind result** to check the
 same request before continuing. Checkpoint rewind is available on macOS and
 Linux.
 
+While a plan is drafting, **Planner chat** shows the files being read and
+the most recently updated section or phase. In **Board** or **Graph**,
+choose **Hide planner chat** in **Plan options** to make more room.
+**Show planner chat** restores your unsent message. Choose **Plan options**
+→ **Save** to keep a revision or **Start coding** to begin implementing it.
+
 In the plan document, **In progress** jumps to work already underway.
 When no unblocked task is in progress, **Next ready** takes you to the
 first unfinished task whose prerequisites are complete. Select a task

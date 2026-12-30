@@ -100,6 +100,30 @@ const items = [{ kind: 'user', key: 'u' }, { kind: 'tool', key: 't' }, { kind: '
 assert.deepEqual(plannerChat(items).map((i) => i.key), ['u', 'a']);
 assert.deepEqual(plannerChat(items, 1).map((i) => i.key), ['a']);
 
+// The planner shows real tool subjects and changed parts without showing tool output.
+{
+  const { activityText } = await import(`${dir}/view.js`);
+  const p = applySnapshot(emptySession(3), {state:'running', run_id:'r', mode:'planning', transcript:[]});
+  applyEvent(p, {kind:'tool_started', id:'1', name:'read', arguments:'{"path":"src/main.py"}'});
+  applyEvent(p, {kind:'tool_started', id:'2', name:'read_files', arguments:'{"paths":["tests/unit.go","ui.ts"]}'});
+  applyEvent(p, {kind:'tool_output', id:'1', text:'This is tool output'});
+  const activity = () => activityText(null, p, planParts(p.plan).find(part => part.key === p.drafting)?.label ?? '');
+  for (const file of ['src/main.py', 'tests/unit.go', 'ui.ts']) assert.ok(activity().includes(file), file);
+  assert.doesNotMatch(activity(), /tool output/);
+  assert.doesNotMatch(activityText(null, p), /src\/main\.py/, 'Normal chat already shows the tool cards');
+  applyEvent(p, {kind:'tool_result', id:'1', result:{status:'succeeded'}});
+  assert.doesNotMatch(activity(), /src\/main\.py/);
+  applyEvent(p, {kind:'tool_result', id:'2', result:{status:'succeeded'}});
+  applyEvent(p, {kind:'tool_started', id:'3', name:'plan_patch_section', arguments:'{"heading":"Edge cases"}'});
+  assert.match(activity(), /Plan section · Edge cases/);
+  applyEvent(p, {kind:'tool_result', id:'3', result:{status:'succeeded'}});
+  applyEvent(p, {kind:'plan', plan:phased});
+  applyEvent(p, {kind:'plan', plan:next});
+  assert.equal(activity(), 'Updated Phase 2 · Streaming');
+  p.pending = [{ kind:'question' }];
+  assert.match(activity(), /^Waiting/);
+}
+
 // The store keeps the plan, the mode and the part being drafted.
 let s = applySnapshot(emptySession(1), { state: 'idle', mode: 'planning', plan: phased, transcript: [] });
 assert.equal(s.mode, 'planning');

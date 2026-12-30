@@ -1441,6 +1441,14 @@ async fn plan_selection_comments_validate_scope_range_revision_and_retry_without
         h.ctl().agent_mode_for_test().await,
         Some(crate::agent::AgentMode::Planning)
     );
+    {
+        let captured = h.f.mock.requests.lock().unwrap();
+        let request: Value = serde_json::from_str(&captured[0]).unwrap();
+        let prompt = request[0]["content"].as_str().unwrap();
+        assert!(prompt.contains("Plan options → Save"));
+        assert!(prompt.contains("Start coding"));
+        assert!(!prompt.contains("/save") && !prompt.contains("/discard"));
+    }
     let mut next = library_plan("A different plan");
     next.revision = 2;
     h.ctl().replace_plan_for_test(next).await;

@@ -288,6 +288,7 @@ impl Agent {
             goal_run_lease: None,
             active_run_tool_schema: None,
             planning_stage: Default::default(),
+            planner_controls: Default::default(),
             finalization: FinalizationState::default(),
             messages: Vec::new(),
             budget,

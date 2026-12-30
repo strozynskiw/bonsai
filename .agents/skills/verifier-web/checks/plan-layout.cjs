@@ -52,6 +52,22 @@ async function check() {
     await head.getByRole('tab', {name:'Document'}).press('ArrowRight');
     await page.locator('.plan-board').waitFor();
     await page.waitForFunction(() => document.activeElement.id === 'plan-view-board');
+    const draft = page.getByRole('textbox', {name:'Message the planner'});
+    await draft.fill('Keep this draft');
+    const beforeFold = (await page.locator('#plan .plan-doc').boundingBox()).width;
+    const toggle = async label => {
+      const options = head.getByRole('button', {name:'Plan options'});
+      await options.press('ArrowDown');
+      await head.getByRole('button', {name:label + ' planner chat'}).press('Enter');
+      assert.ok(await options.evaluate(n => n === document.activeElement));
+    };
+    await toggle('Hide');
+    assert.ok(!await draft.isVisible());
+    const folded = (await page.locator('#plan .plan-doc').boundingBox()).width;
+    assert.ok(folded > beforeFold + 250 && folded >= 920, 'A folded Board should fit three phases');
+    await toggle('Show');
+    assert.equal(await draft.inputValue(), 'Keep this draft');
+    await draft.fill('');
     // Switch and immediately open the menu before the next paint.
     // A deferred focus callback must not dismiss a newer interaction.
     const options = head.getByRole('button', {name:'Plan options'});

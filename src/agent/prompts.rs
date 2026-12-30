@@ -115,6 +115,38 @@ macro_rules! planner_docs_prompt {
     };
 }
 
+// Keep the command handoff at the end so old split prompts remain recognizable.
+macro_rules! command_handoff {
+    () => {
+        "If a reply is needed, ask the user to review the canvas and type `go` in the terminal or choose Run in parallel in the browser to approve it. Wait for their decision. For an ordinary plan, briefly ask for review and offer /save to keep it, /start to begin coding, or /discard to throw it away. /start runs a phased plan one phase at a time, advancing as each completes."
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum PlannerControls {
+    #[default]
+    Commands,
+    Buttons,
+}
+
+impl super::Agent {
+    /// The browser and desktop share plan actions. Set this before loading a plan.
+    pub(crate) fn use_planner_buttons(&mut self) {
+        self.planner_controls = PlannerControls::Buttons;
+    }
+}
+
+fn planner_body(prompt: &str) -> &str {
+    prompt.strip_suffix(command_handoff!()).unwrap_or(prompt)
+}
+
+pub(super) fn button_prompt(prompt: &str) -> String {
+    format!(
+        "{}If a reply is needed, ask the user to review the canvas and choose Run in parallel. Wait for their decision. For an ordinary plan, briefly ask for review and point to Plan options → Save or Start coding. These are buttons in the web and desktop apps. Do not suggest slash commands for plan actions. Start coding runs one phase at a time.",
+        planner_body(prompt)
+    )
+}
+
 // Keep authority, project context, memory, inspection and user approval identical.
 // A fresh split already carries its own task, scope and dependency instructions.
 macro_rules! planner_prompt {
@@ -149,7 +181,8 @@ macro_rules! planner_prompt {
             $canvas,
             "- Use read_files alone for 2–8 known paths when available. Otherwise batch independent research calls. Make the initial draft in one plan_replace_draft call without discovering other plan tools. Keep chat replies to 1-2 sentences; write them as complete sentences, never telegraphic notes-to-self.\n\
              \n\
-             For a complete parallel split, prefer the draft tool's review option when offered. If a reply is needed, ask the user to review the canvas and type `go` in the terminal or choose Run in parallel in the browser to approve it. Wait for their decision. For an ordinary plan, briefly ask for review and offer /save to keep it, /start to begin coding, or /discard to throw it away. /start runs a phased plan one phase at a time, advancing as each completes.",
+             For a complete parallel split, prefer the draft tool's review option when offered. ",
+            command_handoff!(),
         )
     };
 }
@@ -180,7 +213,9 @@ pub(super) fn initial_split_prompt() -> &'static str {
 
 pub(super) fn is_initial_split_prompt(text: &str) -> bool {
     // Older checkpoints combined the split canvas with ordinary research advice.
-    text.starts_with(initial_split_prompt()) || text.starts_with(split_prompt!())
+    text.starts_with(initial_split_prompt())
+        || text.starts_with(split_prompt!())
+        || text.starts_with(&button_prompt(initial_split_prompt()))
 }
 
 /// The static persona prompt for a mode. The dynamic project-context block is
@@ -306,6 +341,28 @@ mod tests {
             assert_eq!(prompt.contains("read_docs"), cfg!(unix));
             assert_eq!(prompt.contains("@{/absolute/path/to/docs}"), cfg!(unix));
         }
+    }
+
+    #[test]
+    fn planning_controls_match_the_surface_and_preserve_split_resume() {
+        for prompt in [initial_split_prompt(), system_prompt(AgentMode::Planning)] {
+            let buttons = button_prompt(prompt);
+            assert!(buttons.contains("Plan options → Save"));
+            assert!(buttons.contains("Start coding"));
+            assert!(!buttons.contains("/save") && !buttons.contains("/discard"));
+            assert!(prompt.contains("/save") && prompt.contains("/discard"));
+            assert_eq!(
+                is_initial_split_prompt(&buttons),
+                is_initial_split_prompt(prompt)
+            );
+        }
+        assert!(is_initial_split_prompt(&button_prompt(
+            initial_split_prompt()
+        )));
+        assert!(is_initial_split_prompt(split_prompt!()));
+        assert!(!is_initial_split_prompt(planner_body(
+            initial_split_prompt()
+        )));
     }
 
     #[test]

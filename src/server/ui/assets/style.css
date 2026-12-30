@@ -1103,8 +1103,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .shell.reviewing > .sidebar, .review-panels { display: none; }
 
 /* Plan canvas (SPEC §5.4) */
-.plan { container: plan / inline-size; grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: 200px minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
-.plan.projection-view { grid-template-columns: minmax(0, 1fr) 320px; }
+.plan { container: plan / inline-size; grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: 200px minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+.plan.projection-view { grid-template-columns: minmax(0, 1fr) auto; }
 .plan.projection-view .plan-outline { display: none; }
 .plan-head { position: relative; z-index: 2; grid-column: 1 / -1; display: flex; align-items: center; gap: 20px; padding: 8px 20px; min-height: 52px; border-bottom: 1px solid var(--hairline); background: var(--bg); min-width: 0; font-size: .875rem; }
 .plan-back, .plan-options, .plan-add-comment { display: inline-flex; gap: 4px; align-items: center; justify-content: center; border: 0; padding: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
@@ -1206,7 +1206,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .task-label p { margin: 0; }
 .task-text { min-width: 0; overflow-wrap: anywhere; }
 .plan-questions { margin: 0; padding-left: 20px; }
-.plan-side { border-left: 1px solid var(--hairline); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.plan-side { width: 320px; border-left: 1px solid var(--hairline); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .plan-findings { padding: 20px; border-bottom: 1px solid var(--hairline); max-height: 40%; overflow-y: auto; flex: none; }
 .plan-finding-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: var(--type-small); }
 .plan-finding-list li { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }
@@ -1217,11 +1217,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .plan-finding-list li.resolved .finding-issue { text-decoration: line-through; color: var(--meta); }
 .finding-text { display: flex; flex-direction: column; min-width: 0; }
 .plan-chat { padding: 20px 20px 8px; flex: 1; min-height: 120px; display: flex; flex-direction: column; }
-.plan-chat-list { overflow-y: auto; display: flex; flex-direction: column; gap: 12px; font-size: var(--type-small); min-height: 0; }
-.plan-chat-list .who { display: block; color: var(--muted); font-weight: 550; margin-bottom: 2px; }
-.plan-chat-list .chat-body { overflow-wrap: anywhere; font-size: .875rem; }
-.plan-chat-list .chat-body > p:first-child { display: inline; }
-.plan-chat-list .chat-body > :last-child { margin-bottom: 0; }
+.plan-chat > .meta { white-space: pre-line; overflow-wrap: anywhere; max-height: 7em; overflow-y: auto; }
+.plan-chat-list { overflow-wrap: anywhere; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; font-size: var(--type-small); min-height: 0; }
 .plan-composer { padding: 12px 20px 20px; display: flex; flex-direction: column; gap: 6px; }
 .plan-composer textarea { width: 100%; resize: none; border: 1px solid var(--control-border); border-radius: 10px; background: var(--surface); padding: 10px 12px; }
 .plan-composer textarea:focus { outline: none; border-color: var(--accent); }
@@ -1249,7 +1246,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .plan-back span, .plan-phase .meta, .plan-head .primary span { display: none; }
 }
 @media (max-width: 1100px) {
-  .plan, .plan.projection-view { grid-template-columns: minmax(0, 1fr) 300px; }
+  .plan { grid-template-columns: minmax(0, 1fr) auto; }
+  .plan-side { width: 300px; }
   .plan-outline { display: none; }
 }
 @media (max-width: 960px) {
@@ -1264,7 +1262,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
   .plan-doc .task-progress button, .plan-phase .link-button { min-height: 44px; }
   .plan-add-comment { width: 44px; height: 44px; margin: -10px -12px -10px 0; }
   .plan .task-mark { width: 44px; height: 44px; margin: -10px -10px -10px -12px; }
-  .plan-side { border-left: 0; border-top: 1px solid var(--hairline); overflow: visible; }
+  .plan-side { width: auto; border-left: 0; border-top: 1px solid var(--hairline); overflow: visible; }
   .plan-findings { max-height: none; }
   .plan-chat { flex: none; }
   .plan-chat-list { max-height: 40dvh; }

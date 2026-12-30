@@ -507,6 +507,7 @@ export function summarizeReads(tools) {
 /** Display names for built-ins. Preserve the exact names of extensions. */
 const TOOL_TITLES = {
   __proto__: null,
+  read_files: 'Read files',
   plan_replace_draft: 'Plan',
   plan_patch_section: 'Plan section',
   plan_set_section: 'Plan section',
@@ -613,8 +614,7 @@ function renderItem(item, inspect, images, request, items, waiting, index) {
     case 'answered':
       return el('div', 'item answered', item.text);
     case 'user': {
-      const body = request ? reviewMessage(request, item.text) : el('div', 'body', item.text);
-      const node = speaker('user', request ? 'You · Review' : 'You', body);
+      const node = chatSpeaker(item, request);
       images?.(node, item.images);
       if (item.queued) {
         const label = el('span', 'message-delivery', deliveryLabel(item.queued));
@@ -624,9 +624,8 @@ function renderItem(item, inspect, images, request, items, waiting, index) {
       return node;
     }
     case 'assistant': {
-      const body = el('div', `body md${item.streaming ? ' streaming' : ''}`);
-      patchMarkdown(body, item.text);
-      const node = speaker('assistant', 'Bonsai', body);
+      const node = chatSpeaker(item);
+      const body = node.lastChild;
       const quote = el('button', 'link-button quote-reply', 'Quote');
       quote.title = 'Quote selected text or this reply';
       quote.addEventListener('pointerdown', event => { if (event.pointerType === 'mouse') event.preventDefault(); });
@@ -713,9 +712,14 @@ function reviewMessage(comments, text) {
   return body;
 }
 
-function speaker(kind, who, body) {
-  const node = el('div', `item ${kind}`);
-  node.append(el('div', 'who', who), body);
+// The planner shares chat formatting without the main chat's action buttons.
+export function chatSpeaker(item, request) {
+  const assistant = item.kind === 'assistant';
+  const body = assistant ? el('div', `body md${item.streaming ? ' streaming' : ''}`)
+    : request ? reviewMessage(request, item.text) : el('div', 'body', item.text);
+  if (assistant) patchMarkdown(body, item.text);
+  const node = el('div', `item ${item.kind}`);
+  node.append(el('div', 'who', assistant ? 'Bonsai' : request ? 'You · Review' : 'You'), body);
   return node;
 }
 
@@ -1045,6 +1049,7 @@ export function summarizeArgs(item) {
     const ids = Array.isArray(args.tasks) ? args.tasks.map(t => t?.id).filter(id => typeof id === 'string') : [];
     return ids.length ? `${plural(ids.length, 'task')}: ${ids.join(', ')}` : typeof args.agent === 'string' ? args.agent : '';
   }
+  if (item.name === 'read_files' && Array.isArray(args.paths)) return args.paths.filter(path => typeof path === 'string').join(', ');
   const {path: root, pattern, query} = args;
   if (READ_ONLY[item.name] === SEARCH && typeof pattern === 'string') {
     const scope = typeof root === 'string' && root && root !== '.' ? ' in ' + root : '';
@@ -2009,9 +2014,13 @@ export function formatTokens(n) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0);
 }
 
-export function activityText(summary, live) {
+export function activityText(summary, live, planPart) {
   const count = live?.pending.length ?? summary?.pending_interactions ?? 0;
   if (count) return 'Waiting for ' + sessionMeta(summary, live).text.replace(/^question$/, 'an answer');
+  if (planPart !== undefined) {
+    if (live.running.size) return Array.from(live.running, t => [TOOL_TITLES[t.name] || t.name, summarizeArgs(t)].filter(Boolean).join(' · ')).join('\n');
+    if (planPart) return 'Updated ' + planPart;
+  }
   const current = live?.todos?.find(t => t.status === 'in_progress')?.content;
   const total = live?.todos?.length || summary?.todos?.total || summary?.progress_total;
   const done = live?.todos?.length ? live.todos.filter(t => t.status === 'completed').length

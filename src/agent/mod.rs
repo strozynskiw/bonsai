@@ -501,6 +501,7 @@ pub struct Agent {
     goal_run_lease: Option<crate::goal::GoalRunLease>,
     active_run_tool_schema: Option<ToolSchemaPayload>,
     planning_stage: PlanningStage,
+    planner_controls: PlannerControls,
     provider: Box<dyn Provider>,
     tool_call_identities: crate::provider::ToolCallIdentityStore,
     native_replay: crate::provider::NativeReplayStore,
@@ -1100,6 +1101,15 @@ impl Agent {
                 persona::persona_for(mode).system_prompt()
             };
             if matches!(mode, AgentMode::Review | AgentMode::Planning) {
+                let controls;
+                let prompt = if mode == AgentMode::Planning
+                    && self.planner_controls == PlannerControls::Buttons
+                {
+                    controls = button_prompt(prompt);
+                    controls.as_str()
+                } else {
+                    prompt
+                };
                 return Cow::Owned(self.with_tool_inventory(prompt, &self.registry_for_mode(mode)));
             }
             prompt

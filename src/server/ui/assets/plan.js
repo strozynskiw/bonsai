@@ -5,7 +5,7 @@
 // Every view projects the same plan and its stable dependency IDs (G9).
 // Comments use revision-bound source ranges checked by the server (G10).
 import { button, el, glyph, wireOptions, liveRegion, plural } from './dom.js';
-import { renderMarkdown } from './markdown.js';
+import { activityText, chatSpeaker } from './view.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
 import { planParts, draftingKey } from './plan-parts.js';
 import { canSplit, planTasks, planGroups, taskMark, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
@@ -18,7 +18,11 @@ export { canSplit, planParts, draftingKey };
 
 /** True when the plan holds nothing a reader would see. @param {Plan|null|undefined} plan */
 export function planIsEmpty(plan) {
-  return !plan || (!plan.title && !plan.sections?.length && !plan.questions?.length && !plan.tasks?.length && !plan.phases?.length && !plan.findings?.length);
+  return !plan?.title && !planHasContent(plan);
+}
+
+function planHasContent(plan) {
+  return plan && (plan.sections?.length || plan.tasks?.length || plan.phases?.length || plan.questions?.length || plan.findings?.length);
 }
 
 /** @param {Task[]} tasks */
@@ -81,7 +85,7 @@ export function startState({ plan, running, readOnly }) {
 export function saveState({ plan, readOnly }) {
   if (readOnly) return { ok: false, why: 'Read-only session' };
   if (!plan?.title?.trim()) return { ok: false, why: 'Add a plan title first' };
-  if (!plan.sections?.length && !plan.tasks?.length && !plan.phases?.length && !plan.questions?.length && !plan.findings?.length) return { ok: false, why: 'Add plan content first' };
+  if (!planHasContent(plan)) return { ok: false, why: 'Add plan content first' };
   return { ok: true, why: 'Freeze this revision in Saved plans' };
 }
 
@@ -145,6 +149,9 @@ export class PlanView {
     this.findings = el('section', 'plan-findings');
     this.chat = el('section', 'plan-chat');
     this.chat.setAttribute('aria-label', 'Planner chat');
+    this.chatList = el('div', 'plan-chat-list');
+    this.activity = liveRegion('status', 'div', 'meta');
+    this.chat.append(el('h2', 'label', 'Planner chat'), this.chatList, this.activity);
     this.form = el('form', 'plan-composer');
     this.input = /** @type {HTMLTextAreaElement} */ (el('textarea'));
     this.input.rows = 2;
@@ -180,7 +187,7 @@ export class PlanView {
     });
     this.side.append(this.findings, this.comment.root, this.chat, this.form);
     this.root.replaceChildren(this.head, this.outline, this.doc, this.side);
-    this.keys = { head: '', outline: '', doc: '', findings: '', chat: '' };
+    this.keys = {};
     this.error = '';
     this.requests = new Set();
     this.savedNotice = '';
@@ -256,6 +263,7 @@ export class PlanView {
         if (this.input.value) this.drafts.set(this.sessionId, this.input.value);
         else this.drafts.delete(this.sessionId);
       }
+      this.side.hidden = false;
       this.sessionId = session.id;
       this.doc.scrollTop = 0;
       this.doc.scrollLeft = 0;
@@ -267,32 +275,36 @@ export class PlanView {
       this.error = '';
       this.savedNotice = '';
       this.savedRevision = null;
-      this.keys = { head: '', outline: '', doc: '', findings: '', chat: '' };
+      this.keys = {};
     }
     const plan = session.plan ?? null;
     this.currentPlan = plan;
     this.comment.update(session.id, plan?.revision, view.readOnly, view.running);
-    const drafting = view.running && view.mode === 'planning' ? view.drafting : null;
+    const planning = view.running && view.mode === 'planning';
+    const drafting = planning ? view.drafting : null;
+    const parts = planParts(plan);
+    const activity = planning ? activityText(null, session, parts.find(p => p.key === drafting)?.label ?? '') : '';
+    if (this.activity.textContent !== activity) this.activity.textContent = activity;
     const can = startState({ plan, running: view.running, readOnly: view.readOnly });
     const canSave = saveState({ plan, readOnly: view.readOnly });
     const head = JSON.stringify([session.id, title, view.mode, plan?.title, plan?.revision, can, canSave, this.busy, this.pending('save'), this.error, this.savedNotice]);
     if (head !== this.keys.head) {
       this.keys.head = head;
-      this.renderHead(title, view.mode, plan, can, canSave);
+      this.renderHead(title, plan, can, canSave);
     }
-    const outline = JSON.stringify([planParts(plan).map((p) => [p.key, p.label]), drafting, view.savedPlans, view.libraryError]);
+    const outline = JSON.stringify([parts.map((p) => [p.key, p.label]), drafting, view.savedPlans, view.libraryError]);
     if (outline !== this.keys.outline) {
       this.keys.outline = outline;
       this.renderOutline(plan, drafting, view.savedPlans ?? [], view.libraryError);
     }
-    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly, this.pending('toggle')]);
+    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly, this.pending('toggle'), planning]);
     if (doc !== this.keys.doc) {
       this.keys.doc = doc;
       // A view change must finish layout before focus can move to the
       // composer. Otherwise the new document can push it off screen.
       this.showView = () => {
         this.root.classList.toggle('projection-view', this.viewMode !== 'document');
-        this.renderDoc(plan, drafting, can.ok, view.mode, !view.readOnly);
+        this.renderDoc(plan, drafting, can.ok, view.mode, !view.readOnly, planning);
       };
       this.showView();
     }
@@ -302,10 +314,10 @@ export class PlanView {
       this.renderFindings(plan?.findings ?? []);
     }
     const chatItems = plannerChat(session.items);
-    const chat = JSON.stringify([chatItems.map((i) => [i.key, i.version]), view.running]);
+    const chat = JSON.stringify(chatItems.map((i) => [i.key, i.version]));
     if (chat !== this.keys.chat) {
       this.keys.chat = chat;
-      this.renderChat(chatItems, view.running);
+      this.renderChat(chatItems);
     }
     this.input.disabled = view.readOnly;
     this.send.disabled = view.readOnly || this.busy;
@@ -313,7 +325,7 @@ export class PlanView {
     this.note.textContent = this.savedNotice || (view.mode === 'planning' ? 'Plan mode · no code changes' : 'Sending switches to plan mode.');
   }
 
-  renderHead(title, mode, plan, can, canSave) {
+  renderHead(title, plan, can, canSave) {
     const back = button('', this.actions.close, 'plan-back');
     back.setAttribute('aria-label', 'Back to chat');
     back.append(glyph('M15 5l-7 7 7 7'), el('span', '', 'Chat'));
@@ -344,8 +356,16 @@ export class PlanView {
     }
     // Keep the controls mounted during view changes. A delayed focus
     // callback could otherwise dismiss a menu opened in the meantime.
+    const fold = button('', () => {
+      this.side.hidden = !this.side.hidden;
+      this.syncView();
+      this.options.focus();
+    }, '');
     this.syncView = () => {
       picker.value = this.viewMode;
+      fold.hidden = this.viewMode === 'document';
+      if (fold.hidden) this.side.hidden = false;
+      fold.textContent = (this.side.hidden ? 'Show' : 'Hide') + ' planner chat';
       for (const tab of tabs.children) {
         const on = tab.dataset.view === this.viewMode;
         tab.classList.toggle('active', on);
@@ -370,9 +390,9 @@ export class PlanView {
     }
     start.disabled = !can.ok || this.busy;
     start.title = can.why;
-    const modeLabel = mode === 'planning' ? 'Plan mode · read-only' : 'Coding mode';
     const status = savedStatus.textContent;
-    this.menu.replaceChildren(el('div', 'meta', can.ok ? modeLabel : can.why), save, library, exportButton);
+    this.menu.replaceChildren(save, library, exportButton, fold);
+    if (!can.ok) this.menu.prepend(el('div', 'meta', can.why));
     if (status) this.menu.prepend(el('div', 'meta', status));
     this.options.classList.toggle('saved', status === 'Saved');
     const actions = el('div', 'plan-actions');
@@ -432,10 +452,10 @@ export class PlanView {
     this.selectView('document');
   }
 
-  renderDoc(plan, drafting, canStart, mode, editable) {
+  renderDoc(plan, drafting, canStart, mode, editable, planning) {
     this.doc.classList.toggle('projection', this.viewMode !== 'document');
     this.doc.setAttribute('aria-labelledby', `plan-view-${this.viewMode}`);
-    if (this.viewMode !== 'document') {
+    if (this.viewMode !== 'document' && !planIsEmpty(plan)) {
       const actions = {
         editable: editable && !this.pending('toggle'),
         status: (task, status) => this.toggle(plan, task.phase, task.index, status),
@@ -446,12 +466,8 @@ export class PlanView {
     }
     const inner = el('div', 'plan-doc-inner');
     if (planIsEmpty(plan)) {
-      inner.append(
-        el('h1', '', 'No plan yet'),
-        el('p', 'meta', mode === 'planning'
-          ? 'Describe the task in chat to draft a plan here.'
-          : 'Send a chat message to start planning.'),
-      );
+      inner.append(el('h1', '', planning ? 'Drafting plan…' : 'No plan yet'));
+      if (!planning) inner.append(el('p', 'meta', 'Describe the task in Planner chat.'));
       this.doc.replaceChildren(inner);
       return;
     }
@@ -571,22 +587,9 @@ export class PlanView {
     this.findings.replaceChildren(head, list);
   }
 
-  renderChat(items, running) {
-    const list = el('div', 'plan-chat-list');
-    for (const item of items) {
-      const row = el('div', `chat-${item.kind}`);
-      row.append(el('span', 'who', item.kind === 'user' ? 'You' : 'bonsai'));
-      if (item.kind === 'assistant') {
-        const body = el('span', 'chat-body');
-        body.append(renderMarkdown(item.text ?? ''));
-        row.append(body);
-      } else {
-        row.append(el('span', 'chat-body', item.text ?? ''));
-      }
-      list.append(row);
-    }
-    if (running) list.append(el('div', 'meta', 'Working…'));
-    this.chat.replaceChildren(el('h2', 'label', 'Planner chat'), items.length || running ? list : el('div', 'meta', 'No messages yet.'));
+  renderChat(items) {
+    const list = this.chatList;
+    list.replaceChildren(...(items.length ? items.map(item => chatSpeaker(item)) : [el('div', 'meta', 'No messages yet.')]));
     list.scrollTop = list.scrollHeight;
   }
 }

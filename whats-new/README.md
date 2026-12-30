@@ -10,6 +10,15 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Follow a plan as it takes shape
+
+In the browser or desktop app, choose **Plan** and ask “Read the checkout
+code and tests, then plan a three-phase change.” Watch **Planner chat**
+for file names and phase updates. To check the layout, type a follow-up
+without sending it. Switch to **Board**, open **Plan options**, choose
+**Hide planner chat**,
+then **Show planner chat**. Your draft should still be there.
+
 ## Review a finished turn in chat (next release)
 
 In the browser or desktop app, ask Bonsai to inspect a file and run the
