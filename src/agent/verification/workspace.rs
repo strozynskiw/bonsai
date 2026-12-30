@@ -345,15 +345,10 @@ async fn workspace_inputs(
     group: &mut InputGroup<'_>,
     capture: WorkspaceCapture,
 ) -> std::io::Result<WorkspaceInputs> {
-    let git_worktree_root = match capture {
-        WorkspaceCapture::Git => git_stdout(root, &["rev-parse", "--show-toplevel"])
-            .await
-            .ok()
-            .map(|path| PathBuf::from(path.trim())),
-        WorkspaceCapture::FilesOnly => None,
-    };
-    if let Some(root) = git_worktree_root {
-        git_workspace_inputs(root, project_root, group).await
+    if capture == WorkspaceCapture::Git
+        && let Some(checkout) = git_checkout(root).await
+    {
+        git_workspace_inputs(checkout, project_root, group).await
     } else {
         // Without Git the filesystem walk applies one command's filter.
         group.peers.retain(|peer| *peer == group.command);
@@ -427,21 +422,21 @@ thread_local! {
 }
 
 async fn git_workspace_inputs(
-    git_worktree_root: PathBuf,
+    checkout: GitCheckout,
     project_root: &Path,
     group: &mut InputGroup<'_>,
 ) -> Result<WorkspaceInputs, std::io::Error> {
     #[cfg(test)]
     GIT_INPUT_CAPTURES.set(GIT_INPUT_CAPTURES.get() + 1);
-    let worktree_root = tokio::fs::canonicalize(git_worktree_root).await?;
-    let repository_root = git_common_dir(&worktree_root)
-        .await
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned());
-    let head_oid = git_stdout(&worktree_root, &["rev-parse", "--verify", "HEAD"])
-        .await
-        .ok()
-        .map(|oid| oid.trim().to_string());
+    let worktree_root = tokio::fs::canonicalize(checkout.worktree).await?;
+    let repository_root = match checkout.common {
+        Some(path) => tokio::fs::canonicalize(path)
+            .await
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
+        None => None,
+    };
+    let head_oid = checkout.head;
     let (index_args, tracked_args) = verification_diff_args(head_oid.is_some());
     // Only inputs a check can observe participate, so a documentation-only
     // edit cannot invalidate evidence the binding model already treats as
@@ -1567,15 +1562,65 @@ async fn fingerprint_regular_file(path: &Path) -> String {
     format!("file:{}:{}", metadata.len(), hasher.finalize())
 }
 
-async fn git_common_dir(root: &Path) -> Result<PathBuf, std::io::Error> {
-    let path = git_stdout(root, &["rev-parse", "--git-common-dir"]).await?;
-    let path = PathBuf::from(path.trim());
-    let path = if path.is_absolute() {
-        path
-    } else {
-        root.join(path)
-    };
-    tokio::fs::canonicalize(path).await
+#[derive(Debug)]
+struct GitCheckout {
+    worktree: PathBuf,
+    common: Option<PathBuf>,
+    head: Option<String>,
+}
+
+// Query one checkout per binding. Even a nested project must use the
+// current worktree's HEAD and its repository's common directory.
+async fn git_checkout(root: &Path) -> Option<GitCheckout> {
+    let output = git_output(
+        root,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--verify",
+            "--quiet",
+            "HEAD",
+        ],
+    )
+    .await
+    .ok()?;
+    if output.stdout.is_empty() {
+        return None;
+    }
+    if let Ok(text) = std::str::from_utf8(&output.stdout)
+        && let Some(records) = text.strip_suffix('\n')
+    {
+        let mut lines = records.split('\n');
+        if let (Some(worktree), Some(common), head, None) =
+            (lines.next(), lines.next(), lines.next(), lines.next())
+            && !worktree.is_empty()
+            && !common.is_empty()
+            && (output.status.success() && head.is_some()
+                || output.status.code() == Some(1) && head.is_none())
+        {
+            // --git-common-dir can be relative to the directory passed to Git.
+            return Some(GitCheckout {
+                worktree: PathBuf::from(worktree),
+                common: Some(root.join(common)),
+                head: head.map(str::to_owned),
+            });
+        }
+    }
+
+    // Filenames can contain newlines. Ask for each path separately when
+    // we cannot identify the record boundaries in a combined response.
+    let worktree = crate::util::git::worktree_root(root).await.ok()?;
+    let common = crate::util::git::common_dir(&worktree).await;
+    let head = git_stdout(&worktree, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .ok()
+        .map(|oid| oid.trim().to_owned());
+    Some(GitCheckout {
+        worktree,
+        common,
+        head,
+    })
 }
 
 fn digest_serializable(value: &impl serde::Serialize) -> Result<String, std::io::Error> {
@@ -1775,6 +1820,64 @@ mod tests {
             "scratch-notes.md",
             "cargo test --locked"
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verification_identity_keeps_the_exact_checkout_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let repository = base.join("project");
+        let sibling = base.join("task");
+        for root in [&repository, &sibling] {
+            std::fs::create_dir(root).unwrap();
+            run_git(root, &["init", "-q"]);
+            run_git(root, &["config", "user.email", "test@example.com"]);
+            run_git(root, &["config", "user.name", "Test"]);
+        }
+        let project = repository.join("module");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("input.py"), "pass\n").unwrap();
+        async fn capture(root: &Path) -> VerificationWorkspaceIdentity {
+            capture_verification_workspace_identity(
+                root,
+                root,
+                "python3 input.py",
+                WorkspaceCapture::Git,
+            )
+            .await
+            .unwrap()
+        }
+        let unborn = capture(&project).await;
+        assert_eq!(unborn.head_oid, None);
+        run_git(&repository, &["add", "module"]);
+        run_git(&repository, &["commit", "-qm", "initial"]);
+        let primary = capture(&project).await;
+        assert!(primary.head_oid.is_some());
+        assert_eq!(primary.repository_root, unborn.repository_root);
+        assert_eq!(
+            primary.repository_root.as_deref(),
+            repository.join(".git").to_str()
+        );
+
+        // The trimmed spelling is another repository with an unborn HEAD.
+        for name in ["task ", "task\n "] {
+            let path = base.join(name);
+            let detached = [
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                path.to_str().unwrap(),
+                "HEAD",
+            ];
+            run_git(&repository, &detached);
+            let member = path.join("module");
+            let linked = capture(&member).await;
+            assert_eq!(linked.worktree_root, path.to_string_lossy());
+            assert_eq!(linked.repository_root, primary.repository_root);
+            assert_eq!(linked.head_oid, primary.head_oid);
+        }
     }
 
     #[tokio::test]

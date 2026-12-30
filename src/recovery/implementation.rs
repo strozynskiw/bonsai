@@ -11,7 +11,7 @@ use crate::storage::{NewRecoveryPoint, RecoveryId, RecoveryPoint, RecoveryState,
 use crate::tool::ApprovalLevel;
 use crate::util::git::{
     ensure_git_success, git_output, optional_git_stdout, run_git, run_git_bytes, run_git_stdout,
-    run_git_stdout_os, run_git_with_input,
+    run_git_stdout_os, run_git_with_input, worktree_root,
 };
 use crate::util::time::now_ms;
 
@@ -868,7 +868,7 @@ pub(crate) async fn changed_files_between(
 ///
 /// Fails when `path` is not inside a Git work tree.
 pub(crate) async fn working_tree_changes(path: &Path) -> Result<(PathBuf, Vec<WorkingTreeChange>)> {
-    let root = PathBuf::from(run_git_stdout(path, &["rev-parse", "--show-toplevel"]).await?);
+    let root = worktree_root(path).await?;
     let status = run_git_bytes(
         &root,
         [
@@ -1627,10 +1627,10 @@ async fn cleanup_managed_recovery(point: &RecoveryPoint) -> Result<()> {
 }
 
 async fn repository_root(project_path: &Path) -> Result<PathBuf> {
-    let root = run_git_stdout(project_path, &["rev-parse", "--show-toplevel"])
+    let root = worktree_root(project_path)
         .await
         .with_context(|| format!("{} is not a Git repository", project_path.display()))?;
-    canonical_path(Path::new(&root))
+    canonical_path(&root)
 }
 
 fn canonical_path(path: &Path) -> Result<PathBuf> {
@@ -1937,6 +1937,37 @@ pub(crate) mod tests {
             .await
             .expect("project should be trusted");
         (root, storage, repository)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovery_and_finish_keep_the_exact_checkout_path() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let sibling = base.join("project");
+        std::fs::create_dir(&sibling).unwrap();
+        git(&sibling, &["init", "--quiet"]);
+        std::fs::write(sibling.join("other.txt"), "unrelated").unwrap();
+
+        for name in ["project ", "project\n", "project\r"] {
+            let repo = base.join(name);
+            let nested = repo.join("module");
+            std::fs::create_dir_all(&nested).unwrap();
+            git(&repo, &["init", "--quiet"]);
+            std::fs::write(nested.join("ours.txt"), "edit").unwrap();
+            assert_eq!(repository_root(&nested).await.unwrap(), repo);
+            let (worktree, changes) = working_tree_changes(&nested).await.unwrap();
+            assert_eq!(worktree, repo);
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].path, "module/ours.txt");
+            let checkout = crate::finish::Checkout::read(&nested).await.unwrap();
+            assert_eq!(checkout.repository, repo);
+            assert!(checkout.head.is_none());
+        }
+        assert_eq!(
+            std::fs::read(sibling.join("other.txt")).unwrap(),
+            b"unrelated"
+        );
     }
 
     #[tokio::test]

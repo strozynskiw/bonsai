@@ -2,7 +2,6 @@
 //! comments on GitHub once the user agrees.
 
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
@@ -54,11 +53,9 @@ impl PullRequestReview {
     /// the review or its final check gave no usable answer.
     pub(crate) async fn run(self) -> Result<(), HeadlessError> {
         let directory = std::env::current_dir().context("Failed to read the current folder")?;
-        let repository =
-            crate::util::git::run_git_stdout(&directory, &["rev-parse", "--show-toplevel"])
-                .await
-                .map(PathBuf::from)
-                .context("Run this in a clone of the repository")?;
+        let repository = crate::util::git::worktree_root(&directory)
+            .await
+            .context("Run this in a clone of the repository")?;
         let gh = Gh::new(&repository);
         eprintln!("Reading the pull request…");
         let pull_request = PullRequest::read(&gh, &self.pull_request).await?;

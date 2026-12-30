@@ -18,7 +18,7 @@ use crate::protocol::{ToolActivity, ToolStatus, TranscriptItem};
 use crate::recovery::{ChangeKind, changed_files_between, snapshot_tree};
 use crate::util::git::{
     ensure_git_success, git_output, git_output_within, optional_git_stdout, run_git, run_git_bytes,
-    run_git_stdout,
+    run_git_stdout, worktree_root,
 };
 
 mod checks;
@@ -195,10 +195,10 @@ impl Checkout {
         let project = project
             .canonicalize()
             .with_context(|| format!("Failed to resolve {}", project.display()))?;
-        let root = run_git_stdout(&project, &["rev-parse", "--show-toplevel"])
+        let root = worktree_root(&project)
             .await
             .context("This project is not in a Git repository")?;
-        let repository = Path::new(&root)
+        let repository = root
             .canonicalize()
             .context("Failed to resolve the repository root")?;
         let prefix = project

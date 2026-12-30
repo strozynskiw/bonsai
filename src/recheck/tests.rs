@@ -122,6 +122,34 @@ fn outcome(report: &Report, command: &str) -> Option<CheckOutcome> {
     check.clean_copy.as_ref().map(|clean| clean.outcome)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn recheck_keeps_the_exact_checkout_path() {
+    let fixture = Fixture::new().await;
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().canonicalize().unwrap().join("task\n ");
+    fixture.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        repo.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let storage = fixture.storage.storage.clone();
+    let session = storage
+        .start_session(&repo, "mock", "test", Default::default())
+        .await
+        .unwrap();
+    let commit = fixture.git(&["rev-parse", "HEAD"]);
+    storage
+        .record_session_commit(session, "feat/x", &commit)
+        .await
+        .unwrap();
+    let delivery = Delivery::load(storage, &repo, Some(session)).await.unwrap();
+    assert_eq!(delivery.repository, repo);
+    assert_eq!(delivery.branch.commit, commit);
+}
+
 #[tokio::test]
 async fn a_change_is_checked_where_only_its_commit_exists() {
     let fixture = Fixture::new().await;

@@ -26,7 +26,7 @@ use crate::tool::{
     ApprovalLevel, AuthorizationLedger, BashExecutionPolicy, BashRuntimeDeps, BashTool,
     ReadTracker, Tool, ToolOutput,
 };
-use crate::util::git::{optional_git_stdout, run_git_bytes, run_git_stdout};
+use crate::util::git::{optional_git_stdout, run_git_bytes, run_git_stdout, worktree_root};
 use crate::verification::{VerificationCheck, VerificationProfile, command_key};
 use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
 use crate::yolo::YoloMode;
@@ -343,9 +343,7 @@ impl Delivery {
             )
         })?;
         let project = PathBuf::from(&session.project_path);
-        let repository = run_git_stdout(&project, &["rev-parse", "--show-toplevel"])
-            .await
-            .map(PathBuf::from)?;
+        let repository = worktree_root(&project).await?;
         run_git_stdout(
             &repository,
             &[

@@ -46,12 +46,31 @@ pub(crate) async fn optional_git_stdout(
     }
 }
 
+// Git appends one LF. All other whitespace, including earlier newlines,
+// belongs to the path and may distinguish it from a neighboring checkout.
+async fn rev_parse_path(path: &Path, flag: &str) -> Result<PathBuf> {
+    let bytes = run_git_bytes(path, ["rev-parse", flag].map(OsString::from), &[]).await?;
+    let output = std::str::from_utf8(&bytes).context("Git returned a non-UTF-8 path")?;
+    let name = output
+        .strip_suffix('\n')
+        .filter(|name| !name.is_empty())
+        .context("Git returned an invalid path")?;
+    Ok(PathBuf::from(name))
+}
+
+/// The root of the checkout containing `path`.
+///
+/// # Errors
+///
+/// Fails outside a worktree or if Git cannot report a UTF-8 path.
+pub(crate) async fn worktree_root(path: &Path) -> Result<PathBuf> {
+    rev_parse_path(path, "--show-toplevel").await
+}
+
 /// The folder all worktrees of the repository around `path` share, or `None`
 /// outside a repository.
 pub(crate) async fn common_dir(path: &Path) -> Option<PathBuf> {
-    let folder = run_git_stdout(path, &["rev-parse", "--git-common-dir"])
-        .await
-        .ok()?;
+    let folder = rev_parse_path(path, "--git-common-dir").await.ok()?;
     // Git answers relative to `path` inside the main checkout.
     tokio::fs::canonicalize(path.join(folder)).await.ok()
 }
