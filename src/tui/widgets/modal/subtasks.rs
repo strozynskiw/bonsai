@@ -125,7 +125,7 @@ pub(super) fn subtask_detail_lines(
     wrap_width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    for line in sub.detail().lines() {
+    for line in crate::tui::widgets::command::clean(&sub.result_first_detail()).lines() {
         push_wrapped_line(&mut lines, subtask_detail_line(sub, line), wrap_width);
     }
     lines

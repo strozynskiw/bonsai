@@ -84,6 +84,7 @@ use busy::*;
 pub(crate) use common::*;
 use context::*;
 use context_turns::*;
+pub(crate) use detail::recorded_agent_detail;
 use detail::*;
 use doctor::*;
 use episodes::*;

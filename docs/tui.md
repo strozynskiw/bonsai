@@ -66,11 +66,17 @@ gives its space to tasks and activity when work starts. Successful edits
 show up to two changed lines in the transcript.
 
 - `F9` or `/work` opens tasks, recorded files, verification checks, results,
-  background jobs and queued messages. `Tab` and `Shift+Tab` move between
+  subagents, background commands and queued messages. `Tab` and `Shift+Tab` move between
   populated sections. Select a row with the arrow keys and press Enter to
   inspect it. Click a sidebar file to review its patch. Failed commands stay in Work under Results.
   `f` filters recorded edits by path, newest first within each file. Work
   counts each path once and totals its recorded changes across operations.
+- In **Jobs**, press Enter on an agent to read the result, prompt and steps.
+  A command opens at its last captured output. Press Esc and F5 to refresh.
+  A **Recorded** row shows the saved call and its status at capture. Long
+  saved receipts are marked as truncated. Use `/subagents` for live runs,
+  `/tasks` for background commands, `/agents` for definitions and `/peers`
+  for other sessions in this project.
 - In Work, press `g` for a separate, read-only Git snapshot. Press `g` again
   to refresh. The two status columns show staged and unstaged changes.
   `??` marks untracked files. This is Git's view of the project, excluding

@@ -580,14 +580,19 @@ fn mirror_run_status(
     false
 }
 
-/// Jobs normally refresh only while /tasks is open. Capture the registries
-/// once when building a review, even if the user has never opened /tasks.
-async fn prepare_inspection(action: &AppAction, app: &mut AppState, deps: &RuntimeActionDeps) {
+/// Snapshot both registries even if /tasks and /subagents were never opened.
+async fn prepare_inspection(
+    action: &AppAction,
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    subagents: &crate::subagent::SubagentRegistry,
+) {
     use crate::tui::{event::TranscriptAction, inspect::Action};
     if matches!(
         action,
         AppAction::Transcript(TranscriptAction::Inspect(Action::Open(_) | Action::Refresh))
     ) {
+        app.delegation.subtasks = subagents.list();
         refresh_background_task_list(app, &deps.background_tasks, &deps.terminals).await;
     }
 }
@@ -603,6 +608,7 @@ async fn handle_mouse_event(
     terminal: &mut TerminalSession,
     deps: &RuntimeActionDeps,
     tasks: &TaskController,
+    subagents: &crate::subagent::SubagentRegistry,
 ) -> Result<Option<crossterm::event::MouseEvent>> {
     clear_ctrl_c_prompt(app, ctrl_c_prompt);
     let area = terminal.terminal_mut().size()?.into();
@@ -614,7 +620,7 @@ async fn handle_mouse_event(
     if matches!(action, AppAction::Context(ContextAction::OpenContextModal)) {
         open_context_modal_with_preview(app, deps.agent.clone(), tasks.is_busy(), true).await;
     } else {
-        prepare_inspection(&action, app, deps).await;
+        prepare_inspection(&action, app, deps, subagents).await;
         apply_action_with_task_side_effects(action, app, tasks);
     }
     let progressed = selection_scroll_before

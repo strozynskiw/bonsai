@@ -258,6 +258,7 @@ impl TuiLoop {
                 &mut self.terminal,
                 &self.action_deps,
                 &self.tasks,
+                &self.subagents,
             )
             .await?
             .map(|mouse| PendingSelectionAutoScroll {
@@ -1019,7 +1020,7 @@ impl TuiLoop {
         {
             return self.compact_from_inspector().await;
         }
-        prepare_inspection(&action, &mut self.app, &self.action_deps).await;
+        prepare_inspection(&action, &mut self.app, &self.action_deps, &self.subagents).await;
         // The Alt+S keybind opens `/subagents` from the cached
         // snapshot; refresh it first so the modal opens to
         // current data even though live refresh (above) is
@@ -1226,6 +1227,7 @@ impl TuiLoop {
                 &mut self.terminal,
                 &self.action_deps,
                 &self.tasks,
+                &self.subagents,
             )
             .await?
             .map(|mouse| PendingSelectionAutoScroll {

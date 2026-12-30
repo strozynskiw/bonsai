@@ -164,6 +164,161 @@ fn change_keys_walk_through_every_edit_of_a_file() {
     assert!(state.parents.is_empty());
 }
 
+fn delegation(id: &str, body: &str) -> TranscriptItem {
+    let mut tool = ToolActivity::new(
+        id.into(),
+        "agent".into(),
+        r#"{"prompt":"private arguments"}"#.into(),
+        std::time::Instant::now(),
+    );
+    tool.status = ToolStatus::Succeeded;
+    tool.result = Some(body.into());
+    TranscriptItem::ToolActivity(tool)
+}
+
+#[test]
+fn work_lists_each_subagent_once_and_opens_its_frozen_result_first() {
+    use crate::subagent::{SubagentRegistry, SubagentStatus};
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    let registry = SubagentRegistry::new();
+    for agent in ["review", "research"] {
+        let id = registry.register(agent, "private question", true);
+        registry.attach_tool_call(&id, "batch").unwrap();
+        registry.append_activity(&id, "private step");
+        if agent == "review" {
+            registry.finish(
+                &id,
+                SubagentStatus::Succeeded,
+                Some("private answer".into()),
+            );
+        }
+    }
+    app.delegation.subtasks = registry.list();
+    app.transcript.push(delegation("batch", "private launch"));
+    app.reduce(Action::Open(Start::Work).into());
+    assert_eq!(inspection(&app).len(), 2);
+    for width in [49, 140] {
+        let list = screen(&app, width, 25);
+        assert!(
+            list.contains("sub-1") && list.contains("succeeded"),
+            "{list}"
+        );
+        assert!(list.contains("sub-2") && list.contains("running"), "{list}");
+        assert!(!list.contains("private"), "{list}");
+    }
+    app.reduce(Action::Enter.into());
+    let detail = screen(&app, 120, 32);
+    let at = |s: &str| detail.find(s).unwrap_or_else(|| panic!("{s}: {detail}"));
+    assert!(at("private answer") < at("private question"));
+    assert!(at("private question") < at("private step"));
+    app.reduce(Action::Back.into());
+    app.reduce(Action::Move(1).into());
+    registry.finish("sub-2", SubagentStatus::Failed, Some("retry later".into()));
+    app.delegation.subtasks = registry.list();
+    assert_eq!(inspection(&app).current().unwrap().summary, "running");
+    app.reduce(Action::Refresh.into());
+    assert_eq!(inspection(&app).current().unwrap().summary, "failed");
+    app.reduce(Action::Enter.into());
+    assert!(screen(&app, 80, 18).contains("retry later"));
+}
+
+#[test]
+fn work_keeps_recorded_agent_results_when_the_registry_is_gone() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    app.transcript.push(delegation("reused", "First answer"));
+    app.transcript.push(TranscriptItem::UserMessage {
+        text: "Next".into(),
+    });
+    let report = format!(
+        "ID: sub-1\nAgent: review\nStatus: succeeded\n\nPrompt:\nprivate prompt\n\nActivity:\nprivate trace\n\nResult:\nSecond answer\n{}",
+        "界".repeat(50_000)
+    );
+    app.transcript.push(delegation("reused", &report));
+    app.reduce(Action::Open(Start::Work).into());
+    assert_eq!(inspection(&app).len(), 2);
+    let list = screen(&app, 140, 25);
+    assert!(
+        !list.contains("private") && !list.contains("answer"),
+        "{list}"
+    );
+    app.reduce(Action::Enter.into());
+    let doc = inspection(&app).current().unwrap();
+    let body = doc
+        .rows
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(body.contains("Second answer") && body.contains("truncated"));
+    assert!(body.len() < 65_536);
+    assert!(!body.contains("private arguments"));
+    assert!(body.find("Second answer").unwrap() < body.find("private prompt").unwrap());
+    app.reduce(Action::Back.into());
+    app.reduce(Action::Move(1).into());
+    app.reduce(Action::Enter.into());
+    assert!(screen(&app, 80, 16).contains("First answer"));
+}
+
+#[test]
+fn work_pairs_a_background_command_with_its_exit_and_retained_tail() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    let mut launch = ToolActivity::new(
+        "shell-call".into(),
+        "bash".into(),
+        r#"{"command":"npm test --private","run_in_background":true}"#.into(),
+        std::time::Instant::now(),
+    );
+    launch.status = ToolStatus::Failed;
+    launch.result = Some("Test failed".into());
+    app.transcript.push(TranscriptItem::ToolActivity(launch));
+    app.background_tasks
+        .push(crate::background::BackgroundTaskSnapshot {
+            id: "bg-1".into(),
+            incarnation: "test".into(),
+            command: "npm test --private".into(),
+            cwd: "/tmp".into(),
+            status: crate::background::BackgroundTaskStatus::Failed,
+            started_at: std::time::SystemTime::UNIX_EPOCH,
+            finished_at: Some(std::time::SystemTime::UNIX_EPOCH),
+            exit_code: Some(9),
+            timeout_secs: 60,
+            timed_out: false,
+            tail: "Test failed".into(),
+            tail_truncated: false,
+            total_output_chars: 11,
+            version: 1,
+            tool_call_id: Some("shell-call".into()),
+        });
+    app.reduce(Action::Open(Start::Work).into());
+    assert_eq!(inspection(&app).len(), 1);
+    let list = screen(&app, 140, 20);
+    assert!(
+        !list.contains("private") && !list.contains("Test failed"),
+        "{list}"
+    );
+    assert!(
+        list.contains("bg-1") && list.contains("failed · exit 9"),
+        "{list}"
+    );
+    app.reduce(Action::Enter.into());
+    assert!(screen(&app, 80, 20).contains("Test failed"));
+}
+
+#[test]
+fn empty_work_explains_related_views_without_showing_unrelated_runs() {
+    let mut app = AppState::new("codex", "model".into(), "grove".into(), None);
+    let registry = crate::subagent::SubagentRegistry::new();
+    let id = registry.register("unrelated", "another session", true);
+    registry.attach_tool_call(&id, "other-call").unwrap();
+    app.delegation.subtasks = registry.list();
+    app.reduce(Action::Open(Start::Work).into());
+    let text = screen(&app, 120, 25);
+    for command in ["/agents", "/subagents", "/peers", "/tasks"] {
+        assert!(text.contains(command), "{text}");
+    }
+    assert!(!text.contains("unrelated"), "{text}");
+}
+
 #[test]
 fn failures_stay_in_work_without_creating_a_sidebar() {
     let mut app = AppState::new("codex", "model".into(), "grove".into(), None);

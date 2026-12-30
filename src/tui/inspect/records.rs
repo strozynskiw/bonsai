@@ -19,6 +19,7 @@ pub(super) enum Kind {
     Report,
     Check,
     Job,
+    Agent,
     Queue,
     Workspace,
 }
@@ -59,7 +60,7 @@ impl Kind {
             Self::Task => Section::Tasks,
             Self::Patch => Section::Files,
             Self::Check => Section::Checks,
-            Self::Job => Section::Background,
+            Self::Agent | Self::Job => Section::Background,
             Self::Queue => Section::Queue,
             _ => Section::Results,
         }
@@ -344,6 +345,7 @@ pub(super) enum Origin {
     Command(String, std::time::Instant),
     Check(i64, usize),
     Job(String, String),
+    Agent(String, std::time::SystemTime),
     Queued(u64),
 }
 
@@ -382,6 +384,7 @@ impl Catalog {
                 status,
             ));
         }
+        let mut agents = Vec::new();
         let mut request = None;
         let mut results = Vec::new();
         let mut checks = Vec::new();
@@ -473,6 +476,10 @@ impl Catalog {
                             edit,
                         ));
                     }
+                }
+                if !search && tool.name == "agent" {
+                    agents.push(tool);
+                    continue;
                 }
                 let failed = matches!(tool.status, ToolStatus::Failed | ToolStatus::Interrupted);
                 if failed || ((search || tool.name == "bash") && tool.result.is_some()) {
@@ -627,17 +634,43 @@ impl Catalog {
             catalog.add_checks(app.activity.checks.iter().cloned(), &commands)
         };
         catalog.work.extend(check_docs);
-        catalog.work.extend(results.into_iter().rev());
+        // Keep the command receipt for Find and linked checks, but don't
+        // list the same launch twice when a job has the retained output.
+        let launches: std::collections::BTreeSet<_> = app
+            .background_tasks
+            .iter()
+            .filter_map(|job| {
+                let (index, cmd) = commands.get(job.tool_call_id.as_deref()?)?.as_ref()?;
+                (cmd == &job.command).then_some(*index)
+            })
+            .collect();
+        catalog.work.extend(
+            results
+                .into_iter()
+                .rev()
+                .filter(|id| !launches.contains(id)),
+        );
+        catalog.add_agents(&agents, &app.delegation.subtasks);
         for job in &app.background_tasks {
             catalog.origins.insert(
                 catalog.docs.len(),
                 Origin::Job(job.id.clone(), job.incarnation.clone()),
             );
             catalog.work.push(catalog.docs.len());
+            if job.exit_code.is_some() || job.timed_out {
+                catalog.totals.insert(
+                    catalog.docs.len(),
+                    format!("{} · {}", job.status.label(), job.exit_or_timeout_label()),
+                );
+            }
             let detail = crate::util::ansi::strip_terminal_controls(&job.detail()).into_owned();
             catalog.docs.push(Document::text(
                 Kind::Job,
-                &format!("{} · {}", job.id, job.command),
+                &format!(
+                    "{} · {}",
+                    job.id,
+                    crate::tui::widgets::command::action(&job.command)
+                ),
                 &detail,
                 job.status.label(),
             ));
@@ -665,5 +698,53 @@ impl Catalog {
             }
         }
         catalog
+    }
+
+    fn add_agents(&mut self, calls: &[&ToolActivity], runs: &[crate::subagent::SubagentSnapshot]) {
+        if calls.is_empty() {
+            return;
+        }
+        // The registry can outlive a session. Only link a run to an
+        // unambiguous call in this transcript. One launch can have siblings.
+        let mut counts = BTreeMap::new();
+        for call in calls {
+            *counts.entry(call.id.as_str()).or_insert(0usize) += 1;
+        }
+        let mut linked = std::collections::BTreeSet::new();
+        for run in runs {
+            let Some(id) = run.tool_call_id.as_deref() else {
+                continue;
+            };
+            if id.is_empty() || counts.get(id) != Some(&1) {
+                continue;
+            }
+            linked.insert(id);
+            let index = self.docs.len();
+            self.origins
+                .insert(index, Origin::Agent(run.id.to_string(), run.started_at));
+            self.work.push(index);
+            self.docs.push(Document::text(
+                Kind::Agent,
+                &format!("{} · {}", run.id, run.agent),
+                &crate::util::ansi::strip_terminal_controls(&run.result_first_detail()),
+                run.status.label(),
+            ));
+        }
+        // Resumed sessions retain tool receipts, not live registry handles.
+        for (number, call) in calls.iter().enumerate().rev() {
+            if linked.contains(call.id.as_str()) {
+                continue;
+            }
+            let index = self.docs.len();
+            self.origins
+                .insert(index, Origin::Command(call.id.clone(), call.started_at));
+            self.work.push(index);
+            self.docs.push(Document::text(
+                Kind::Agent,
+                &format!("Recorded #{}", number + 1),
+                &crate::tui::widgets::modal::recorded_agent_detail(call),
+                call.status.as_db_str(),
+            ));
+        }
     }
 }

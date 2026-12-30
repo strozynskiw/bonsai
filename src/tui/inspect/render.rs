@@ -258,6 +258,7 @@ fn list_row(
     let (label, color) = match doc.kind {
         Kind::Task => ("Task", p.todo),
         Kind::Job => ("Job", p.tool),
+        Kind::Agent => ("Agent", p.tool),
         Kind::Queue => ("Queued", p.user),
         Kind::Check => ("Check", p.todo),
         Kind::Workspace => ("Git", p.path),
@@ -492,6 +493,7 @@ fn title(state: &Inspection, width: usize) -> String {
                 Kind::Task => "Task".to_string(),
                 Kind::Check => format!("Check · {}", doc.title),
                 Kind::Job => format!("Job snapshot · {}", doc.title),
+                Kind::Agent => format!("Agent snapshot · {}", doc.title),
                 Kind::Queue => format!("Queue snapshot · {}", doc.title),
                 _ => format!("Source · {}", doc.title),
             }
@@ -768,7 +770,9 @@ fn main_panel(
     ];
     if state.len() == 0 {
         let hint = match state.page.view {
-            View::Work => "No tasks, edits or results recorded yet.",
+            View::Work => {
+                "No work recorded yet. /subagents shows runs, /tasks shows commands, /peers lists sessions and /agents lists definitions."
+            }
             View::Find if state.page.filter.text.is_empty() => {
                 "Type to search messages, patches and tool output."
             }
@@ -832,6 +836,22 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
                 Line::from("Esc returns to recorded work."),
             ],
         )
+    } else if state.page.view == View::Work && matches!(doc.kind, Kind::Agent | Kind::Job) {
+        let (heading, live) = if doc.kind == Kind::Agent {
+            ("Agent snapshot", "/subagents for live activity.")
+        } else {
+            ("Job snapshot", "/tasks for live output.")
+        };
+        (
+            heading,
+            vec![
+                Line::styled(doc.title.clone(), theme::label(p.tool)),
+                Line::from(doc.summary.clone()),
+                Line::default(),
+                Line::from("Enter to inspect this run."),
+                Line::from(live),
+            ],
+        )
     } else if state.page.view == View::Work && doc.kind == Kind::Task {
         let color = match doc.summary.as_str() {
             "active" => p.todo,
@@ -888,8 +908,6 @@ fn details(f: &mut Frame, state: &Inspection, area: Rect) {
             && let Some(&output) = state.data.check_outputs.get(&id)
         {
             ("Recorded output", &state.data.docs[output], 0)
-        } else if state.page.view == View::Work && doc.kind == Kind::Job {
-            ("Job snapshot", doc, doc.rows.len().saturating_sub(1))
         } else {
             let at = state.target(state.page.cursor).map_or(0, |h| h.line);
             ("Selected source", doc, at)

@@ -271,9 +271,10 @@ pub(super) fn drain_subagent_channel(
         }
     }
     if subagents_changed {
-        // Runs adopt their model onto the launching `agent` tool call via a
-        // cheap ids+models projection; the full snapshot list (which clones every
-        // run's activity) is still only taken while /subagents is open.
+        // Mark frozen Work snapshots stale without cloning activity or
+        // requesting a redraw on each streamed token.
+        app.activity.work_changed();
+        // Adopt models via the cheap ids+models projection.
         changed |= app.adopt_subagent_models(&subagents.tool_call_models());
         if app.is_subtask_list_open() {
             app.reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {

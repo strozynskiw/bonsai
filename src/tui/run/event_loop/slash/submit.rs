@@ -207,13 +207,17 @@ fn inspect<'a, 'state>(
 ) -> SubmitFuture<'a> {
     Box::pin(async move {
         let SubmitContext {
-            input, app, deps, ..
+            input,
+            app,
+            deps,
+            ctx,
+            ..
         } = context;
         app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
             input.trim().to_owned(),
         )));
         let action = crate::tui::inspect::Action::Open(start).into();
-        prepare_inspection(&action, app, &deps).await;
+        prepare_inspection(&action, app, &deps, ctx.subagents).await;
         app.reduce(action);
     })
 }

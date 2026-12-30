@@ -343,8 +343,32 @@ pub struct SubagentSnapshot {
 }
 
 impl SubagentSnapshot {
-    /// Multi-line detail for the selected subagent.
+    /// Recorded tool report. Preserve the format read back by existing clients.
     pub fn detail(&self) -> String {
+        let mut detail = self.run_description();
+        if let Some(result) = &self.result {
+            detail.push_str("\nResult:\n");
+            detail.push_str(result);
+            detail.push('\n');
+        }
+        detail
+    }
+
+    /// Show the outcome ahead of the potentially long prompt and activity.
+    pub(crate) fn result_first_detail(&self) -> String {
+        let result = self
+            .result
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(if self.status.is_finished() {
+                "No result retained."
+            } else {
+                "Still running."
+            });
+        format!("Result:\n{result}\n\n{}", self.run_description())
+    }
+
+    fn run_description(&self) -> String {
         let mut detail = String::new();
         detail.push_str(&format!("ID: {}\n", self.id));
         detail.push_str(&format!("Agent: {}\n", self.agent));
@@ -365,11 +389,6 @@ impl SubagentSnapshot {
             detail.push_str("(no activity yet)\n");
         } else {
             detail.push_str(self.activity.trim_end());
-            detail.push('\n');
-        }
-        if let Some(result) = &self.result {
-            detail.push_str("\nResult:\n");
-            detail.push_str(result);
             detail.push('\n');
         }
         detail

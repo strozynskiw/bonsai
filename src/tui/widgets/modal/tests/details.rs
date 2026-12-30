@@ -1030,7 +1030,7 @@ fn agent_tool_detail_sections_subagent_report() {
     let text = rendered_lines_text(&lines);
 
     // Every report part lands in its own section, in reading order.
-    let order = ["subagent run", "prompt", "activity", "subagent response"];
+    let order = ["subagent response", "subagent run", "prompt", "activity"];
     let mut last = 0;
     for section in order {
         let at = text.find(section).unwrap_or_else(|| {

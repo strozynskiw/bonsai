@@ -1627,9 +1627,51 @@ fn parse_subagent_report(body: &str) -> Option<SubagentReport> {
     })
 }
 
+/// A resumed task has only a recorded receipt. Keep the saved status and
+/// avoid expanding arbitrary transcript output into unbounded reader rows.
+pub(crate) fn recorded_agent_detail(call: &ToolActivity) -> String {
+    const LIMIT: usize = 32 * 1024;
+    let raw = call.result.as_deref().unwrap_or_default();
+    let prefix = &raw[..raw.floor_char_boundary(LIMIT.min(raw.len()))];
+    let (_, mut body) = split_authorization_result(&command::clean(prefix));
+    if body.is_empty() {
+        body.push_str("No result retained.");
+    } else if let Some(report) = parse_subagent_report(&body)
+        && report.meta.iter().any(|(label, _)| *label == "id")
+        && let Some(result) = report.response
+    {
+        // Preserve the recorded header and trace verbatim. An agent's
+        // answer can itself contain a line labelled Result.
+        if let Some(before) = body.trim_end().strip_suffix(&result) {
+            body = format!(
+                "Result:\n{result}\n\n{}",
+                before
+                    .trim_end()
+                    .strip_suffix("Result:")
+                    .unwrap_or(before)
+                    .trim_end()
+            );
+        }
+    }
+    if prefix.len() < raw.len() {
+        body.push_str("\n[truncated]");
+    }
+    body
+}
+
 fn subagent_report_lines(report: &SubagentReport, body_width: usize) -> Vec<Line<'static>> {
     let palette = theme::palette();
     let mut lines = Vec::new();
+
+    lines.push(section_header("subagent response"));
+    match &report.response {
+        Some(response) => lines.extend(transcript::render_markdown(response, body_width)),
+        None => lines.push(Line::from(Span::styled(
+            "No result retained.",
+            theme::dim(),
+        ))),
+    }
+    lines.push(Line::from(""));
 
     if !report.meta.is_empty() {
         lines.push(section_header("subagent run"));
@@ -1661,14 +1703,6 @@ fn subagent_report_lines(report: &SubagentReport, body_width: usize) -> Vec<Line
         lines.push(Line::from(""));
     }
 
-    lines.push(section_header("subagent response"));
-    match &report.response {
-        Some(response) => lines.extend(transcript::render_markdown(response, body_width)),
-        None => lines.push(Line::from(Span::styled(
-            "subagent still running",
-            theme::dim(),
-        ))),
-    }
     lines
 }
 

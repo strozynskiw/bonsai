@@ -123,6 +123,17 @@ assert discoveries == 1 and len(calls(scoped, "skill")) == 1
 assert len(calls(parents, "discover_tools")) == 1
 print("PASS: delegated grants matched the prompts and the scoped skill loaded")
 PY
+# Work must capture the registry without a prior visit to /subagents.
+tui_keys "/work" Enter
+expect "all five agents listed once" "Jobs 5"
+expect "first delegated run" "sub-1"
+expect "last delegated run" "sub-5"
+tui_keys Enter
+expect "selected agent opens" "Agent snapshot"
+tui_keys Escape
+expect "agent details return to Work" "Work · This session"
+tui_keys Escape
+expect "Work returns to the chat" "Background delegation verified."
 # Closing the pane makes the shared screen-settle helper fail under errexit.
 printf '%04d /quit Enter\n' "$E2E_LAUNCH_SEQUENCE" >> "$E2E_EVIDENCE/inputs.log"
 tx send-keys -t "$E2E_SESSION" "/quit" Enter

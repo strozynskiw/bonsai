@@ -69,6 +69,13 @@ revised each line, **Overall** should show the two final additions (`+2 -0`).
 Press `e` to see the last edit, `[` to step back and `e` to return. Try
 `←` and `→` on a narrow terminal to read a long line.
 
+## Inspect delegated work in the terminal (next release)
+
+Ask Bonsai to “Have one agent review the tests and another check the docs.”
+Open `/work` or press F9, then Tab to **Jobs**. Check that each agent has a
+separate status. Press Enter to read the result before the prompt and steps.
+Press Esc and F5 to refresh the list while a run finishes.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

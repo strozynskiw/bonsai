@@ -135,9 +135,9 @@ pub(super) fn shell_modal_rows(header_rows: u16, body_rows: u16, footer_rows: u1
 pub(super) const NO_MEMORY: &str = "No memory entries saved. Press a to add one.";
 pub(super) const NO_PERMISSION_RULES: &str = "No editable rules. Approve a command with \"always for project\", or deny with \"never\", to add one.";
 pub(super) const NO_TASKS: &str =
-    "No background tasks. Ask Bonsai to run a server or a long command in the background.";
+    "No background tasks. See /work for results or /subagents for delegated work.";
 pub(super) const NO_SUBAGENTS: &str =
-    "No subagents yet. Ask Bonsai to delegate part of the work to one.";
+    "No subagents yet. See /agents for definitions or /work for results.";
 pub(super) const NO_PLANS: &str = "No saved plans. Draft one in Plan mode, then run /save.";
 
 /// Height of a list popup that has nothing to list but `message`.

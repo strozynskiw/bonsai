@@ -25,7 +25,7 @@ pub(super) fn render_peer_list(f: &mut Frame, area: Rect, peers: &[PeerOverview]
         |list_area| {
             if peers.is_empty() {
                 return vec![Line::from(Span::styled(
-                    "No other live bonsai sessions in this project",
+                    "No other sessions here. See /work for this session.",
                     theme::dim(),
                 ))];
             }
