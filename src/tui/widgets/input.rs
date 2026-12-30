@@ -291,7 +291,7 @@ fn composer_lines(
     composer_visual_rows(text, cursor, content_width)
         .into_iter()
         .map(|row| {
-            let chunk = &text_graphemes[row.start..row.end];
+            let chunk = &text_graphemes[row.start..row.painted_end(content_width)];
             let prompt = if row.line_index == 0 && row.first_in_logical {
                 PROMPT
             } else {
@@ -334,6 +334,33 @@ pub(crate) struct ComposerVisualRow {
     pub(crate) first_in_logical: bool,
 }
 
+impl ComposerVisualRow {
+    /// Where painting stops. A space that did not fit stays on the row it
+    /// ends, past the last column, so the next row starts with its word.
+    pub(crate) fn painted_end(self, content_width: usize) -> usize {
+        self.end.min(self.start + content_width.max(1))
+    }
+}
+
+/// End of the visual row that starts at `start`: after the last space that
+/// fits, or mid-word when the word alone is wider than the row.
+fn wrapped_row_end(line: &[&str], start: usize, content_width: usize) -> usize {
+    let is_space = |grapheme: &&str| grapheme.chars().all(char::is_whitespace);
+    let limit = start + content_width;
+    let Some(overflow) = line.get(limit) else {
+        return line.len();
+    };
+    if is_space(overflow) {
+        return limit + 1;
+    }
+    let row = &line[start..limit];
+    match row.iter().rposition(is_space) {
+        // Breaking after nothing but indentation would leave a blank row.
+        Some(space) if !row[..space].iter().all(is_space) => start + space + 1,
+        _ => limit,
+    }
+}
+
 pub(crate) fn composer_visual_rows(
     text: &str,
     cursor: usize,
@@ -344,41 +371,35 @@ pub(crate) fn composer_visual_rows(
     let cursor = cursor.min(text_len);
     let mut rows = Vec::new();
     let mut line_start = 0usize;
-    let mut last_line = None;
 
     for (line_index, raw) in text.split('\n').enumerate() {
-        let line_len = text_bounds::grapheme_count(raw);
-        last_line = Some((line_index, line_start, line_len));
-        if line_len == 0 {
+        let line: Vec<&str> = raw.graphemes(true).collect();
+        let mut start = 0;
+        loop {
+            let end = wrapped_row_end(&line, start, content_width);
             rows.push(ComposerVisualRow {
-                start: line_start,
-                end: line_start,
+                start: line_start + start,
+                end: line_start + end,
                 line_index,
-                first_in_logical: true,
+                first_in_logical: start == 0,
             });
-        } else {
-            for chunk_start in (0..line_len).step_by(content_width) {
-                let chunk_end = (chunk_start + content_width).min(line_len);
-                rows.push(ComposerVisualRow {
-                    start: line_start + chunk_start,
-                    end: line_start + chunk_end,
-                    line_index,
-                    first_in_logical: chunk_start == 0,
-                });
+            if end == line.len() {
+                break;
             }
+            start = end;
         }
-        line_start += line_len + 1;
+        line_start += line.len() + 1;
     }
 
-    if let Some((line_index, line_start, line_len)) = last_line
-        && line_len > 0
+    // A full last row leaves no cell for the cursor, so it gets a row below.
+    if let Some(last) = rows.last().copied()
         && cursor == text_len
-        && line_len.is_multiple_of(content_width)
+        && last.end - last.start >= content_width
     {
         rows.push(ComposerVisualRow {
-            start: line_start + line_len,
-            end: line_start + line_len,
-            line_index,
+            start: last.end,
+            end: last.end,
+            line_index: last.line_index,
             first_in_logical: false,
         });
     }
@@ -1130,7 +1151,20 @@ pub fn composer_position_at(
     );
     let row_index = start + row_in_body;
     let row = rows.get(row_index)?;
-    let line_length = row.end.saturating_sub(row.start);
+    let mut line_length = row.end.saturating_sub(row.start);
+    // Past a wrapped row's last word is before its closing space. After it is
+    // already the start of the next row.
+    let wraps = rows
+        .get(row_index + 1)
+        .is_some_and(|next| next.start == row.end && next.end > next.start);
+    if wraps
+        && text
+            .graphemes(true)
+            .nth(row.end.saturating_sub(1))
+            .is_some_and(|grapheme| grapheme.chars().all(char::is_whitespace))
+    {
+        line_length -= 1;
+    }
     let clamped_col = col_in_text.min(line_length);
     Some(row.start + clamped_col)
 }
@@ -2005,6 +2039,55 @@ mod tests {
             combined.contains("   aaa"),
             "continuation rows carry the indent prompt"
         );
+    }
+
+    #[test]
+    fn composer_wraps_between_words_without_losing_text() {
+        let rows = |text: &str, width: usize| -> Vec<String> {
+            let graphemes: Vec<&str> = text.graphemes(true).collect();
+            let rows = composer_visual_rows(text, 0, width);
+            for (row, next) in rows.iter().zip(rows.iter().skip(1)) {
+                let gap = usize::from(next.first_in_logical);
+                assert_eq!(next.start, row.end + gap, "every character has a row");
+            }
+            assert_eq!(rows.last().unwrap().end, graphemes.len());
+            rows.iter()
+                .map(|row| graphemes[row.start..row.painted_end(width)].concat())
+                .collect()
+        };
+        assert_eq!(
+            rows("add a tiny example", 9),
+            ["add a ", "tiny ", "example"]
+        );
+        // The space after a word that fills the row does not open the next one.
+        assert_eq!(rows("tiny example", 4), ["tiny", "exam", "ple"]);
+        assert_eq!(
+            rows("see https://a.example/x ok", 10),
+            ["see ", "https://a.", "example/x ", "ok"]
+        );
+        assert_eq!(rows("  abcdefgh", 6), ["  abcd", "efgh"]);
+        assert_eq!(rows("ab cd\n\nef", 4), ["ab ", "cd", "", "ef"]);
+    }
+
+    #[test]
+    fn cursor_and_clicks_follow_word_wrapped_rows() {
+        let text = "add a tiny example";
+        assert_eq!(composer_cursor_row_col(text, 5, 9), (0, 5));
+        assert_eq!(composer_cursor_row_col(text, 6, 9), (1, 0));
+        assert_eq!(composer_cursor_row_col(text, 11, 9), (2, 0));
+        assert_eq!(composer_cursor_row_col(text, 18, 9), (2, 7));
+        // Before the space that hangs past a full row.
+        assert_eq!(composer_cursor_row_col("tiny word", 4, 4), (0, 4));
+        assert_eq!(composer_cursor_row_col("tiny ", 5, 4), (1, 0));
+
+        let a = area(4 + PROMPT_WIDTH + 9, 5);
+        assert_eq!(body_content_width(a), 9);
+        let click = |col: u16, row: u16| {
+            composer_position_at(a, text, 0, 0, false, 2 + PROMPT_WIDTH + col, 1 + row)
+        };
+        assert_eq!(click(1, 1), Some(7));
+        assert_eq!(click(8, 0), Some(5), "stays on the clicked row");
+        assert_eq!(click(8, 2), Some(18));
     }
 
     #[test]

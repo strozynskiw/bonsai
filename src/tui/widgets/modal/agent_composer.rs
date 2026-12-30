@@ -357,7 +357,7 @@ pub(super) fn render_text_editor(
         .iter()
         .map(|row| {
             Line::from(Span::styled(
-                graphemes[row.start..row.end].concat(),
+                graphemes[row.start..row.painted_end(width)].concat(),
                 text_style,
             ))
         })
