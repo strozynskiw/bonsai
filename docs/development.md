@@ -20,7 +20,9 @@ While editing, run the unit tests with `scripts/quick-test.sh [FILTER]`. Its
 `quick` profile skips optimization and compiles incrementally, so a rebuild
 after a small edit takes seconds instead of minutes. The first build compiles
 every dependency once more, and the cache in `target/quick` takes several
-gigabytes; delete that folder at any time.
+gigabytes; delete that folder at any time. Bonsai's quick package omits debug
+information explicitly, so it does not inherit the ordinary test profile's
+line tables. Use `cargo test --locked FILTER` when you need those backtraces.
 
 Add `--all` to run the integration tests too. That is enough before a commit,
 because CI runs every test again with the normal settings.

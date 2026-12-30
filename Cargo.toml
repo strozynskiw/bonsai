@@ -74,6 +74,7 @@ incremental = true
 
 [profile.quick.package.bonsai]
 opt-level = 0
+debug = 0
 
 [dependencies]
 # Only the chat data types are shared. Bonsai owns the client and SSE transport.
