@@ -63,6 +63,28 @@ assert.deepEqual(sections(), ['Needs you', 'Done']);
 assert.equal(view.current, 2);
 view.cards[1].click();
 assert.equal(view.current, 1);
+// The activity preview is plain text. Preserve tool output and literal
+// punctuation while removing inline code markers from the assistant's reply.
+{
+  const timer = globalThis.setTimeout;
+  let load;
+  view.hooks.tail = async () => ({ transcript: [
+    { type: 'assistant_message', data: { text: 'Fixed `parse_amount` in `src/parser.py:3`' } },
+    { type: 'assistant_message', data: { text: 'Still typing `next' } },
+    { type: 'assistant_message', data: { text: 'Keep ``a`` and \\`literal`' } },
+    { type: 'tool_activity', data: { name: 'bash', arguments: JSON.stringify({command: 'echo `date`'}), status: 'succeeded' } },
+  ] });
+  try {
+    globalThis.setTimeout = cb => { load = cb; };
+    view.render([{ ...sessions[0], updated_at_ms: now + 1 }, ...sessions.slice(1)], [], now);
+    await load();
+  } finally {
+    globalThis.setTimeout = timer;
+    delete view.hooks.tail;
+  }
+  const lines = view.log.children.slice(1).map(row => row.children[0].textContent);
+  assert.deepEqual(lines, ['Fixed parse_amount in src/parser.py:3', 'Still typing `next', 'Keep ``a`` and \\`literal`', '$ echo `date`']);
+}
 view.tabs.get('timeline').click();
 assert.equal(view.current, 1);
 view.tabs.get('board').click();

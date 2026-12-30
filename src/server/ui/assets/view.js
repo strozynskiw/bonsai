@@ -1846,6 +1846,7 @@ export function waitNotice(code) {
 
 export function formatCost(micros) {
   // A negative amount is the storage sentinel for unknown pricing.
+  if (micros > 0 && micros < 10000) return '<$0.01';
   return (micros ?? -1) < 0 ? '' : `$${(micros / 1e6).toFixed(2)}`;
 }
 

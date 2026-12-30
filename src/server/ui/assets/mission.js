@@ -618,13 +618,7 @@ export class MissionView {
     this.start.textContent = busy || waiting ? 'Queue' : 'Send';
     this.start.classList.toggle('arrow', !busy && !waiting);
     this.updateStart();
-    this.note.textContent = busy
-      ? this.limit > 1
-        ? `All ${this.limit} agents are working. This one starts when one finishes.`
-        : 'Waiting for an agent slot.'
-      : waiting
-        ? 'Queued agents go first. This one starts after them.'
-        : '';
+    this.note.textContent = busy ? 'Starts when an agent is free.' : waiting ? 'Queued agents go first.' : '';
     if (!this.autonomy.value) this.note.textContent = 'Reconnecting for approval levels…';
 
     const briefs = loadBriefs();
@@ -821,7 +815,7 @@ export class MissionView {
               if (name !== 'discover_tools') lines.push([(name === 'bash' ? '$' : name) + ' ' + summarizeArgs({ name, args: tool.arguments }),
                 status === 'succeeded' ? '' : TOOL_STATUS[status]]);
             }
-          } else if (type === 'assistant_message' && data.text) lines.push([data.text, 'Bonsai']);
+          } else if (type === 'assistant_message' && data.text) lines.push([data.text.replace(/(^|[^`\\])`([^`\n]+)`(?!`)/g, '$1$2'), 'Bonsai']);
           else if (type === 'completion_report') lines.push(['Run ' + data.status, '']);
           else if (type === 'user_message') lines.push(['Task received', '']);
         }
@@ -862,7 +856,7 @@ export class MissionView {
     const { peer } = summary;
     if (peer && detail && card.column === 'needs') {
       open.textContent = 'Open in ' + peer.project.name;
-      body.append(el('p', 'card-brief', `This chat belongs to ${peer.project.name}. Open it there to answer.`));
+      body.append(el('p', 'card-brief', `Open ${peer.project.name} to reply.`));
     } else if (this.here && (detail || this.view.group !== 'project')) {
       body.append(el('p', 'card-worktree', peer?.project.name ?? this.here));
     }

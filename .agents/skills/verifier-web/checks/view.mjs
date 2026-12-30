@@ -79,6 +79,9 @@ for (const timing of [null, {}, {started_at_ms:1000}, {started_at_ms:1400,finish
 const { formatCost } = await import(`${dir}/view.js`);
 assert.equal(formatCost(-1), '');
 assert.equal(formatCost(null), '');
+assert.equal(formatCost(0), '$0.00');
+for (const micros of [1, 1900, 5000, 9999]) assert.equal(formatCost(micros), '<$0.01');
+assert.equal(formatCost(10000), '$0.01');
 assert.equal(formatCost(410000), '$0.41');
 
 {
