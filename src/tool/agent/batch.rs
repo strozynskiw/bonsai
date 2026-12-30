@@ -1556,21 +1556,35 @@ fn task_check_notes(outcomes: &[Option<Outcome>], work: &[Option<TaskWork>]) -> 
 /// Which tasks did not succeed and why, for the summary the user reads.
 fn not_done(labels: &[(String, String)], outcomes: &[Option<Outcome>]) -> String {
     let mut text = String::new();
-    for ((id, _), outcome) in labels.iter().zip(outcomes) {
+    for ((id, agent), outcome) in labels.iter().zip(outcomes) {
         let Some(outcome) = outcome else { continue };
         if matches!(outcome, Outcome::Succeeded(_)) {
             continue;
         }
         let reason = outcome.text().trim().lines().next().unwrap_or_default();
-        let reason = reason.trim_end_matches([':', '.']);
+        // The task label already says it failed. Only shorten a denial from
+        // this worker in the summary, leaving its full report unchanged.
+        let (separator, reason) = if matches!(outcome, Outcome::Failed(_))
+            && let Some(denial) = reason.strip_prefix(&format!(
+                "'{agent}' subagent did not complete: Completion rejected: "
+            ))
+            && denial.starts_with("permission denied by user for ")
+        {
+            // Drop only the guard's period. The command can itself end in dots.
+            (" · ", denial.strip_suffix('.').unwrap_or(denial))
+        } else {
+            (". ", reason.trim_end_matches([':', '.']))
+        };
         let shown: String = reason.chars().take(MAX_REASON_CHARS).collect();
         let more = if shown.len() < reason.len() {
             "…"
+        } else if shown.ends_with('.') {
+            ""
         } else {
             "."
         };
         let label = did(outcome.label());
-        let _ = write!(text, "\n- '{id}' {label}. {shown}{more}");
+        let _ = write!(text, "\n- '{id}' {label}{separator}{shown}{more}");
     }
     if !text.is_empty() {
         text.insert(0, '\n');
@@ -1744,4 +1758,50 @@ fn in_order(after: &[Vec<usize>]) -> Vec<usize> {
         order.push(next);
     }
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_denial_summary_keeps_the_action_and_full_detail() {
+        let labels = [("report".to_owned(), "batch".to_owned())];
+        for (action, end) in [
+            (r#"write: "report.txt" [workspace-write]"#, "."),
+            ("ls ..", ""),
+        ] {
+            let reason = format!("permission denied by user for {action}");
+            let detail = format!(
+                "'batch' subagent did not complete: Completion rejected: {reason}.\n\nRecovery note."
+            );
+            let outcomes = [Some(Outcome::Failed(detail.clone()))];
+            let (heading, tasks, status) = report(&labels, &outcomes, &[None]);
+
+            assert_eq!(status, ToolExecutionStatus::Failed);
+            assert_eq!(heading, "0 of 1 tasks succeeded.");
+            assert_eq!(tasks, format!("\n\n## report · batch · failed\n\n{detail}"));
+            assert_eq!(
+                not_done(&labels, &outcomes),
+                format!("\n\n- 'report' failed · {reason}{end}")
+            );
+        }
+    }
+
+    #[test]
+    fn batch_denial_summary_only_shortens_the_matching_failure_prefix() {
+        let labels = [("report".to_owned(), "batch".to_owned())];
+        let wrapper = "subagent did not complete: Completion rejected:";
+        for reason in [
+            format!("'other' {wrapper} permission denied by user for ls"),
+            format!("quoted: 'batch' {wrapper} permission denied by user for ls"),
+            format!("'batch' {wrapper} a required check failed"),
+        ] {
+            let outcomes = [Some(Outcome::Failed(format!("{reason}.")))];
+            assert_eq!(
+                not_done(&labels, &outcomes),
+                format!("\n\n- 'report' failed. {reason}.")
+            );
+        }
+    }
 }
