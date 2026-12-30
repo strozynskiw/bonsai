@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::{ImageAttachment, UntrustedReference, UserInput};
@@ -20,6 +21,7 @@ const INPUT_HISTORY_LIMIT: usize = 200;
 const INPUT_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 const EDIT_HISTORY_LIMIT: usize = 200;
 const PASTE_HARD_LIMIT: usize = 256 * 1024;
+const EDITOR_MARKER: &str = "[[bonsai:";
 
 /// One buffer grapheme standing in for a collapsed paste. Because it is a
 /// single grapheme cluster, every grapheme-granular editing op (backspace,
@@ -1100,6 +1102,69 @@ impl Composer {
         self.selection_anchor = None;
     }
 
+    /// Only labels leave the composer. Number even identical references so a
+    /// deletion or reorder cannot silently attach a payload to the wrong text.
+    pub(crate) fn external_draft(&self) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            self.chips.is_empty() || !self.text.contains(EDITOR_MARKER),
+            "The draft already contains an attachment marker."
+        );
+        let mut parts = self.text.split(CHIP_SENTINEL);
+        let mut draft = parts.next().unwrap_or_default().to_owned();
+        for (index, chip) in self.chips.iter().enumerate() {
+            draft.push_str(&format!("{EDITOR_MARKER}{} {}]]", index + 1, chip.label));
+            draft.push_str(parts.next().context("Missing attachment.")?);
+        }
+        anyhow::ensure!(parts.next().is_none(), "Unexpected attachment.");
+        Ok(draft)
+    }
+
+    /// Validate the complete edit first so even the selection and undo history
+    /// survive a failed save.
+    pub(crate) fn apply_external_draft(&mut self, saved: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !saved.contains(CHIP_SENTINEL)
+                && !saved
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t')),
+            "The saved draft contains control characters."
+        );
+        if let Some(kind) = crate::redact::first_secret(saved) {
+            anyhow::bail!(
+                "The draft looks like it contains a live {}. Use a file reference instead.",
+                kind.label()
+            );
+        }
+        let mut text = normalize_paste(saved);
+        if !self.chips.is_empty() {
+            const KEEP: &str = "Keep all attachment markers unchanged and in order.";
+            let mut parts = text.split(EDITOR_MARKER);
+            let mut restored = parts.next().unwrap_or_default().to_owned();
+            for (index, chip) in self.chips.iter().enumerate() {
+                let marker = format!("{} {}]]", index + 1, chip.label);
+                let rest = parts
+                    .next()
+                    .and_then(|part| part.strip_prefix(&marker))
+                    .context(KEEP)?;
+                restored.push(CHIP_SENTINEL);
+                restored.push_str(rest);
+            }
+            anyhow::ensure!(parts.next().is_none(), KEEP);
+            text = restored;
+        }
+        anyhow::ensure!(
+            text_bounds::grapheme_count(&text) <= PASTE_HARD_LIMIT,
+            "The saved draft is too long."
+        );
+        if text != self.text {
+            self.reset_navigation();
+            self.split_vim_insertion();
+            self.replace_text_keep_chips(text);
+            self.split_vim_insertion();
+        }
+        Ok(())
+    }
+
     /// Replace the whole buffer with a completion result, keeping chips when the
     /// replacement preserves their sentinels. The completion machinery only
     /// appends/rewrites the trailing word token, so sentinels normally survive;
@@ -2090,6 +2155,44 @@ mod tests {
             [std::path::PathBuf::from("/tmp/Graph API")]
         );
         assert!(submission.input.text.contains("@{/unattached}"));
+    }
+
+    #[test]
+    fn external_draft_keeps_attachments_private_and_the_edit_undoable() {
+        let mut c = Composer::default();
+        c.insert_text("original ");
+        c.insert_text_chip("private pasted text");
+        c.insert_image_chip(sample_image());
+        c.set_selection(1, 3);
+        let before = c.clone();
+        let draft = c.external_draft().unwrap();
+        assert!(draft.contains("[Text 1") && draft.contains("[Image 1]"));
+        assert!(!draft.contains("private") && !draft.contains("QUJD"));
+        c.apply_external_draft(&draft).unwrap();
+        assert_eq!(c, before);
+        for damaged in [
+            String::new(),
+            draft.repeat(2),
+            draft.replace("Image", "Text"),
+            draft.replace("bonsai:1", "bonsai:2"),
+            format!("{draft}\u{fffc}"),
+            format!("{draft}\x1b"),
+            format!("{draft} AKIAIOSFODNN7EXAMPLE"),
+            format!("{draft}{}", "x".repeat(super::PASTE_HARD_LIMIT)),
+        ] {
+            assert!(c.apply_external_draft(&damaged).is_err());
+            assert_eq!(c, before);
+        }
+        c.apply_external_draft(&draft.replace("original", "🌲\r\nchanged"))
+            .unwrap();
+        assert_eq!(c.chips, before.chips);
+        assert!(c.text.starts_with("🌲\nchanged "));
+        assert_eq!(c.cursor, 12);
+        assert!(c.submission().input.text.contains("private pasted text"));
+        assert_eq!(c.submission().input.images[0].base64, "QUJD");
+        c.undo();
+        assert_eq!(c.content(), before.content());
+        assert_eq!(c.selection_range(), before.selection_range());
     }
 
     #[test]

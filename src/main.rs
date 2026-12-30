@@ -106,6 +106,7 @@ fn main() -> anyhow::Result<()> {
     startup::process_started();
     let args: Vec<String> = std::env::args().collect();
     acp::external::pin_operator_paths();
+    tui::run::editor::pin_operator_editor();
     // The local trust prompt must use the operator’s home, never a project override.
     // A long-lived desktop shell must not inherit the first folder's
     // .env (including its Bonsai home and provider URLs) for every window.

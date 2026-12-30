@@ -37,6 +37,7 @@ pub(crate) enum KeyAction {
     RestoreMessage,
     EditRejected,
     ChooseModel,
+    EditDraft,
     Undo,
     Redo,
     CursorLeft,
@@ -187,6 +188,12 @@ pub(crate) const KEY_ACTIONS: &[KeyActionSpec] = {
             "choose_model",
             Composer,
             &[plain(KeyCode::F(5))],
+        ),
+        spec(
+            A::EditDraft,
+            "edit_draft",
+            Composer,
+            &[plain(KeyCode::F(6))],
         ),
         spec(A::Undo, "undo", Composer, &[ctrl('z')]),
         spec(A::Redo, "redo", Composer, &[ctrl('y')]),
@@ -599,6 +606,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn edit_draft_uses_a_rebindable_composer_key_on_press_only() {
+        let mut app = crate::tui::test_utils::input_app_with_text("draft");
+        let f6 = plain(KeyCode::F(6));
+        assert_eq!(intent(&app, f6), "EditDraft");
+        let mut repeat = pressed(f6);
+        repeat.kind = crossterm::event::KeyEventKind::Repeat;
+        assert!(matches!(map_key(repeat, &app), KeyIntent::Noop));
+        app.scroll.composer_hidden = true;
+        assert_eq!(intent(&app, f6), "Noop");
+        app.scroll.composer_hidden = false;
+        let (keys, problems) = bindings("edit_draft = \"ctrl+r\"");
+        assert_eq!(problems, []);
+        app.resources.keys = keys;
+        assert_eq!(intent(&app, f6), "Noop");
+        assert_eq!(intent(&app, ctrl('r')), "EditDraft");
+        app.focus = Focus::Transcript;
+        assert_ne!(intent(&app, ctrl('r')), "EditDraft");
     }
 
     #[test]

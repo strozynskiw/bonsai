@@ -171,6 +171,7 @@ Write a shortcut as `ctrl+x`, `alt+x`, `alt+enter`, `shift+tab` or `f1` to
 | `restore_message` | `F3` | restore the last message that was not delivered |
 | `edit_rejected` | `F4` | edit a rejected prompt |
 | `choose_model` | `F5` | choose another model after a rejected prompt |
+| `edit_draft` | `F6` | open the draft in an external editor |
 | `undo` | `Ctrl+Z` | undo |
 | `redo` | `Ctrl+Y` | redo |
 | `cursor_left` | `Ctrl+B` | move left |
@@ -180,6 +181,16 @@ Write a shortcut as `ctrl+x`, `alt+x`, `alt+enter`, `shift+tab` or `f1` to
 | `delete_word` | `Ctrl+W` | delete the previous word |
 | `delete_to_start` | `Ctrl+U` | delete to the start of the line |
 | `delete_to_end` | `Ctrl+K` | delete to the end of the line |
+
+In the composer, **F6** opens a private copy of the draft in `$VISUAL` or,
+if unset or blank, `$EDITOR`. Set it in your shell before starting Bonsai.
+Use an executable name or absolute path outside the project. Quote paths
+with spaces. Arguments such as `code --wait` work without a shell.
+Save and close the editor to return to the composer. Nothing sends until
+you submit. If you have attachments, leave their numbered markers intact
+and in order. Only the markers go into the file. Bonsai removes its
+temporary folder when the editor exits and keeps the original draft if
+the editor fails.
 
 ### Automatic HTTPS hosts
 

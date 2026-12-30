@@ -361,6 +361,7 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
                 Pair(A::EditRejected, A::ChooseModel),
                 "edit rejected prompt / choose model",
             ),
+            (All(A::EditDraft), "edit the draft in $VISUAL or $EDITOR"),
             (Fixed("F6"), "use Coding model in Planning /model"),
             (Pair(A::CursorLeft, A::CursorRight), "move cursor"),
             (All(A::LineEnd), "end of line"),

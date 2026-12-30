@@ -33,6 +33,12 @@ Send “Explain how the parser works”, then reopen the same project.
 Press Ctrl+R, type `parser` and press Enter. The prompt should appear
 in the composer, ready to edit. It waits for a separate Enter to send.
 
+## Edit a draft in your editor (next release)
+
+Start Bonsai with `VISUAL=vim bonsai`. Type a draft and press F6. Add a
+line, save and quit the editor. Check that the composer contains both
+lines and that nothing was sent. Leave any attachment markers in order.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

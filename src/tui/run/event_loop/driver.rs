@@ -965,6 +965,17 @@ impl TuiLoop {
                 CtrlCExitPromptKind::StopHint,
                 Instant::now(),
             ),
+            KeyIntent::EditDraft => {
+                editor::edit_draft(
+                    &mut self.terminal,
+                    &mut self.app,
+                    &self.termination_requested,
+                )
+                .await?;
+                self.terminal_input = TerminalInput::default();
+                self.last_typed = Some(Instant::now());
+                self.redraw_requested = true;
+            }
             KeyIntent::StopShell => {
                 self.tasks.interrupt_foreground();
                 self.app.activity.phase = Some("Stopping command".to_string());
@@ -1280,6 +1291,7 @@ fn requires_composer(intent: &KeyIntent) -> bool {
         KeyIntent::Submit
             | KeyIntent::SubmitReplacement(_)
             | KeyIntent::Steer
+            | KeyIntent::EditDraft
             | KeyIntent::Insert(_)
             | KeyIntent::Action(
                 AppAction::Input(_) | AppAction::Core(CoreAction::CycleApprovalLevel)
@@ -1306,6 +1318,7 @@ mod hidden_composer_tests {
             "/help".to_string()
         )));
         assert!(requires_composer(&KeyIntent::Steer));
+        assert!(requires_composer(&KeyIntent::EditDraft));
         assert!(requires_composer(&KeyIntent::Action(AppAction::Core(
             CoreAction::CycleApprovalLevel
         ))));

@@ -59,6 +59,7 @@ use crate::yolo::YoloMode;
 
 mod commands;
 mod ctrl_c;
+pub(crate) mod editor;
 mod event_loop;
 mod goal;
 mod persistence;

@@ -34,6 +34,7 @@ pub enum KeyIntent {
     StopHint,
     /// Stop the running `!` command; the draft stays.
     StopShell,
+    EditDraft,
     CancelOrQuit,
     Quit,
     Insert(char),
@@ -474,6 +475,7 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     }
     if key.kind == KeyEventKind::Press && key.modifiers.is_empty() && app.focus == Focus::Input {
         match key.code {
+            KeyCode::F(6) => return KeyIntent::EditDraft,
             KeyCode::F(2) if !app.composer.chips.is_empty() => {
                 return KeyIntent::Action(AppAction::Input(InputAction::PreviewPaste));
             }
