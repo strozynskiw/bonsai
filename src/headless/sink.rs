@@ -329,6 +329,13 @@ impl HeadlessSink {
         }
     }
 
+    /// Keep the notice out of stdout, including the versioned event stream.
+    pub(super) fn approval_notice(&self) {
+        self.write_stderr(
+            "Headless ask mode denies edits and commands that need approval. Use --autonomy balanced for routine edits and tests.\n",
+        );
+    }
+
     fn write_stderr(&self, text: &str) {
         self.with_stderr(|progress| {
             progress.finish_reasoning()?;
@@ -800,6 +807,70 @@ mod tests {
     fn read_buffer(buffer: &Arc<StdMutex<Vec<u8>>>) -> String {
         let bytes = buffer.lock().expect("buffer lock").clone();
         String::from_utf8(bytes).expect("utf8")
+    }
+
+    #[tokio::test]
+    async fn headless_ask_explains_permissions_before_work_and_stops_identical_retries() {
+        use crate::headless::tests::{
+            ProviderScenario, headless_test_config, scenario_factory, scenario_runtime,
+        };
+        use crate::storage::test_utils::TestStorage;
+
+        for (prompt, tool, args) in [
+            (
+                "Write hello.txt",
+                "write",
+                r#"{"path":"hello.txt","content":"hello"}"#,
+            ),
+            (
+                "Run the tests and make sure they pass.",
+                "bash",
+                r#"{"command":"python3 -m unittest -v"}"#,
+            ),
+        ] {
+            let fixture = TestStorage::new().await;
+            let root = fixture.project_path().to_path_buf();
+            let (stdout, out) = BufferWriter::new();
+            let (stderr, err) = BufferWriter::new();
+            let (factory, _, attempts) =
+                scenario_factory(ProviderScenario::RepeatRefusal { tool, args });
+            let result = run_inner_with_provider_runtime(
+                headless_test_config(prompt, None),
+                Arc::new(HeadlessSink::new(
+                    OutputFormat::Json,
+                    Box::new(stdout),
+                    Box::new(stderr),
+                )),
+                HeadlessRunEnvironment {
+                    storage: fixture.storage.clone(),
+                    autonomy: ApprovalLevel::Ask,
+                    project_root: root.clone(),
+                    session_project_root: root.clone(),
+                    recovery_id: None,
+                    trust: ProjectTrust::Saved,
+                },
+                Some(scenario_runtime(factory)),
+            )
+            .await
+            .unwrap();
+            let stderr = read_buffer(&err);
+            let first = stderr.lines().next().unwrap();
+            assert!(
+                first.contains("ask") && first.contains("--autonomy balanced"),
+                "{first}"
+            );
+            assert!(stderr.contains("ask, conservative, balanced, auto-accept, yolo"));
+            assert!(!root.join("hello.txt").exists());
+            assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(result.exit_code(), 1);
+            let output: Value = serde_json::from_str(&read_buffer(&out)).unwrap();
+            assert_eq!(output["status"], "blocked");
+            assert_eq!(output["completion_report"]["authorization"]["denied"], 1);
+            let reason = &output["task_terminal_reason"];
+            assert_ne!(reason["code"], "verification_failure");
+            let detail = reason["detail"].as_str().unwrap().to_lowercase();
+            assert!(detail.contains("permission") && !detail.contains("by user"));
+        }
     }
 
     fn sample_final() -> HeadlessFinalOutput {

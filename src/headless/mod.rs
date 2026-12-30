@@ -1302,6 +1302,10 @@ mod tests {
         DelayedSuccess,
         Blocker,
         UnsupportedTestPass,
+        RepeatRefusal {
+            tool: &'static str,
+            args: &'static str,
+        },
         /// Reviews a pull request: finds what a line with `BUG` marks.
         PullRequestReviewer,
         /// Finds the same, but gives no verdicts.
@@ -1333,6 +1337,29 @@ mod tests {
                 .lock()
                 .expect("provider scenario lock should remain available");
             match scenario {
+                ProviderScenario::RepeatRefusal { tool, args } => {
+                    let attempt = self.attempts.load(Ordering::SeqCst);
+                    if attempt > 2 {
+                        return Ok(StreamedResponse {
+                            content: "I could not complete the task.".into(),
+                            terminal: crate::provider::StreamTerminal::Completed(
+                                crate::provider::FinishReason::Stop,
+                            ),
+                            ..StreamedResponse::default()
+                        });
+                    }
+                    Ok(StreamedResponse {
+                        tool_calls: vec![crate::provider::ToolCall {
+                            id: format!("attempt-{attempt}"),
+                            name: tool.into(),
+                            arguments: args.into(),
+                        }],
+                        terminal: crate::provider::StreamTerminal::Completed(
+                            crate::provider::FinishReason::ToolCalls,
+                        ),
+                        ..StreamedResponse::default()
+                    })
+                }
                 ProviderScenario::ExpiredAuthorization => {
                     Err(ProviderFailure::http(401, "credential expired", None))
                 }

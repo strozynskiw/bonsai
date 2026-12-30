@@ -1134,6 +1134,10 @@ pub(super) fn normalize_state_observation_line(tool_name: &str, line: &str) -> S
     line.trim_end().to_string()
 }
 
+pub(super) fn approval_fingerprint(call: &ToolCall) -> blake3::Hash {
+    blake3::hash(tool_call_failure_signature(call).as_bytes())
+}
+
 pub(super) fn tool_call_failure_signature(tool_call: &ToolCall) -> String {
     format!(
         "{}:{}",

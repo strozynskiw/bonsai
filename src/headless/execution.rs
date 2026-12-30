@@ -16,6 +16,9 @@ impl HeadlessRun {
             });
         }
         let mut admission = self.admit().await?;
+        if self.prepared.runtime.agent.approval_level().is_ask() {
+            self.sink.approval_notice();
+        }
         let executed = self.execute_admitted(&mut admission).await?;
         self.report(&admission, executed).await
     }

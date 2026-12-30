@@ -963,6 +963,20 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         let mut tool_decisions = self
             .evaluate_tool_guards(&response, has_other_tool, &dispatch)
             .await?;
+        let refused = &self.agent.completion.unavailable_approvals;
+        if !refused.is_empty()
+            && response
+                .tool_calls
+                .iter()
+                .all(|call| refused.contains(&approval_fingerprint(call)))
+        {
+            self.agent.log_response(&response, false);
+            let failure = self.agent.repeated_unavailable_approval().await;
+            return Ok(TurnOutcome::Finished(AgentRunResult::Incomplete {
+                output: failure.detail.clone(),
+                failure,
+            }));
+        }
         tool_decisions.preview_read = preview_read;
 
         self.agent

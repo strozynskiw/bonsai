@@ -254,22 +254,40 @@ pub enum InteractionOutcome {
     Question(Option<InteractionAnswer>),
 }
 
-tokio::task_local! {
-    static USER_PERMISSION_DENIALS: std::cell::RefCell<Vec<String>>;
+#[derive(Debug, Default)]
+pub(crate) struct PermissionDenials {
+    pub(crate) user: Vec<String>,
+    /// Tool ids whose permission gate needed a prompt but had no human to ask.
+    pub(crate) unavailable: Vec<String>,
 }
 
-/// Return explicit refusals observed by the interactions in this tool batch.
+tokio::task_local! {
+    static PERMISSION_DENIALS: std::cell::RefCell<PermissionDenials>;
+}
+
+/// Only the permission gate can mark a failure as non-retryable. Tool output
+/// (including a command printing this same message) is never such evidence.
+pub(crate) fn unavailable_permission(kind: &str, subject: &str) -> String {
+    if let Some(id) = crate::tool::current_tool_call_id() {
+        let _ = PERMISSION_DENIALS.try_with(|batch| batch.borrow_mut().unavailable.push(id));
+    }
+    format!(
+        "Permission prompt unavailable in noninteractive mode for {kind}: {subject}. \
+         Do not retry this action. Use a permitted alternative or report the blocker. \
+         The user can approve a matching rule in the TUI or run again with --autonomy balanced for routine edits and tests. \
+         Valid --autonomy or BONSAI_AUTONOMY levels: ask, conservative, balanced, auto-accept, yolo."
+    )
+}
+
+/// Return refusals observed by the interactions in this tool batch.
 /// The scope keeps a response from one tool batch out of other runs.
 pub(crate) async fn observe_permission_denials<T>(
     operation: impl std::future::Future<Output = T>,
-) -> (T, Vec<String>) {
-    USER_PERMISSION_DENIALS
+) -> (T, PermissionDenials) {
+    PERMISSION_DENIALS
         .scope(std::cell::RefCell::default(), async {
             let result = operation.await;
-            (
-                result,
-                USER_PERMISSION_DENIALS.with(|denials| denials.take()),
-            )
+            (result, PERMISSION_DENIALS.with(|denials| denials.take()))
         })
         .await
 }
@@ -770,13 +788,13 @@ impl InteractionService {
         ) {
             crate::tool::record_tool_denial(request_id);
             if let Some(subject) = permission_subject {
-                USER_PERMISSION_DENIALS.with(|denials| denials.borrow_mut().push(subject));
+                PERMISSION_DENIALS.with(|denials| denials.borrow_mut().user.push(subject));
             }
         }
         outcome
     }
     fn permission_subject(request: &InteractionRequest) -> Option<String> {
-        USER_PERMISSION_DENIALS
+        PERMISSION_DENIALS
             .try_with(|_| {
                 let subject: &str = match request {
                     InteractionRequest::Permission { command, .. } => {

@@ -1153,8 +1153,8 @@ impl PermissionAnswer {
             Self::DenyProject | Self::Deny | Self::Cancelled => {
                 Some(format!("Permission denied by user for command: {command}"))
             }
-            Self::Unavailable => Some(format!(
-                "Permission prompt unavailable in noninteractive mode for command: {command}. Use --autonomy <level>, BONSAI_AUTONOMY, or add a project allow rule in the TUI."
+            Self::Unavailable => Some(crate::interaction::unavailable_permission(
+                "command", command,
             )),
             Self::Unexpected => Some(format!(
                 "Permission prompt received an unexpected response for command: {command}"

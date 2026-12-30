@@ -303,7 +303,10 @@ impl Agent {
                 }
             }
             settled.sort_unstable_by_key(|(index, _)| *index);
-            settled.into_iter().map(|(_, outcome)| outcome).collect()
+            settled
+                .into_iter()
+                .map(|(_, outcome)| outcome)
+                .collect::<Vec<_>>()
         };
         let batch = crate::interaction::observe_permission_denials(async {
             // Keep the nested agent future small on the parent run-loop stack.
@@ -315,7 +318,16 @@ impl Agent {
             self.usage.absorb_side_call(review);
         }
         *interrupted_mid_tools |= cancellation_token.is_cancelled();
-        self.note_completion_permission_denials(denials);
+        self.note_completion_permission_denials(denials.user);
+        for result in &results {
+            if result.status == crate::output::ToolExecutionStatus::Failed
+                && denials.unavailable.contains(&result.call.id)
+            {
+                self.completion
+                    .unavailable_approvals
+                    .insert(approval_fingerprint(&result.call));
+            }
+        }
         results
     }
 

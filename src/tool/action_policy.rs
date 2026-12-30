@@ -897,10 +897,10 @@ impl ActionPolicy {
                 self.ledger
                     .record(plan, permission, level, "deny", "prompt unavailable")
                     .await?;
-                anyhow::bail!(
-                    "Permission prompt unavailable in noninteractive mode for action: {}. Use --autonomy <level>, BONSAI_AUTONOMY, or approve the matching mutation rule in the TUI.",
+                anyhow::bail!(crate::interaction::unavailable_permission(
+                    "action",
                     plan.subject()
-                )
+                ))
             }
             Err(_) => {
                 self.ledger

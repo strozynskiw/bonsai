@@ -17,6 +17,14 @@ bonsai -c -p "continue the latest session"
 
 ## CLI reference
 
+The default `ask` level keeps saved allow rules in effect. Edits and commands
+that still need approval are denied because a headless run cannot ask you.
+Bonsai prints a reminder to stderr before the first model call, except in
+silent `--report brief` mode. For routine edits and tests in a trusted project,
+use `--autonomy balanced`. Higher-risk actions can still need approval.
+If a request is refused for lack of an approver, Bonsai skips identical
+retries but can still try a permitted alternative.
+
 Flags (both `--flag value` and `--flag=value` forms):
 
 | Flag | Meaning |

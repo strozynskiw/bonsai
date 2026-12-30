@@ -343,6 +343,7 @@ pub enum CompletionGap {
     WorkspaceMutationMissing,
     PlanMutationMissing,
     PermissionDenied(String),
+    ApprovalUnavailable,
     VerificationMissing,
     VerificationStale,
     VerificationBlocked(String),
@@ -387,6 +388,9 @@ impl CompletionGap {
             }
             Self::PermissionDenied(_) => {
                 Some("An action was denied. Check whether the task is complete.")
+            }
+            Self::ApprovalUnavailable => {
+                Some("Permission required. This run cannot ask for approval.")
             }
             Self::VerificationBlocked(reason) if reason == "inconclusive_replay" => {
                 Some("A command ran, but its output did not confirm the check passed.")
@@ -451,6 +455,9 @@ impl CompletionGap {
             }
             Self::PlanMutationMissing => "requested plan change not observed".to_string(),
             Self::PermissionDenied(subject) => format!("permission denied by user for {subject}"),
+            Self::ApprovalUnavailable => {
+                "permission required but no one can approve in this run".into()
+            }
             Self::VerificationMissing => "required verification is missing".to_string(),
             Self::VerificationStale => "verification is stale".to_string(),
             Self::VerificationBlocked(reason) if reason == "failed" => {
@@ -485,6 +492,7 @@ impl CompletionGap {
         matches!(
             self,
             Self::PermissionDenied(_)
+                | Self::ApprovalUnavailable
                 | Self::VerificationBlocked(_)
                 | Self::ReviewBlocked(_)
                 | Self::InteractionPending(_)
@@ -556,7 +564,9 @@ impl CompletionGuardFailure {
         } else {
             CompletionFailureOutcome::Failed
         };
-        let detail = if unverified && gaps.contains(&CompletionGap::TestPassUnconfirmed) {
+        let detail = if gaps.contains(&CompletionGap::ApprovalUnavailable) {
+            "Permissions blocked the task. This run cannot ask for approval.".to_string()
+        } else if unverified && gaps.contains(&CompletionGap::TestPassUnconfirmed) {
             "The model reported passing tests, but no matching test result confirms that claim."
                 .to_string()
         } else if unverified {
@@ -767,6 +777,9 @@ pub(super) struct CompletionGuardState {
     changes_await_merge: bool,
     pub(super) plan_mutated: bool,
     permission_denials: Vec<String>,
+    /// Exact invocations refused because prompting was impossible. Keep
+    /// fingerprints locally, never the arguments or their file contents.
+    pub(super) unavailable_approvals: std::collections::HashSet<blake3::Hash>,
     /// Set only for mutations a configured or observed check can observe.
     verification_relevant_mutation: bool,
     pending_work_started: bool,
@@ -989,6 +1002,7 @@ impl Agent {
     /// that the refused action was done, so only a workspace change still
     /// counts as one.
     pub(super) fn forget_permission_denials(&mut self) {
+        self.completion.unavailable_approvals.clear();
         if !self.completion.permission_denials.is_empty() {
             self.completion.permission_denials.clear();
             self.completion.action_observed = self.completion.workspace_mutated;
@@ -1305,8 +1319,36 @@ impl Agent {
                 evidence.verification = tests;
             }
         }
+        // An unavailable prompt can leave a required action or check missing,
+        // but does not discredit success through another permitted approach.
+        if !self.completion.unavailable_approvals.is_empty()
+            && !signals.explicit_cancellation
+            && (signals.explicit_blocker
+                || gaps.iter().any(|gap| {
+                    matches!(
+                        gap,
+                        CompletionGap::RequestedActionMissing
+                            | CompletionGap::WorkspaceMutationMissing
+                            | CompletionGap::PlanMutationMissing
+                            | CompletionGap::VerificationMissing
+                            | CompletionGap::TestPassUnconfirmed
+                    )
+                }))
+        {
+            gaps.insert(0, CompletionGap::ApprovalUnavailable);
+        }
         self.record_completion_attempt(evidence, signals, &gaps);
         self.decide_completion(signals, gaps)
+    }
+
+    /// A response containing only known, unapprovable retries cannot add evidence.
+    pub(super) async fn repeated_unavailable_approval(&mut self) -> CompletionGuardFailure {
+        let signals = CompletionResponseSignals::default();
+        let evidence = self.completion_decision_evidence(signals).await;
+        let mut gaps = completion_gaps(&evidence, self.goal_run_lease.is_some());
+        gaps.insert(0, CompletionGap::ApprovalUnavailable);
+        self.record_completion_attempt(evidence, signals, &gaps);
+        self.record_failure(CompletionGuardFailure::from_gaps(gaps))
     }
 
     /// The provider made a claim but never delivered an answer. Keep any
@@ -1342,7 +1384,9 @@ impl Agent {
         signals: CompletionResponseSignals,
         gaps: Vec<CompletionGap>,
     ) -> CompletionGuardVerdict {
-        if self.completion_has_permission_denial() {
+        if self.completion_has_permission_denial()
+            || gaps.contains(&CompletionGap::ApprovalUnavailable)
+        {
             let failure = CompletionGuardFailure::from_gaps(gaps);
             return self.reject_reported_completion(failure.outcome, failure.gaps, &failure.detail);
         }

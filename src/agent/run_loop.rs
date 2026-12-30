@@ -1266,6 +1266,19 @@ impl Agent {
         {
             return Err(BatchStop::GoalInactive);
         }
+        // A sibling may have been refused earlier in this same response.
+        // Skip only exact repeats, leaving other commands on their normal path.
+        let refused = &self.completion.unavailable_approvals;
+        if !refused.is_empty() {
+            for call in batch {
+                if refused.contains(&approval_fingerprint(call)) {
+                    tool_decisions.repeated_failure.insert(
+                        call.id.clone(),
+                        "Permission required. This run cannot ask for approval. Do not retry this action.".into(),
+                    );
+                }
+            }
+        }
         // A background launch completes its tool call before its reader
         // releases the checkout. Wait before taking any mutation baselines.
         if let Some(runner) = &self.subagent_runner

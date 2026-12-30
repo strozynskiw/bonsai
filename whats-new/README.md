@@ -45,6 +45,14 @@ Try `bonsai "Explain how the tests are organized"`. After setup, check
 that Bonsai sends the request once and leaves the terminal open for a
 follow-up. Use `-p` when you want the answer printed before exit.
 
+## Check permissions before a headless edit (next release)
+
+Run `bonsai -p "Add a test for empty input"` at the default Ask level in
+a disposable project. Check that the warning appears before work starts.
+Headless mode cannot ask for approval. Use the terminal app to approve
+individual steps, or choose `--autonomy balanced` for routine edits and
+checks that the policy permits.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open
