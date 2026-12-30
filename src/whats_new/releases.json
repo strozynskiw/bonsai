@@ -1,6 +1,36 @@
 {
   "releases": [
     {
+      "version": "0.12.0",
+      "date": "2026-12-30",
+      "highlights": [
+        {
+          "title": "Resume an issue after a restart",
+          "detail": "When you resume a task started with bonsai work issue 42, Bonsai still requires checks on the latest files before marking it complete."
+        },
+        {
+          "title": "Recheck your files after upgrading",
+          "detail": "Rerun checks after upgrading, even on unchanged projects, because earlier passes could miss a deleted text file or a source file named Tax.JS."
+        },
+        {
+          "title": "Retest the commit on a clean copy",
+          "detail": "After /finish, run bonsai recheck --all to test the saved commit. Compare the clean copy with the original results, including checks from a combined batch."
+        },
+        {
+          "title": "Confirm the pull request destination",
+          "detail": "Use /pr to see the target repository and branch before you approve a push, along with GitHub checks for that commit."
+        },
+        {
+          "title": "Catch empty test runs",
+          "detail": "If Cargo, Node or Python unittest reports that no tests ran, Bonsai leaves verification incomplete. Enable a test and run it again."
+        },
+        {
+          "title": "Spot an unsaved result",
+          "detail": "If Bonsai couldn’t save the last result, the browser Inbox shows “Result unsaved” and the terminal warns you when you resume."
+        }
+      ]
+    },
+    {
       "version": "0.11.0",
       "date": "2026-12-27",
       "highlights": [

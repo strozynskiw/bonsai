@@ -1,7 +1,6 @@
 # What's new and what to test
 
-Try these features in **0.11.0**. Entries marked 0.10.0 also work in the
-previous release. To build the working tree locally, run
+Try these features in **0.12.0**. To build the working tree locally, run
 
 ```sh
 cargo build --release --locked
@@ -11,7 +10,7 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
-## Review package checks in two repositories (unreleased)
+## Review package checks in two repositories
 
 Start in a Cargo workspace with a second trusted workspace at `../api`.
 Add it with `/add-dir ../api`, then try
@@ -31,7 +30,7 @@ in the corresponding repository before shipping.
 Run `scripts/quick-test.sh package_batch_isolates_each_trusted_workspace`
 to check the two assignments and recovery boundaries.
 
-## Review how a batch groups tests (unreleased)
+## Review how a batch groups tests
 
 In a project with independent Python and JavaScript clients, try
 
@@ -44,7 +43,7 @@ tasks that can run related tests together. Look for an example both
 clients should handle the same way. Check each task’s files before you
 start, then confirm both suites pass on the combined result.
 
-## See why a batch asks again (unreleased)
+## See why a batch asks again
 
 In Ask mode, try `/batch Fix the parser, report and export in separate
 tasks. Run each component’s tests.` Review the split before starting.
@@ -65,7 +64,7 @@ In the browser or desktop app, approve several merge checks with
 review each command and time. Try Enter to expand and Space to collapse.
 A denial or a request that still needs a decision stays visible.
 
-## Protect setup files during a batch (unreleased)
+## Protect setup files during a batch
 
 Use `/batch` in a disposable project where worktree setup creates an
 ignored `installed.txt`. Ask one task to change the CLI and another to
@@ -73,7 +72,7 @@ remove the ignore rule. Review the split before starting. The change to
 the rule should stay separate, and the combined checkout should still
 contain the setup file. Adding an unrelated rule should still work.
 
-## Resume after a save failure (unreleased)
+## Resume after a save failure
 
 Open the session again with `bonsai -c` or reopen its chat after restarting
 the server. In the browser’s Inbox, choose **Open** on a **Result unsaved**
@@ -119,7 +118,7 @@ checks that only a confirmed rollback allows a fresh retry.
 Run `scripts/quick-test.sh plan_save_sql_failure` to simulate a failed
 write. Check that the draft survives and database details stay private.
 
-## Compare files in one turn (unreleased)
+## Compare files in one turn
 
 With Codex Responses Lite and the default coding agent, ask “Use
 `read_files` to compare `src/tax.py` with `tests/test_tax.py`.” Substitute
@@ -127,7 +126,7 @@ two files from your project. Check that the transcript shows a separate
 read for each. Repeat with a missing path and a real one. Only the real
 file should supply content. Each path keeps its own permission checks.
 
-## Check the combined files after a batch (unreleased)
+## Check the combined files after a batch
 
 In a disposable Python project, set `test = ["python3 -m unittest"]`
 under `[verification]` and run `/batch`. If a worker passed its tests but
@@ -138,7 +137,7 @@ merging. Custom project scripts still report their own exit status.
 Run `scripts/quick-test.sh batch_check_replay_and_final_suite` to check a
 repeated worker command, a final project check and a custom script together.
 
-## Keep ignored files when finishing a worktree (unreleased)
+## Keep ignored files when finishing a worktree
 
 In a disposable project, have a worktree add `generated.txt`. Ignore the
 same path in your original checkout and create a local copy there.
@@ -146,7 +145,7 @@ Use `/finish` to commit to the current branch. Git should refuse the
 collision and keep your local copy. Choose a new branch to save the
 agent’s version separately, then check it with `git show BRANCH:generated.txt`.
 
-## Check new text inputs (unreleased)
+## Check new text inputs
 
 In a Python project where a test reads a new `cli.txt`, ask Bonsai to run
 `python3 -B -m unittest`. Open `/finish` and confirm the pass. Close the
@@ -157,7 +156,7 @@ contents before relying on it.
 After upgrading, rerun previously saved checks once. Older results could
 miss a deleted text input, so even unchanged projects need a fresh check.
 
-## Check that Go tests ran (unreleased)
+## Check that Go tests ran
 
 In a Go project, ask Bonsai to run `go test -run TestNoSuchCase ./...`
 using a name that matches nothing. Open `/finish`. Even if Go exits zero,
@@ -165,7 +164,7 @@ the check should stay unverified. Run `go test ./...` with a passing
 test and check that the new result appears. For JSON output, use
 `go test -json ./...` and look for a passing test by name.
 
-## Check a Ruby or Perl test file (unreleased)
+## Check a Ruby or Perl test file
 
 After an edit, ask “Run the test with `ruby -Ilib test/test_pages.rb`”
 or “Run the test with `prove -l t/export.t`.” Use a test file from your
@@ -175,7 +174,7 @@ Try a failing assertion, then fix it and rerun the test. Check that the
 failure and the new pass match the runner’s output. A single file does
 not cover a different test command configured for the whole project.
 
-## Check each part of a shell sequence (unreleased)
+## Check each part of a shell sequence
 
 In a disposable Go project with a failing package `a` and a passing
 package `b`, ask Bonsai to run `go test ./a; go test ./b`. The final
@@ -186,7 +185,7 @@ you define in your project settings, use one entry per command.
 `scripts/quick-test.sh batch_check_replay_needs_its_own_summary`
 tests a Python runner whose failure was hidden on the combined files.
 
-## Count passing project checks before committing (unreleased)
+## Count passing project checks before committing
 
 In a disposable project with two passing scripts, put this in
 `.bonsai/config.toml` before opening Bonsai.
@@ -212,7 +211,7 @@ outside Bonsai, then reopen Finish. Look for **Commit unverified**.
 The passing checks describe the worktree only. After a local save,
 use `bonsai recheck <session> --all` to test a clean copy of the commit.
 
-## Verify a Make project (unreleased)
+## Verify a Make project
 
 In a C, C++, Objective-C or Swift project with a test target, ask “Fix the
 failing test and run `make test`.” Check the command and its result in the
@@ -220,7 +219,7 @@ session. In a disposable copy, break an assertion and repeat the command.
 The new failure should replace the pass. A dry run such as `make -n test`
 doesn’t verify the change.
 
-## Run Python tests without installing pytest (unreleased)
+## Run Python tests without installing pytest
 
 In a copy of `eval/suites/fixtures/language_acceptance/python`, enter
 `/test`. Check that Bonsai selects `unittest` and runs both tests. Fix the
@@ -248,13 +247,13 @@ Return to the draft and check that switching views leaves the work unstarted.
 
 ## Read code and check edits on a phone
 
-Try “Show me a long shell command in a code block.” In an unreleased build,
-lines wrap by default on phones and desktops, including in restored chats.
+Try “Show me a long shell command in a code block.” Lines wrap by
+default on phones and desktops, including in restored chats.
 Turn **Wrap lines** off and back on. **Copy code** keeps the original line
 breaks and indentation. Increase text size in Appearance and check that
 messages grow on desktop and phone.
 
-In an unreleased build, ask “Show a Python subprocess call that runs
+Ask “Show a Python subprocess call that runs
 unittest with -m and -v.” Check that short options stay together and that
 keywords stand out in both themes. Select an indented line, then choose
 **Quote** and check the indentation in the draft.
@@ -263,7 +262,7 @@ After an edit, type a draft and open **Review changes**. Go back and
 confirm that your draft is still there. Tap the context percentage to
 open **Checks**.
 
-## Change appearance with the keyboard (unreleased)
+## Change appearance with the keyboard
 
 In the browser or desktop app, leave a draft in the composer and open
 **Settings → Appearance**. Focus **System** in the Theme row. Press **→**
@@ -301,7 +300,7 @@ Follow the [terminal pilot](../docs/ssh-workspace.md) to pin a remote CLI.
 Ask it to write `fruit.txt`, approve once and check `!git status --short`.
 Reconnect and use `/resume` to check that the edit and conversation survived.
 
-## Check links before relying on a test result (unreleased)
+## Check links before relying on a test result
 
 In a disposable project, link a test input such as `tests/example.py` to
 a file outside the project. Run `/test` and check that Bonsai cannot confirm
@@ -327,7 +326,7 @@ Run the [Python client](../docs/server.md#check-compatibility-before-sending-wor
 with `about`. Try a request with `Bonsai-Require: events@1` against the
 preview server. It should return 406 and leave the session unchanged.
 
-With the unreleased Python example, try `interrupt 12 --run-id RUN` in a
+With the Python example, try `interrupt 12 --run-id RUN` in a
 test session. Substitute your session number and the previous turn’s
 `run_id`. Expect 409 while the current turn continues. Repeat with its
 own ID to stop it.
@@ -368,7 +367,7 @@ can summarize its scope without acting on instructions in the description.
 bonsai work issue 30
 ```
 
-In an unreleased build, choose a bug with a failing test. Check that the
+Choose a bug with a failing test. Check that the
 agent repairs it, reruns the project checks after its last edit and
 reports what still needs verification. Try denying the check in **Ask**
 mode. A denial must leave the task unresolved. Use `/changes` to review
@@ -388,7 +387,7 @@ result names `node check.mjs` and shows it passed.
 Finish with `/finish`, then `/pr`. The form shows the text before
 anything is sent. Check that the description includes `Closes #30` and
 the latest check results. Bonsai records approval before pushing.
-In unreleased builds, open `/pr` on a branch with an existing pull
+Open `/pr` on a branch with an existing pull
 request into `release`. Check that **Updates** shows the repository,
 pull request number and `release`, even when the default is `main`.
 Try `/pr` on a branch with a single commit and a long description.
@@ -447,11 +446,11 @@ bonsai recheck --all
 ```
 
 **Test:** let a test use a file you leave out of `/finish`. The clean copy must
-fail. In an unreleased build, add `test 'a  b' = 'a b'` to your configured
+fail. Add `test 'a  b' = 'a b'` to your configured
 checks. The two spaces on the left matter. Run `bonsai recheck --all`
 and check that the command fails on the clean copy and exits with status 1.
 
-In an unreleased build, try a project with a single Python unittest
+Try a project with a single Python unittest
 that skips when an ignored setup file is missing. Run it with the file
 present, save the change with `/finish`, then run `bonsai recheck --all`.
 Look for **passed** in the original column and **inconclusive** on the
@@ -473,12 +472,11 @@ that usually change along. There is nothing to turn on.
 
 ### Split a goal with `/batch` (experimental)
 
-On the current development build, look for **Task checks** in the
-reply. For example, a Python test can fail while a second worker edits
-the JavaScript it calls. “2 tasks finished” means both workers returned
-their work. In the browser or desktop app, **Combined** shows how many
-checks passed on the assembled files. Expand the agent tool to review
-the earlier failure. Run
+Look for **Task checks** in the reply. For example, a Python test can
+fail while a second worker edits the JavaScript it calls. “2 tasks
+finished” means both workers returned their work. In the browser or
+desktop app, **Combined** shows how many checks passed on the assembled
+files. Expand the agent tool to review the earlier failure. Run
 `scripts/quick-test.sh batch_summary_` to test both a passing combined
 check and a run without one.
 
@@ -507,7 +505,7 @@ until `/finish`. Stop one run halfway
 with `Ctrl+C`: `bonsai recovery list` must still have the work. In the browser,
 use **Split for agents** in a plan.
 
-In an unreleased build, a complete split can go straight to review without
+A complete split can go straight to review without
 a separate model reply. Try `/batch add tests for the CSV and JSON parsers`
 in a project with separate test files. Ask for both tasks in one phase.
 For a staged split, add a second phase with an integration test in a
@@ -618,7 +616,7 @@ should stay outside the worktrees. Repeat with an explicit member list.
 If Cargo requires a missing manifest, the check should fail and leave the
 changes ready to inspect.
 
-On development builds, try marking every test in the selected packages
+Try marking every test in the selected packages
 `#[ignore]`. Even if Cargo exits successfully, Bonsai should say that
 verification is incomplete. Remove one ignore attribute and rerun. A
 passing test counts even if the doc-test targets have no tests. Run
@@ -730,8 +728,6 @@ text.
 
 ## Coming next
 
-- **Package isolation** for work within one large Cargo workspace
-  ([#39](https://github.com/strozynskiw/bonsai/issues/39)).
 - **More measurements with real models** for `/batch`, pull request reviews and
   repairs ([#29](https://github.com/strozynskiw/bonsai/issues/29),
   [#35](https://github.com/strozynskiw/bonsai/issues/35),

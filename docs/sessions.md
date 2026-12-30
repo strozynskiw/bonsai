@@ -36,7 +36,7 @@ opens a [worktree](recovery.md) and sends the first message for you:
 `Work on [Issue #30]. …`. A number means the repository of the current folder.
 Pass `--isolation off` to work in the checkout itself.
 
-In unreleased builds, the generated request asks Bonsai to identify
+The generated request asks Bonsai to identify
 acceptance criteria, reproduce bugs, implement the change and review the
 diff. It uses the project tests selected by **Run checks**, or the build if
 there are no tests. If neither is configured or detected, it needs a
@@ -82,7 +82,7 @@ health. For each of those, verify the revision and the result separately.
   confirm it. Before the push, Bonsai records approval for the branch,
   destination and commit in the session. If the record cannot be saved,
   publication stops. Approval remains visible in the authorization log
-  even if GitHub later refuses the draft. In unreleased builds, check the
+  even if GitHub later refuses the draft. Check the
   target repository and base on the **Updates** line. An existing pull
   request can target a different branch from the default. If the target
   changes before confirmation, review the updated form and confirm again.
@@ -96,11 +96,11 @@ description ends with `Closes #30` and the results of the checks that ran on
 the final files. The form shows the text before anything is sent. The issue
 closes when the pull request is merged into the default branch.
 
-In unreleased builds, the terminal and browser `/finish` previews count the project
-checks for the current files. It uses the test commands or, if there are
-none, the build commands. Running the formatter twice still covers only
-one command. If the preview shows `1/2 checks passed`, press Escape and
-run the missing check. Reopen `/finish` to see the updated count.
+The terminal and browser `/finish` previews count project checks for the
+current files. They use the test commands or, if there are none, the build
+commands. Running the formatter twice still covers only one command.
+If you see `1/2 checks passed`, press Escape and run the missing check.
+Reopen `/finish` to see the updated count.
 If the project has no test or build commands, the preview can show
 the last individual check in this folder. For example, the label
 `last check passed` covers only that command and the current files.
@@ -110,8 +110,13 @@ opened Finish. Reopen it after further edits. The recorded diff and the
 last run describe what the agent saw earlier. Selecting only some files
 does not verify that subset.
 
-In unreleased builds, reopen **Comments & finish** in a saved chat to
-continue from its last commit. **Open pull request…** checks the destination.
+A worktree can differ from the proposed commit, for example when someone
+adds a test on the destination branch. **Commit unverified** means the
+checks cover only the worktree. After saving, run `bonsai recheck --all`
+to test a clean copy of the commit.
+
+Reopen **Comments & finish** in a saved chat to continue from its last
+commit. **Open pull request…** checks the destination.
 You can leave unrelated edits alone. **Not now** returns to the saved
 commit. If the branch has moved or disappeared, inspect it before you
 continue. Bonsai will not substitute another commit for the one you saved.
@@ -129,7 +134,7 @@ A worktree needs a trusted project. If the project is new to Bonsai, start
 `bonsai` there once and answer the trust question first. Without a connected
 provider the request waits in the message box.
 
-In unreleased builds, the terminal preview and the browser show GitHub
+The terminal preview and the browser show GitHub
 checks only for the exact commit under review. An open draft can have no
 results yet, even if an earlier commit passed. While you view the chat,
 Bonsai checks again once a minute, up to three more times if no results
@@ -232,13 +237,13 @@ failed checks and what is still uncertain. Use `--format json` or
   submodules, so the first build takes longer. A check may take 15 minutes. The
   copy is deleted afterwards.
 
-In unreleased builds, the clean copy runs the configured command with its
+The clean copy runs the configured command with its
 original quoting, spaces and line breaks. Use `--check "Configured test 2"`
 to select a multiline test by name. Reports show line breaks as `\n`.
 If a previous version collapsed spaces inside a quoted argument or joined
 two lines, rerun the original checks before relying on those results.
 
-In unreleased builds, a runner that exits successfully can still leave
+A runner that exits successfully can still leave
 a check **inconclusive**. For example, `python3 -m unittest` may skip
 every test if the clean copy lacks a fixture. Read the runner output,
 restore the missing setup and run `bonsai recheck --all` again. The
@@ -251,7 +256,7 @@ cannot replace a failure there. If a replay changes the files, or an older
 save cannot be matched to its checkout, run `bonsai recheck --all` to test
 the saved commit. The clean-copy result stays in its own column.
 
-In unreleased builds, the report lists the same command in different
+The report lists the same command in different
 directories separately. For example, a pass in `child/` cannot replace
 a failure at the project root. Only the root row gets the clean-copy
 result. JSON adds a relative `directory` to subdirectory rows. If Bonsai
