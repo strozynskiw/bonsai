@@ -137,18 +137,35 @@ def main() -> None:
                                      data=None if payload is None else json.dumps(payload).encode("utf-8"),
                                      headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=35) as response:
-        if response.headers.get("Bonsai-API-Version") != "experimental-v0":
-            raise ValueError("Unexpected API version")
-        if args.operation == "events":
-            print_events(response)
-        else:
-            print(json.dumps(json.load(response), ensure_ascii=False))
+    try:
+        with opener.open(request, timeout=35) as response:
+            if response.headers.get("Bonsai-API-Version") != "experimental-v0":
+                raise ValueError("Unexpected API version")
+            if args.operation == "events":
+                print_events(response)
+                return
+            result = json.load(response)
+    except (OSError, http.client.HTTPException, ValueError, KeyboardInterrupt) as error:
+        # A lost reply or server error can follow a committed mutation.
+        rejected = isinstance(error, urllib.error.HTTPError) and error.code < 500
+        if payload is not None and not rejected:
+            retry = "the same --request-id"
+            if args.request_id is None:
+                retry = f"--request-id {payload['request_id']}"
+            print("Mutation outcome unknown. Check current state before retrying.", file=sys.stderr)
+            print(f"For an identical retry, use {retry}", file=sys.stderr)
+        raise
+    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except http.client.HTTPException:
+        print("Request failed: Incomplete or invalid HTTP response", file=sys.stderr)
+        sys.exit(1)
     except urllib.error.HTTPError as error:
         with error:
             print(f"Request failed: {http_failure(error)}", file=sys.stderr)

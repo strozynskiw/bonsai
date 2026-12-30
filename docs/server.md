@@ -645,6 +645,12 @@ same command with that ID if the response is lost. Omitting the option
 generates a fresh ID on every invocation. An explicitly empty ID is
 rejected before sending.
 
+If the connection drops, you press Ctrl-C while waiting, or the server
+returns a 5xx error, the mutation may already have taken effect. The
+example reports the uncertain outcome on standard error and includes
+the generated `--request-id` if you omitted it. Check the current state
+before retrying. The client never retries automatically.
+
 Replace `RUN` with the displayed `run_id`. On HTTP failure the example exits
 nonzero and prints the status and, when available, the protocol error code
 to standard error. Three stop failures can return 409.
