@@ -224,6 +224,105 @@ fn renders_tables_with_box_borders() {
     assert!(!rendered.iter().any(|line| line.contains("NameAgeRole")));
 }
 
+const RENAME_TABLE: &str = "| ID | Change |\n| --- | --- |\n| 1 | **Renamed** `def total(lines)` to `def sum_amounts(lines)` |";
+
+#[test]
+fn table_short_columns_leave_room_for_the_entire_change() {
+    let rows = rendered_text(render_markdown(RENAME_TABLE, 64));
+    assert_eq!(rows.len(), 5);
+    assert!(
+        rows[3].contains("Renamed def total(lines) to def sum_amounts(lines)"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn table_wraps_styled_cells_inside_aligned_borders() {
+    let lines = render_markdown(RENAME_TABLE, 26);
+    let rows = rendered_text(lines.clone());
+    assert!(rows.len() > 5, "{rows:?}");
+    for row in &rows {
+        assert_eq!(row.width(), 26, "{row:?}");
+    }
+    for row in &rows[3..rows.len() - 1] {
+        assert_eq!(row.matches('│').count(), 3);
+        assert_eq!(row.split('│').nth(1).unwrap().width(), 5);
+    }
+    let spans = || lines.iter().flat_map(|line| &line.spans);
+    assert!(
+        spans()
+            .any(|span| span.content == "Renamed"
+                && span.style.add_modifier.contains(Modifier::BOLD))
+    );
+    let code: String = spans()
+        .filter(|span| span.style.fg == Some(theme::palette().command))
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(code, "def total(lines)def sum_amounts(lines)");
+}
+
+#[test]
+fn table_keeps_unbroken_tokens_and_wide_graphemes_whole() {
+    let token = "abcdefghijk👩‍💻界e\u{301}uvwxyz0123456789";
+    let body = format!("| Key | Value |\n| --- | --- |\n| x | `{token}` |");
+    for width in [16, 21, 28, 80] {
+        let rows = rendered_text(render_markdown(&body, width));
+        assert!(
+            rows.iter()
+                .all(|row| row.width() == rows[0].width() && row.width() <= width),
+            "{rows:?}"
+        );
+        let parts: Vec<_> = rows[3..rows.len() - 1]
+            .iter()
+            .map(|row| row.split('│').nth(2).unwrap().trim())
+            .collect();
+        assert_eq!(parts.concat(), token);
+        assert!(parts.iter().any(|part| part.contains("👩‍💻")));
+        assert!(parts.iter().any(|part| part.contains("e\u{301}")));
+    }
+}
+
+#[test]
+fn table_many_columns_keep_every_heading_and_value_in_bounds() {
+    let body = "| A1 | A2 | A3 | A4 | A5 | A6 | A7 |\n| --- | --- | --- | --- | --- | --- | --- |\n| B1 | B2 | B3 | B4 | B5 | B6 | B7 |";
+    for width in [8, 16, 32, 80] {
+        let rows = rendered_text(render_markdown(body, width));
+        assert!(rows.iter().all(|row| row.width() <= width), "{rows:?}");
+        let text = rows.join("\n");
+        for column in 1..=7 {
+            assert_eq!(text.matches(&format!("A{column}")).count(), 1);
+            assert_eq!(text.matches(&format!("B{column}")).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn table_mouse_selection_copies_a_wrapped_cell_by_display_column() {
+    let text = "| ID | Value |\n| --- | --- |\n| 1 | `abcdefghijklmnopqr界e\u{301}END` |";
+    let area = Rect::new(0, 0, 32, 20);
+    let target = "界e\u{301}END";
+    for linear in [false, true] {
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        app.modes.screen_reader_mode = linear;
+        app.transcript
+            .push(TranscriptItem::AssistantMessage { text: text.into() });
+        let rows = rendered_text(transcript_lines(&app, usize::from(area.width - 4)));
+        let (index, line) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.contains(target))
+            .unwrap_or_else(|| panic!("{rows:?}"));
+        let row = index as u16 + 1;
+        let column = 2 + line.split_once(target).unwrap().0.width() as u16;
+        let anchor = position_at(&app, area, column, row).unwrap();
+        let caret = position_at(&app, area, column + target.width() as u16, row).unwrap();
+        let selected = app
+            .transcript
+            .selected_text(Some(TranscriptSelection { anchor, caret }));
+        assert_eq!(selected.as_deref(), Some(target), "{rows:?}");
+    }
+}
+
 #[test]
 fn renders_markdown_fenced_as_markdown() {
     let lines = render_markdown("```markdown\n# Title\n\n- item\n```", 40);

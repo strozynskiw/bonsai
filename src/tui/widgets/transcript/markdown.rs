@@ -56,7 +56,9 @@ impl MarkdownDocument {
     }
 
     fn styled(&mut self, text: impl Into<String>, style: Style) {
-        push_block_prefix(&mut self.spans, self.quote_depth, &mut self.marker);
+        if self.table.is_none() {
+            push_block_prefix(&mut self.spans, self.quote_depth, &mut self.marker);
+        }
         self.spans.push(Span::styled(text.into(), style));
     }
 
@@ -70,28 +72,16 @@ impl MarkdownDocument {
                         text.lines()
                             .map(|line| line.trim_end_matches('\r').to_string()),
                     );
-                } else if let Some(table) = &mut self.table {
-                    table.push_text(&text);
                 } else {
                     self.styled(text.to_string(), self.style);
                 }
             }
             Event::Code(code) => {
-                if let Some(table) = &mut self.table {
-                    table.push_text(&code);
-                } else {
-                    // Regular weight: bold body text is cream and close in
-                    // hue, so a bold code span read as just more emphasis.
-                    self.styled(code.to_string(), md(theme::palette().command));
-                }
+                // Regular weight: bold body text is cream and close in
+                // hue, so a bold code span read as just more emphasis.
+                self.styled(code.to_string(), md(theme::palette().command));
             }
-            Event::SoftBreak | Event::HardBreak => {
-                if let Some(table) = &mut self.table {
-                    table.push_text(" ");
-                } else {
-                    self.spans.push(Span::raw(" "));
-                }
-            }
+            Event::SoftBreak | Event::HardBreak => self.spans.push(Span::raw(" ")),
             Event::Rule => {
                 self.flush_paragraph();
                 self.blocks.push(Block::Rule);
@@ -168,22 +158,14 @@ impl MarkdownDocument {
                 self.flush_paragraph();
                 self.table = Some(MarkdownTable::default());
             }
+            Tag::TableHead => self.push_style(md_bold(theme::palette().user)),
             Tag::Emphasis => self.push_style(self.style.add_modifier(Modifier::ITALIC)),
             Tag::Strong => self.push_style(self.style.add_modifier(Modifier::BOLD)),
             Tag::Link { dest_url, .. } => {
                 self.push_style(md(theme::palette().user).add_modifier(Modifier::UNDERLINED));
                 self.link = Some(dest_url.to_string());
             }
-            other => {
-                if let Some(table) = &mut self.table {
-                    match other {
-                        Tag::TableHead => table.in_header = true,
-                        Tag::TableRow => table.start_row(),
-                        Tag::TableCell => table.start_cell(),
-                        _ => {}
-                    }
-                }
-            }
+            _ => {}
         }
     }
 
@@ -229,19 +211,27 @@ impl MarkdownDocument {
                     ));
                 }
             }
-            other => {
+            TagEnd::TableHead => {
+                self.pop_style();
                 if let Some(table) = &mut self.table {
-                    match other {
-                        TagEnd::TableHead => {
-                            table.finish_header();
-                            table.in_header = false;
-                        }
-                        TagEnd::TableRow => table.finish_row(),
-                        TagEnd::TableCell => table.finish_cell(),
-                        _ => {}
-                    }
+                    table.header = std::mem::take(&mut table.current_row);
                 }
             }
+            TagEnd::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.rows.push(std::mem::take(&mut table.current_row));
+                }
+            }
+            TagEnd::TableCell => {
+                // Keep the same inline spans as a paragraph, including code,
+                // emphasis and links. Only the table decides where to wrap.
+                if let Some(table) = &mut self.table {
+                    table
+                        .current_row
+                        .push(Line::from(std::mem::take(&mut self.spans)));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -374,47 +364,13 @@ pub(super) fn push_block_prefix(
     }
 }
 
+type TableRow = Vec<Line<'static>>;
+
 #[derive(Default)]
 pub(super) struct MarkdownTable {
-    header: Vec<String>,
-    rows: Vec<Vec<String>>,
-    current_row: Vec<String>,
-    current_cell: String,
-    in_header: bool,
-}
-
-impl MarkdownTable {
-    fn start_row(&mut self) {
-        self.current_row.clear();
-    }
-
-    fn finish_row(&mut self) {
-        if self.in_header && self.header.is_empty() {
-            self.header = std::mem::take(&mut self.current_row);
-        } else if !self.current_row.is_empty() {
-            self.rows.push(std::mem::take(&mut self.current_row));
-        }
-    }
-
-    fn finish_header(&mut self) {
-        if self.header.is_empty() && !self.current_row.is_empty() {
-            self.header = std::mem::take(&mut self.current_row);
-        }
-    }
-
-    fn start_cell(&mut self) {
-        self.current_cell.clear();
-    }
-
-    fn finish_cell(&mut self) {
-        self.current_row
-            .push(self.current_cell.trim().replace('\n', " "));
-        self.current_cell.clear();
-    }
-
-    fn push_text(&mut self, text: &str) {
-        self.current_cell.push_str(text);
-    }
+    header: TableRow,
+    rows: Vec<TableRow>,
+    current_row: TableRow,
 }
 
 pub(super) fn is_markdown_language(lang: &str) -> bool {
@@ -515,105 +471,116 @@ pub(super) fn render_code_block(
     lines
 }
 
-pub(super) fn render_table(table: &MarkdownTable, width: usize) -> Vec<Line<'static>> {
-    let columns = table
-        .header
-        .len()
-        .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-    if columns == 0 {
-        return Vec::new();
+fn render_table(table: &MarkdownTable, width: usize) -> Vec<Line<'static>> {
+    let rows = std::iter::once(&table.header).chain(&table.rows);
+    let columns = rows.clone().map(Vec::len).max().unwrap_or(0);
+    if width < 4 {
+        // Even a single framed wide glyph needs four cells.
+        return rows
+            .flatten()
+            .flat_map(|cell| super::message::wrap_card_line(cell, width))
+            .collect();
+    }
+    let mut widths = vec![3; columns];
+    for row in rows {
+        for (size, cell) in widths.iter_mut().zip(row) {
+            *size = (*size).max(rendered_line_width(cell));
+        }
     }
 
-    let widths = table_column_widths(table, columns, width);
+    // Reserve room for a double-width glyph and one divider per column.
+    // If even unpadded cells won't fit, show successive groups of columns,
+    // keeping each value directly underneath its own heading.
     let mut lines = Vec::new();
-    let top = render_table_border(&widths, TableBorder::Top);
-    let middle = render_table_border(&widths, TableBorder::Middle);
-    let bottom = render_table_border(&widths, TableBorder::Bottom);
-
-    if !table.header.is_empty() {
-        lines.push(top);
-        lines.push(render_table_row(&table.header, &widths, true));
-        lines.push(middle);
-    } else {
-        lines.push(top);
+    let mut start = 0;
+    for panel in widths.chunks_mut((width - 1) / 3) {
+        let padding = usize::from(width > 5 * panel.len());
+        let available = width - 1 - (1 + 2 * padding) * panel.len();
+        fit_table_columns(panel, available);
+        let border = |left, mid, right| render_table_border(panel, padding, left, mid, right);
+        lines.push(border('┌', '┬', '┐'));
+        if !table.header.is_empty() {
+            render_table_row(&mut lines, &table.header, start, panel, padding);
+            lines.push(border('├', '┼', '┤'));
+        }
+        for row in &table.rows {
+            render_table_row(&mut lines, row, start, panel, padding);
+        }
+        lines.push(border('└', '┴', '┘'));
+        start += panel.len();
     }
-    for row in &table.rows {
-        lines.push(render_table_row(row, &widths, false));
-    }
-    lines.push(bottom);
     lines
 }
 
-pub(super) enum TableBorder {
-    Top,
-    Middle,
-    Bottom,
+/// Satisfy the shortest columns first, leaving the rest to share the
+/// remaining width. Sorting references keeps the original column order.
+fn fit_table_columns(widths: &mut [usize], mut available: usize) {
+    let count = widths.len();
+    let mut ordered: Vec<_> = widths.iter_mut().collect();
+    ordered.sort_by_key(|size| **size);
+    for (index, size) in ordered.into_iter().enumerate() {
+        *size = (*size).min(available / (count - index));
+        available -= *size;
+    }
 }
 
-pub(super) fn render_table_border(widths: &[usize], border: TableBorder) -> Line<'static> {
-    let (left, mid, right) = match border {
-        TableBorder::Top => ('┌', '┬', '┐'),
-        TableBorder::Middle => ('├', '┼', '┤'),
-        TableBorder::Bottom => ('└', '┴', '┘'),
-    };
-    let mut spans = vec![Span::styled(left.to_string(), md(theme::palette().muted))];
+fn render_table_border(
+    widths: &[usize],
+    padding: usize,
+    left: char,
+    mid: char,
+    right: char,
+) -> Line<'static> {
+    let mut border = String::from(left);
     for (index, width) in widths.iter().enumerate() {
-        spans.push(Span::styled(
-            "─".repeat(*width + 2),
-            md(theme::palette().muted),
-        ));
-        let join = if index + 1 == widths.len() {
+        border.extend(std::iter::repeat_n('─', width + 2 * padding));
+        border.push(if index + 1 == widths.len() {
             right
         } else {
             mid
-        };
-        spans.push(Span::styled(join.to_string(), md(theme::palette().muted)));
+        });
     }
-    Line::from(spans)
+    Line::styled(border, md(theme::palette().muted))
 }
 
-pub(super) fn table_column_widths(
-    table: &MarkdownTable,
-    columns: usize,
-    width: usize,
-) -> Vec<usize> {
-    let overhead = columns * 4 + 1;
-    let available = width.saturating_sub(overhead).max(columns);
-    let max_column_width = (available / columns).max(3);
-    (0..columns)
-        .map(|column| {
-            std::iter::once(table.header.get(column))
-                .chain(table.rows.iter().map(|row| row.get(column)))
-                .flatten()
-                .map(|cell| unicode_width::UnicodeWidthStr::width(cell.as_str()))
-                .max()
-                .unwrap_or(3)
-                .min(max_column_width)
-                .max(3)
+fn render_table_row(
+    lines: &mut Vec<Line<'static>>,
+    row: &[Line<'static>],
+    start: usize,
+    widths: &[usize],
+    padding: usize,
+) {
+    let mut cells: Vec<_> = widths
+        .iter()
+        .enumerate()
+        .map(|(i, width)| {
+            row.get(start + i)
+                .map(|cell| super::message::wrap_card_line(cell, *width))
+                .unwrap_or_default()
+                .into_iter()
         })
-        .collect()
-}
-
-pub(super) fn render_table_row(row: &[String], widths: &[usize], header: bool) -> Line<'static> {
-    let cell_style = if header {
-        table_style(theme::palette().user).add_modifier(Modifier::BOLD)
-    } else {
-        table_style(theme::palette().text)
-    };
-    let mut spans = Vec::new();
-
-    for (index, width) in widths.iter().enumerate() {
-        let separator = if index == 0 { "│ " } else { " │ " };
-        spans.push(Span::styled(
-            separator.to_string(),
-            md(theme::palette().muted),
-        ));
-        let cell = row.get(index).map(String::as_str).unwrap_or("");
-        spans.push(Span::styled(fill(cell, *width), cell_style));
+        .collect();
+    let height = cells
+        .iter()
+        .map(ExactSizeIterator::len)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let border = md(theme::palette().muted);
+    for _ in 0..height {
+        let mut spans = Vec::new();
+        for (cell, width) in cells.iter_mut().zip(widths) {
+            spans.push(Span::styled(if padding == 0 { "│" } else { "│ " }, border));
+            let part = cell.next().unwrap_or_default();
+            let space = width.saturating_sub(part.width()) + padding;
+            spans.extend(part.spans);
+            if space > 0 {
+                spans.push(Span::raw(" ".repeat(space)));
+            }
+        }
+        spans.push(Span::styled("│", border));
+        lines.push(Line::from(spans));
     }
-    spans.push(Span::styled(" │".to_string(), md(theme::palette().muted)));
-
-    Line::from(spans)
 }
 
 pub(super) fn code_block_label(lang: &str) -> String {
@@ -633,10 +600,6 @@ pub(crate) fn md_bold(fg: Color) -> Style {
 }
 
 pub(super) fn code_style(fg: Color) -> Style {
-    Style::default().fg(fg)
-}
-
-pub(super) fn table_style(fg: Color) -> Style {
     Style::default().fg(fg)
 }
 

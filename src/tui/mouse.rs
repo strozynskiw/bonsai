@@ -866,6 +866,85 @@ mod tests {
     }
 
     #[test]
+    fn table_mouse_drag_copies_every_wrapped_row_on_release_after_resize() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let token = "abcdefghij0123456789abcdefghij0123456789abcdefghij0123456789界e\u{301}END";
+        let text = format!(
+            "| ID | Change | File |\n| --- | --- | --- |\n\
+             | 1 | **Renamed** `def total(lines)` to `def sum_amounts(lines)` | cli.py |\n\
+             | 2 | `{token}` | lib.py |"
+        );
+        for linear in [false, true] {
+            let mut app = app_with_focus();
+            let (clipboard, copied) = crate::copy::test_support::fake_clipboard();
+            app.set_clipboard(clipboard);
+            app.modes.screen_reader_mode = linear;
+            app.transcript
+                .push(TranscriptItem::AssistantMessage { text: text.clone() });
+
+            for width in [120, 40, 49, 64, 75, 80, 100, 160, 40] {
+                // Each resize starts an independent drag, not a double or triple click.
+                app.selection.last_click = None;
+                let area = Rect::new(0, 0, width, 36);
+                let mut terminal = Terminal::new(TestBackend::new(width, area.height)).unwrap();
+                let frame = terminal.draw(|f| crate::tui::view::draw(f, &app)).unwrap();
+                let cell = |x: u16, y: u16| frame.buffer[(x, y)].symbol();
+                // Use what the terminal drew, including the rails and cell padding.
+                let first = (0..area.height)
+                    .find(|&y| {
+                        let row: String = (0..width).map(|x| cell(x, y)).collect();
+                        row.contains("lib.py")
+                    })
+                    .unwrap();
+                let start = (0..width).find(|&x| cell(x, first) == "a").unwrap();
+                let last = (first + 1..area.height)
+                    .find(|&y| (0..width).any(|x| cell(x, y) == "└"))
+                    .unwrap()
+                    - 1;
+                let divider = (start..width).find(|&x| cell(x, last) == "│").unwrap();
+                let end = (start..divider)
+                    .rev()
+                    .find(|&x| cell(x, last) != " ")
+                    .unwrap()
+                    + 1;
+                let mut send = |kind, x, y| {
+                    let action = map_mouse(mouse(kind, x, y), &app, area).unwrap();
+                    app.reduce(action);
+                };
+                send(MouseEventKind::Down(MouseButton::Left), start, first);
+                send(MouseEventKind::Drag(MouseButton::Left), end, last);
+                assert!(copied.lock().unwrap().is_none());
+                send(MouseEventKind::Up(MouseButton::Left), end, last);
+                let value = copied.lock().unwrap().take().unwrap();
+                // A selection across boxed rows retains visible separators and
+                // adjacent columns. Recover the selected cell from those rows.
+                assert_eq!(value.lines().count(), usize::from(last - first + 1));
+                let parts: String = value
+                    .lines()
+                    .enumerate()
+                    .map(|(i, row)| {
+                        row.split('│')
+                            .nth(if i == 0 { 0 } else { 2 })
+                            .unwrap()
+                            .trim()
+                    })
+                    .collect();
+                assert_eq!(parts, token, "{width} columns, linear={linear}: {value:?}");
+                assert!(value.starts_with("abc") && value.ends_with('D'));
+                if width <= 64 {
+                    assert!(first < last);
+                }
+                send(MouseEventKind::Up(MouseButton::Left), end, last);
+                assert!(
+                    copied.lock().unwrap().is_none(),
+                    "stray release copied twice"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn left_button_release_finalizes_pointer_selection() {
         // Releasing the left button maps to PointerSelectionEnd regardless of
         // where the cursor is — the reducer decides whether anything is copied.
