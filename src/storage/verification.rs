@@ -262,6 +262,7 @@ impl Storage {
                         })
                     })
                     .transpose()?,
+                unasked: false,
                 delivered_workspace_binding: delivered_binding_json
                     .as_deref()
                     .map(serde_json::from_str)

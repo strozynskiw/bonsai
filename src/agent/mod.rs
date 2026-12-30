@@ -359,6 +359,9 @@ pub(crate) struct ActiveVerificationRun {
 enum CheckFailurePolicy {
     /// The model makes a bounded, focused repair and reruns the check.
     Repair,
+    /// The same for checks that Bonsai runs on its own after an edit. One that
+    /// cannot start or finish is left to the user, and none ends the run.
+    QuickRepair,
     /// The failure is recorded and the remaining checks still run.
     Report,
 }
@@ -445,6 +448,10 @@ pub(crate) struct VerificationState {
     pub(crate) requested_check_goal_id: Option<String>,
     /// Keyed by process incarnation because a later task can reuse a bg-N ID.
     pub(crate) background_verification_bindings: HashMap<String, BackgroundVerificationCapture>,
+    /// The user asked for no commands or no tests in this task.
+    checks_declined: bool,
+    /// What the agent itself last checked, if nothing changed since.
+    checked_final_files: Option<crate::verification::VerificationKind>,
     /// The latest shell call whose own check ran after its edits.
     checked_after_edits: Option<String>,
     pub(crate) after_edit_verification_pending: bool,
@@ -772,9 +779,15 @@ impl Agent {
         self.self_review.mode()
     }
 
-    /// Post-edit verification was configured (`[verification] after_edit`).
+    /// The user configured a whole verification turn after edits
+    /// (`[verification] after_edit`).
     pub(crate) fn after_edit_verification_configured(&self) -> bool {
-        self.config.verification.after_edit != crate::verification::VerifyAfterEdit::Off
+        use crate::verification::VerifyAfterEdit;
+
+        match self.config.verification.after_edit {
+            VerifyAfterEdit::Off | VerifyAfterEdit::Quick => false,
+            VerifyAfterEdit::Ask | VerifyAfterEdit::On => true,
+        }
     }
 
     /// Restrict the next run to one provider turn with no callable tools.

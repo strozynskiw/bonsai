@@ -1760,6 +1760,8 @@ impl Agent {
                             | crate::verification::VerificationTerminalReason::PolicyDisabled
                             | crate::verification::VerificationTerminalReason::UserSkipped
                             | crate::verification::VerificationTerminalReason::Delegated
+                            | crate::verification::VerificationTerminalReason::TimeLimit
+                            | crate::verification::VerificationTerminalReason::ApprovalNeeded
                     )
                 }) =>
             {

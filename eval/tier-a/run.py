@@ -189,7 +189,11 @@ def api_key(provider: str) -> tuple[str, str]:
 
 def trial_env(home: Path, args: argparse.Namespace, credentials: dict) -> dict:
     state = home / ".bonsai"
-    if args.verify_after_edit:
+    if args.after_edit:
+        state.mkdir()
+        (state / "config.toml").write_text(
+            f'schema_version = 1\n[verification]\nafter_edit = "{args.after_edit}"\n')
+    elif args.verify_after_edit:
         state.mkdir()
         (state / "config.toml").write_text(
             'schema_version = 1\n[verification]\nafter_edit = "on"\ntest = '
@@ -215,7 +219,7 @@ def trial_env(home: Path, args: argparse.Namespace, credentials: dict) -> dict:
 def parent_efforts(home: Path, session_id: int | None) -> list:
     """Only read the current attempt's synthetic ledger, before deleting it."""
     path = home / ".bonsai" / "bonsai.db"
-    if session_id is None or not path.is_file() or not path.resolve().is_relative_to(home):
+    if session_id is None or not path.is_file() or not path.resolve().is_relative_to(home.resolve()):
         return []
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         return [r[0] for r in db.execute("""
@@ -251,6 +255,7 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, credentials: dic
 
         final, first_prompt = {}, None
         tools = Counter()
+        own_checks = 0  # run by bonsai itself after an edit
         for line in stdout.splitlines():
             try:
                 ev = json.loads(line)
@@ -259,6 +264,7 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, credentials: dic
             kind = ev.get("type")
             if kind == "tool_started":
                 tools[ev.get("name") or "unknown"] += 1
+                own_checks += str(ev.get("id") or "").startswith("check_")
             elif kind == "context" and first_prompt is None:
                 first_prompt = ev.get("last_prompt_tokens")
             elif kind == "final":
@@ -288,6 +294,7 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, credentials: dic
             "grade_pass": grade_ok, "scope_pass": scope_ok, "answer_pass": answer_ok,
             "status": final.get("status") or f"exit-{code}", "exit_code": code,
             "elapsed_s": round(elapsed, 1), "tool_calls": tools.total(), "tool_counts": tools,
+            "own_checks": own_checks,
             "first_context_tokens": first_prompt,
             "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
             "cache_read_tokens": cache.get("read_tokens"), "cost_micros": usage.get("cost_micros"),
@@ -337,7 +344,7 @@ def cmd_run(args: argparse.Namespace) -> int:
               "provider": args.provider, "model": args.model, "effort": args.effort, "reps": args.reps,
               "bonsai_sha256": hashlib.sha256(bonsai.read_bytes()).hexdigest()[:16],
               "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-              "verify_after_edit": args.verify_after_edit,
+              "verify_after_edit": args.verify_after_edit, "after_edit": args.after_edit,
               "prompt_budget": static_budget(tasks[0], args, credentials)}
     from concurrent.futures import ThreadPoolExecutor
     jobs = [(t, r) for r in range(1, args.reps + 1) for t in tasks]
@@ -477,8 +484,11 @@ def main() -> int:
     pr.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                     help="extra environment for bonsai, repeatable (recorded in the header)")
     pr.add_argument("--effort")
-    pr.add_argument("--verify-after-edit", metavar="COMMAND",
-                    help="configure a visible test command and record effective effort per parent turn")
+    checks = pr.add_mutually_exclusive_group()
+    checks.add_argument("--verify-after-edit", metavar="COMMAND",
+                        help="configure a visible test command and record effective effort per parent turn")
+    checks.add_argument("--after-edit", choices=["off", "quick"],
+                        help="choose the checks after an edit; bonsai detects the commands")
     pr.add_argument("--reps", type=int, default=3)
     pr.add_argument("--jobs", type=int, default=4)
     pr.add_argument("--task", action="append")

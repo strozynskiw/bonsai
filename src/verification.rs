@@ -11,7 +11,7 @@ mod history;
 mod python;
 
 pub(crate) use focus::{Focus, plain_cargo_test};
-pub(crate) use history::{CheckHistory, Instability, PastCheck, PastOutcome, about};
+pub(crate) use history::{CheckHistory, Instability, PastCheck, PastOutcome, UNASKED_LIMIT, about};
 
 /// Why a check run is unstable. Earlier runs are recognised by these texts too,
 /// since a later edit changes their status.
@@ -23,8 +23,11 @@ pub(crate) const UNSTABLE_RUN: &str = "At least one check passed only after a no
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum VerifyAfterEdit {
-    #[default]
     Off,
+    /// Bonsai runs the checks itself, once and for a limited time, when they
+    /// need no approval and the agent has not checked the final files.
+    #[default]
+    Quick,
     Ask,
     On,
 }
@@ -33,6 +36,7 @@ impl VerifyAfterEdit {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Quick => "quick",
             Self::Ask => "ask",
             Self::On => "on",
         }
@@ -158,6 +162,10 @@ pub(crate) enum VerificationTerminalReason {
     UnstableFailure,
     /// The shell failed, but the exit may belong to a later command.
     CommandChainFailed,
+    /// The checks take longer than Bonsai runs them on its own.
+    TimeLimit,
+    /// The checks would have asked the user first.
+    ApprovalNeeded,
 }
 
 impl VerificationTerminalReason {
@@ -174,6 +182,8 @@ impl VerificationTerminalReason {
             Self::RepairBudgetExhausted => "repair_budget_exhausted",
             Self::UnstableFailure => "unstable_failure",
             Self::CommandChainFailed => "command_chain_failed",
+            Self::TimeLimit => "time_limit",
+            Self::ApprovalNeeded => "approval_needed",
         }
     }
 
@@ -190,6 +200,8 @@ impl VerificationTerminalReason {
             "repair_budget_exhausted" => Some(Self::RepairBudgetExhausted),
             "unstable_failure" => Some(Self::UnstableFailure),
             "command_chain_failed" => Some(Self::CommandChainFailed),
+            "time_limit" => Some(Self::TimeLimit),
+            "approval_needed" => Some(Self::ApprovalNeeded),
             _ => None,
         }
     }
@@ -354,6 +366,10 @@ pub(crate) struct VerificationRunRecord {
     /// The shared cross-process attempt this run's evidence came from, when the
     /// scheduler produced or reused it.
     pub(crate) shared_job_key: Option<String>,
+    /// Bonsai ran these checks after an edit without being asked to. Known only
+    /// while the run lasts.
+    #[serde(skip)]
+    pub(crate) unasked: bool,
 }
 
 /// What the latest runs of a check say about the files a session ended with.
@@ -497,6 +513,18 @@ impl VerificationRunRecord {
             })
     }
 
+    /// Why Bonsai left the checks after an edit to the user, if it did.
+    pub(crate) fn left_to_the_user(&self) -> Option<&str> {
+        matches!(
+            self.terminal_reason_kind,
+            Some(
+                VerificationTerminalReason::TimeLimit | VerificationTerminalReason::ApprovalNeeded
+            )
+        )
+        .then_some(self.terminal_reason.as_deref())
+        .flatten()
+    }
+
     pub(crate) fn final_files_unconfirmed(&self) -> bool {
         self.status == VerificationRunStatus::Blocked
             && self.terminal_reason_kind == Some(VerificationTerminalReason::EnvironmentBlocked)
@@ -534,6 +562,7 @@ impl VerificationRunRecord {
             reasoning_escalations: Vec::new(),
             terminal_reason: None,
             terminal_reason_kind: None,
+            unasked: false,
             delivered_workspace_binding: None,
             shared_job_key: None,
         }
@@ -846,7 +875,7 @@ mod tests {
 
         assert_eq!(profile.tests[0].command, "cargo test --locked");
         assert_eq!(profile.builds[0].command, "cargo build --locked");
-        assert_eq!(profile.after_edit, VerifyAfterEdit::Off);
+        assert_eq!(profile.after_edit, VerifyAfterEdit::Quick);
     }
 
     #[test]

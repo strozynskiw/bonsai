@@ -367,6 +367,7 @@ async fn verification_runs_roundtrip_with_check_and_workspace_evidence() {
         }],
         terminal_reason: Some("workspace changed after verification".to_string()),
         terminal_reason_kind: Some(crate::verification::VerificationTerminalReason::UserSkipped),
+        unasked: false,
         delivered_workspace_binding: Some(binding),
         shared_job_key: None,
     }];
@@ -481,6 +482,8 @@ async fn verification_terminal_reason_kinds_all_roundtrip() {
         VerificationTerminalReason::RepairBudgetExhausted,
         VerificationTerminalReason::UnstableFailure,
         VerificationTerminalReason::CommandChainFailed,
+        VerificationTerminalReason::TimeLimit,
+        VerificationTerminalReason::ApprovalNeeded,
     ];
     let runs = reasons
         .into_iter()
@@ -505,6 +508,8 @@ async fn verification_terminal_reason_kinds_all_roundtrip() {
                 | VerificationTerminalReason::PolicyDisabled
                 | VerificationTerminalReason::UserSkipped
                 | VerificationTerminalReason::CommandChainFailed
+                | VerificationTerminalReason::TimeLimit
+                | VerificationTerminalReason::ApprovalNeeded
                 | VerificationTerminalReason::Delegated => VerificationRunStatus::Incomplete,
             };
             run.finished_at_ms = Some(run.started_at_ms);
@@ -758,6 +763,7 @@ fn sample_verification_evidence(
         reasoning_escalations: Vec::new(),
         terminal_reason: None,
         terminal_reason_kind: None,
+        unasked: false,
         delivered_workspace_binding: None,
         shared_job_key: None,
     }

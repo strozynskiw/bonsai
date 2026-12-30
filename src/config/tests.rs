@@ -136,14 +136,14 @@ fn update_invalid_values_degrade_to_diagnostics() {
 }
 
 #[test]
-fn verification_is_off_without_an_explicit_policy() {
+fn verification_is_quick_without_an_explicit_policy() {
     let layers = Layers::new();
 
     let config = layers.load();
 
     assert_eq!(
         config.verification.after_edit,
-        crate::verification::VerifyAfterEdit::Off
+        crate::verification::VerifyAfterEdit::Quick
     );
 }
 
@@ -200,7 +200,7 @@ fn invalid_verification_policy_is_diagnostic_and_defaults_safely() {
 
     assert_eq!(
         config.verification.after_edit,
-        crate::verification::VerifyAfterEdit::Off
+        crate::verification::VerifyAfterEdit::Quick
     );
     assert!(
         config

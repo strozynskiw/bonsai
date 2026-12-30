@@ -762,6 +762,19 @@ impl Tool for BashTool {
         let args = serde_json::from_value::<BashArgs>(args.clone()).ok()?;
         self.resolve_workdir(args.workdir.as_deref()).await.ok()
     }
+
+    async fn runs_without_asking(&self, args: &serde_json::Value) -> bool {
+        let Ok(args) = serde_json::from_value::<BashArgs>(args.clone()) else {
+            return false;
+        };
+        let Ok(prepared) = self.prepare_command(&args).await else {
+            return false;
+        };
+        matches!(prepared.mode, RunMode::Foreground)
+            && !prepared.escape_sandbox
+            && prepared.planning_command.is_none()
+            && self.command_runs_without_asking(&prepared)
+    }
 }
 
 #[derive(Debug)]
@@ -1085,15 +1098,10 @@ impl BashTool {
         let escape_needed = escape_requested && !escape_auto_declined;
         // An escape approved earlier leaves the sandbox without a new prompt,
         // so it never counts as confined.
-        let confinement = if !escape_needed && self.sandbox.process_network_denied() {
-            crate::tool::risk::Confinement::Offline
-        } else if !escape_needed
-            && self.sandbox.is_active()
-            && self.sandbox.network_mode() == crate::sandbox::NetworkMode::Allow
-        {
-            crate::tool::risk::Confinement::Networked
-        } else {
+        let confinement = if escape_needed {
             crate::tool::risk::Confinement::Open
+        } else {
+            self.sandbox_confinement()
         };
         let command_approval_request = if escape_needed && self.escape_requires_prompt(cwd, command)
         {
@@ -1125,6 +1133,31 @@ impl BashTool {
             escape_needed,
             escape_auto_declined,
         })
+    }
+
+    fn command_runs_without_asking(&self, prepared: &PreparedCommand) -> bool {
+        let PreparedCommand {
+            command,
+            cwd,
+            analysis,
+            ..
+        } = prepared;
+        self.is_unasked(cwd, command, analysis, self.sandbox_confinement())
+    }
+
+    /// How closely the sandbox holds a command that does not leave it.
+    fn sandbox_confinement(&self) -> crate::tool::risk::Confinement {
+        use crate::tool::risk::Confinement;
+
+        if self.sandbox.process_network_denied() {
+            Confinement::Offline
+        } else if self.sandbox.is_active()
+            && self.sandbox.network_mode() == crate::sandbox::NetworkMode::Allow
+        {
+            Confinement::Networked
+        } else {
+            Confinement::Open
+        }
     }
 
     async fn command_cache_key(&self, prepared: &PreparedCommand) -> Option<VerificationCacheKey> {
@@ -2860,6 +2893,50 @@ mod tests {
             yolo,
             sandbox,
         )
+    }
+
+    #[tokio::test]
+    async fn a_command_says_beforehand_whether_it_would_ask() {
+        let fixture = TestFixture::new();
+        let tool = |level, sandbox| {
+            BashTool::with_background_tasks_and_yolo_mode(
+                fixture.project_root.clone(),
+                fixture.permissions.clone(),
+                fixture.read_tracker.clone(),
+                Arc::new(InteractionService::noninteractive()),
+                Arc::new(BackgroundTaskRegistry::new()),
+                YoloMode::with_level(level),
+                sandbox,
+            )
+        };
+        let offline = || {
+            let sandbox = active_sandbox(&fixture.project_root);
+            sandbox.set_network_mode(crate::sandbox::NetworkMode::Deny);
+            sandbox
+        };
+        for (level, sandbox, command, unasked) in [
+            (ApprovalLevel::Balanced, offline(), "cargo test", true),
+            (ApprovalLevel::Balanced, offline(), "git push", false),
+            (ApprovalLevel::Balanced, offline(), "rm -rf /", false),
+            (ApprovalLevel::Ask, offline(), "cargo test", false),
+        ] {
+            let tool = tool(level, sandbox);
+            assert_eq!(
+                tool.runs_without_asking(&json!({"command": command})).await,
+                unasked,
+                "{command} at {}",
+                level.label()
+            );
+        }
+        let tool = tool(ApprovalLevel::Balanced, offline());
+        for refused in [
+            json!({"command": "cargo test", "escape_sandbox": true}),
+            json!({"command": "cargo test", "run_in_background": true}),
+            json!({"command": ""}),
+            json!({}),
+        ] {
+            assert!(!tool.runs_without_asking(&refused).await, "{refused}");
+        }
     }
 
     #[tokio::test]

@@ -67,7 +67,7 @@ writable_roots = []       # extra paths, unioned with BONSAI_SANDBOX_WRITABLE_RO
 # Omit a lane to detect it from project manifests; an empty list disables it.
 test = ["cargo test --locked"]
 build = ["cargo build --release --locked"]
-after_edit = "off"        # off (default) | ask | on
+after_edit = "quick"      # off | quick (default) | ask | on; see below
 
 [worktree]                # for subagents that write in parallel; see below
 setup = ["npm ci"]        # run in each new worktree before its subagent starts
@@ -220,10 +220,34 @@ have their own limit. No limit ever answers a permission prompt.
 profiles through the agent's normal bash permission, sandbox, hook,
 cancellation, and transcript-evidence path. Cargo, Node package scripts, Go
 modules, and Python projects are detected from their manifests in stable
-order; a `Cargo.lock` adds `--locked`. `after_edit = "on"` runs the test
-profile once after a coding turn that changed workspace state (falling back
-to build when no tests exist); `"ask"` prompts in the TUI and skips on
-noninteractive surfaces. In headless mode, `bonsai -p /test` or
+order; a `Cargo.lock` adds `--locked`.
+
+`after_edit` decides what happens when the agent has changed files and is
+about to answer:
+
+| Value | Effect |
+| --- | --- |
+| `quick` (default) | Bonsai runs the tests itself, or the build when there are none. |
+| `on` | The agent works through the whole profile, however long it takes. |
+| `ask` | The same after you agree; skipped where nobody can answer. |
+| `off` | Nothing runs. |
+
+`quick` never asks and never waits long. It leaves the checks out when:
+
+- the agent already ran a test on the final files, whatever the result;
+- a command would need your approval, or a rule denies it;
+- the checks took 60 seconds or more before. Bonsai then tries only the
+  tests of the changed packages. Checks it has not timed yet are stopped after
+  60 seconds;
+- you wrote something like "do not run the tests".
+
+A pass costs no extra model turn. After a failure the agent sees the output,
+fixes what its change broke within the usual two attempts, and reports what
+still fails. The task itself still counts as completed, since the check may have
+failed before too. The completion report says which checks passed and why others
+did not run.
+
+In headless mode, `bonsai -p /test` or
 `-p /build` expands to the same bounded workflow, and stale, failed,
 interrupted, or incomplete verification exits non-zero.
 
@@ -401,7 +425,8 @@ or `blocked` and includes a short binding id. When a turn mutated nothing a
 check can observe, verification is not required for that turn and the post-edit
 gate stays unarmed. Skips and capture failures use
 typed reasons such as `policy_disabled`, `user_skipped`, `cancelled`,
-`environment_blocked`, and `interrupted`; freshness is never inferred from
+`time_limit`, `approval_needed`, `environment_blocked`, and `interrupted`;
+freshness is never inferred from
 the assistant's final prose.
 
 These records describe evidence; they do not independently define the final

@@ -230,6 +230,7 @@ impl Agent {
         {
             self.verification.requested_shell_checks.clear();
             self.verification.requested_cargo_checks.clear();
+            self.verification.checks_declined = false;
         }
         self.verification.requested_check_goal_id = goal_id.map(str::to_owned);
         self.add_requested_shell_checks(prompt);
@@ -237,8 +238,19 @@ impl Agent {
 
     pub(super) fn add_requested_shell_checks(&mut self, prompt: &str) {
         let lower = prompt.to_ascii_lowercase();
+        let mentions = |phrases: &[&str]| phrases.iter().any(|phrase| lower.contains(phrase));
+        self.verification.checks_declined |= mentions(&[
+            "do not run",
+            "don't run",
+            "never run",
+            "no commands",
+            "without running",
+            "without testing",
+            "skip the test",
+            "skip tests",
+        ]);
         if super::completion::supersedes_goal(prompt)
-            || [
+            || mentions(&[
                 "not run",
                 "don't run",
                 "never run",
@@ -246,9 +258,7 @@ impl Agent {
                 "without running",
                 "stop that",
                 "instead",
-            ]
-            .iter()
-            .any(|phrase| lower.contains(phrase))
+            ])
         {
             self.verification.requested_shell_checks.clear();
             self.verification.requested_cargo_checks.clear();
@@ -478,6 +488,7 @@ impl Agent {
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
             self.mark_latest_verification_stale(&relevant, None);
+            self.verification.checked_final_files = None;
             self.verification.changed_inputs.add(&relevant);
             self.note_completion_verification_relevant_mutation();
             self.verification.after_edit_verification_pending = true;
@@ -496,6 +507,9 @@ impl Agent {
         let relevant = self.verification_relevant_mutation_paths(&paths);
         if paths.is_empty() || !relevant.is_empty() {
             self.mark_latest_verification_stale(&relevant, checked_by);
+            if checked_by.is_none() {
+                self.verification.checked_final_files = None;
+            }
             self.verification.changed_inputs.add(&relevant);
             self.note_completion_verification_relevant_mutation();
             self.verification.after_edit_verification_pending = true;
@@ -626,6 +640,125 @@ impl Agent {
         if invalidated {
             self.verification.after_edit_verification_injected = false;
         }
+    }
+
+    /// The checks that Bonsai has to run now on its own, ready to record their
+    /// results, or `None` after noting why it leaves them to the user.
+    pub(super) async fn begin_quick_checks(&mut self) -> Option<VerificationWorkflow> {
+        let state = &self.verification;
+        if self.config.verification.after_edit != VerifyAfterEdit::Quick
+            || !state.after_edit_verification_pending
+            || state.after_edit_verification_injected
+            || state.checks_declined
+            || state.active_verification.is_some()
+            || self.mode != AgentMode::Coding
+            || self.execution_lane.kind != ExecutionLaneKind::Parent
+        {
+            return None;
+        }
+        self.verification.after_edit_verification_pending = false;
+        self.verification.after_edit_verification_injected = true;
+        let profile = VerificationProfile::resolve(&self.project_root, &self.config.verification);
+        let mut workflow = profile.check_run(None)?;
+        // The agent knows the result of its own check, also when it picked only
+        // the tests that matter or could not make them pass.
+        if self
+            .verification
+            .checked_final_files
+            .is_some_and(|kind| kind == workflow.kind || kind == VerificationKind::Test)
+        {
+            return None;
+        }
+        let commands = |checks: &[VerificationCheck]| {
+            checks
+                .iter()
+                .map(|check| format!("`{}`", check.command))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        };
+        let history = self.check_history().await;
+        if !history.may_run_unasked(&workflow.checks) {
+            // The tests of the changed packages alone may still be quick.
+            let focused = self.focused_check(workflow.kind).await;
+            match focused.filter(|check| history.may_run_unasked(std::slice::from_ref(check))) {
+                Some(check) => workflow.checks = vec![check],
+                None => {
+                    let message = format!(
+                        "Not checked: {} takes more than {}.",
+                        commands(&workflow.checks),
+                        crate::verification::about(crate::verification::UNASKED_LIMIT)
+                            .trim_start_matches("about ")
+                    );
+                    self.leave_checks_to_user(
+                        &workflow,
+                        VerificationTerminalReason::TimeLimit,
+                        message,
+                    );
+                    return None;
+                }
+            }
+        }
+        let bash = self.tool_registry.get("bash")?;
+        for check in &workflow.checks {
+            if !bash
+                .runs_without_asking(&serde_json::json!({"command": check.command, "workdir": "."}))
+                .await
+            {
+                let message = format!(
+                    "Not checked: {} cannot run without your approval.",
+                    commands(&workflow.checks)
+                );
+                self.leave_checks_to_user(
+                    &workflow,
+                    VerificationTerminalReason::ApprovalNeeded,
+                    message,
+                );
+                return None;
+            }
+        }
+        self.arm_verification_record(
+            workflow.kind,
+            &workflow.checks,
+            CheckFailurePolicy::QuickRepair,
+        );
+        if let Some(active) = &mut self.verification.active_verification {
+            active.history = history;
+        }
+        if let Some(record) = self.verification.verification_runs.last_mut() {
+            record.unasked = true;
+        }
+        Some(workflow)
+    }
+
+    fn leave_checks_to_user(
+        &mut self,
+        workflow: &VerificationWorkflow,
+        reason: VerificationTerminalReason,
+        message: String,
+    ) {
+        self.record_skipped_profile(workflow.kind, &workflow.checks, reason);
+        if let Some(record) = self.verification.verification_runs.last_mut() {
+            record.terminal_reason = Some(message);
+        }
+    }
+
+    /// The result of the check at `index` of the active run.
+    pub(super) fn active_check_status(&self, index: usize) -> Option<VerificationCheckStatus> {
+        let active = self.verification.active_verification.as_ref()?;
+        let record = self
+            .verification
+            .verification_runs
+            .get(active.record_index)?;
+        Some(record.checks.get(index)?.status)
+    }
+
+    /// Whether the active run cannot go on, for a reason that is no failure of
+    /// the project's own.
+    pub(super) fn active_run_is_settled(&self) -> bool {
+        self.verification
+            .active_verification
+            .as_ref()
+            .is_none_or(|active| active.pending_blocker.is_some())
     }
 
     /// Inject one configured post-edit verification workflow before completion.
@@ -1626,6 +1759,7 @@ impl Agent {
         };
         active.last_check_snapshot = snapshot;
         let mut recovery_event = None;
+        let mut gives_up = None;
         if let Some(record) = self.verification.verification_runs.get_mut(record_index)
             && let Some(check) = record.checks.get_mut(check_index)
         {
@@ -1646,6 +1780,10 @@ impl Agent {
             } else if check_status == VerificationCheckStatus::Passed {
                 recovery_event =
                     Self::record_passing_check(&mut active, command, workspace_changed);
+            } else if active.on_failure == CheckFailurePolicy::QuickRepair
+                && let Some((reason, message)) = left_unchecked(command, check_status, exit_code)
+            {
+                block_active_check(record, check_index, &mut active, reason, message);
             } else if active.on_failure == CheckFailurePolicy::Report {
                 check.failure_signatures.extend(failure_signature.clone());
                 check.last_failure_signature = failure_signature;
@@ -1659,9 +1797,17 @@ impl Agent {
                     workspace_changed,
                     (base_reasoning, available_reasoning_escalation),
                 );
+                if active.on_failure == CheckFailurePolicy::QuickRepair {
+                    gives_up = active.pending_blocker.clone();
+                }
             }
         }
         self.verification.active_verification = Some(active);
+        if let Some(message) = gives_up {
+            self.push_harness_note(&format!(
+                "{message} Do not run it again and do not edit further for it. Finish now with your complete final answer: what changed, what was checked, and what still fails and why."
+            ));
+        }
         if let Some(event) = recovery_event {
             self.push_harness_note(&event.harness_note());
         }
@@ -1827,6 +1973,14 @@ impl Agent {
         binding: VerificationBinding,
     ) -> Option<&mut VerificationRunRecord> {
         let kind = self.verification_kind_for_call(command, &tool_call.arguments)?;
+        if matches!(
+            outcome.0,
+            VerificationCheckStatus::Passed | VerificationCheckStatus::Failed
+        ) && self.ran_in_project_folder(&binding)
+            && self.verification.checked_final_files != Some(VerificationKind::Test)
+        {
+            self.verification.checked_final_files = Some(kind);
+        }
         let normalized = command_key(command);
         let check_name = self.observed_check_name(kind, &normalized);
         let (check_status, exit_code) = outcome;
@@ -1915,6 +2069,7 @@ impl Agent {
             reasoning_escalations: Vec::new(),
             terminal_reason: None,
             terminal_reason_kind,
+            unasked: false,
             delivered_workspace_binding: None,
             shared_job_key,
         }
@@ -2110,15 +2265,19 @@ impl Agent {
                 reasoning_escalations: Vec::new(),
                 terminal_reason: Some(message.to_string()),
                 terminal_reason_kind: Some(reason),
+                unasked: false,
                 delivered_workspace_binding: None,
                 shared_job_key: None,
             });
     }
 
+    /// Why the run has to stop. Checks that nobody asked for never stop it: the
+    /// final answer says what still fails.
     pub(super) fn verification_blocker(&self) -> Option<&str> {
         self.verification
             .active_verification
             .as_ref()
+            .filter(|active| active.on_failure != CheckFailurePolicy::QuickRepair)
             .and_then(|active| active.pending_blocker.as_deref())
     }
 
@@ -2290,6 +2449,28 @@ fn replace_check_request(
     check.shared_job_key = None;
 }
 
+/// Why a check that Bonsai runs on its own says nothing about the project: it
+/// ran out of time or could not start.
+fn left_unchecked(
+    command: &str,
+    status: VerificationCheckStatus,
+    exit_code: Option<i32>,
+) -> Option<(VerificationTerminalReason, String)> {
+    if status == VerificationCheckStatus::TimedOut {
+        return Some((
+            VerificationTerminalReason::TimeLimit,
+            format!("Not checked: `{command}` did not finish in time."),
+        ));
+    }
+    // The shell found no such program, or could not start it.
+    matches!(exit_code, Some(126 | 127)).then(|| {
+        (
+            VerificationTerminalReason::EnvironmentBlocked,
+            format!("Not checked: `{command}` could not start here."),
+        )
+    })
+}
+
 fn verification_status_for_terminal_reason(
     reason: VerificationTerminalReason,
 ) -> VerificationRunStatus {
@@ -2305,6 +2486,8 @@ fn verification_status_for_terminal_reason(
         | VerificationTerminalReason::PolicyDisabled
         | VerificationTerminalReason::UserSkipped
         | VerificationTerminalReason::CommandChainFailed
+        | VerificationTerminalReason::TimeLimit
+        | VerificationTerminalReason::ApprovalNeeded
         | VerificationTerminalReason::Delegated => VerificationRunStatus::Incomplete,
     }
 }

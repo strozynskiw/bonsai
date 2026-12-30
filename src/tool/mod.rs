@@ -1304,6 +1304,11 @@ pub trait Tool: Send + Sync {
     async fn execution_cwd(&self, _args: &serde_json::Value) -> Option<PathBuf> {
         None
     }
+    /// Whether this exact call would run now without asking the user. Bonsai
+    /// starts work of its own only then. Nothing is asked, run or recorded.
+    async fn runs_without_asking(&self, _args: &serde_json::Value) -> bool {
+        false
+    }
     /// A command rewrite this tool guarantees before execution, if any.
     /// Used to classify verification evidence, never to authorize a command.
     fn verification_command_rewrite(&self, _command: &str) -> Option<String> {

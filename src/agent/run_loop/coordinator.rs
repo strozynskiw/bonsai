@@ -1,5 +1,6 @@
 use super::deferred_output::DeferredAssistantSink;
 use super::model_call::RequestAttempt;
+use super::quick_checks::QuickChecks;
 use super::*;
 use crate::tool::discovery::DiscoveryMode;
 use crate::tool::plan::DraftReview;
@@ -693,7 +694,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent.emit_context_updated(&self.sink);
             return Ok(TurnOutcome::Continue);
         }
-        if let Some(outcome) = self.advance_finalization(&response.content).await {
+        if let Some(outcome) = self.advance_finalization(&response.content).await? {
             deferred_sink.discard();
             return Ok(outcome);
         }
@@ -779,7 +780,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
     /// verification gate) for a candidate final answer. `Some` means the
     /// answer is held back: a review or verification turn was injected, or
     /// the run was cancelled.
-    async fn advance_finalization(&mut self, candidate: &str) -> Option<TurnOutcome> {
+    async fn advance_finalization(&mut self, candidate: &str) -> Result<Option<TurnOutcome>> {
         let permission_denied = self.agent.completion_has_permission_denial();
         match self.agent.finalization_step() {
             FinalizationStep::Review => {
@@ -791,7 +792,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 self.agent.resolve_finalization_review(injected);
                 if injected {
                     self.agent.emit_context_updated(&self.sink);
-                    return Some(TurnOutcome::Continue);
+                    return Ok(Some(TurnOutcome::Continue));
                 }
             }
             FinalizationStep::FinishRepairs => {
@@ -803,11 +804,24 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             | FinalizationStep::Complete => {}
         }
         if self.cancellation_token.is_cancelled() {
-            return Some(TurnOutcome::interrupted());
+            return Ok(Some(TurnOutcome::interrupted()));
         }
 
         if self.agent.finalization_step() == FinalizationStep::FinalGate {
             let already_running = self.agent.verification_is_active();
+            let quick = if already_running || permission_denied {
+                QuickChecks::NotDue
+            } else {
+                self.agent
+                    .run_quick_checks(&self.sink, &self.cancellation_token)
+                    .await?
+            };
+            if quick == QuickChecks::Failed {
+                self.agent.resolve_finalization_gate(true);
+                self.agent.emit_context_updated(&self.sink);
+                return Ok(Some(TurnOutcome::Continue));
+            }
+            let already_running = already_running || quick == QuickChecks::Settled;
             let injected = already_running
                 || !permission_denied
                     && self.agent.after_edit_verification_configured()
@@ -818,7 +832,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent.resolve_finalization_gate(injected);
             if injected && !already_running {
                 self.agent.emit_context_updated(&self.sink);
-                return Some(TurnOutcome::Continue);
+                return Ok(Some(TurnOutcome::Continue));
             }
         }
 
@@ -831,9 +845,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent.finish_verification_run(&candidate_result).await;
         }
         if self.cancellation_token.is_cancelled() {
-            return Some(TurnOutcome::interrupted());
+            return Ok(Some(TurnOutcome::interrupted()));
         }
-        None
+        Ok(None)
     }
 
     /// Accept the final answer, continue once with the guard's note, or end
@@ -1065,7 +1079,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         let text = format!(
             "Review the {tasks} tasks and their files, or ask for changes. To start, type go in the terminal or choose Run in parallel in the browser."
         );
-        if let Some(outcome) = self.advance_finalization(&text).await {
+        if let Some(outcome) = self.advance_finalization(&text).await? {
             return Ok(outcome);
         }
         let verdict = tokio::select! {

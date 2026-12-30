@@ -2100,7 +2100,15 @@ mod issue_work {
             std::fs::read_to_string(fixture.project_root.join("markdown.js")).unwrap(),
             FIXED
         );
-        assert!(agent.verification_runs().is_empty());
+        // Bonsai notes that the check needs approval, which is no evidence.
+        assert!(
+            agent
+                .verification_runs()
+                .iter()
+                .all(|run| run.left_to_the_user().is_some()),
+            "{:?}",
+            agent.verification_runs()
+        );
         assert_unverified_issue(&agent, result);
     }
 

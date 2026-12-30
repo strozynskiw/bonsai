@@ -15,6 +15,7 @@ mod read_plan;
 use read_plan::ReadPlan;
 mod model_call;
 mod parallel;
+mod quick_checks;
 use model_call::ModelCallOutcome;
 pub(super) mod recovery;
 mod settlement;

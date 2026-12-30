@@ -76,6 +76,10 @@ selected effort. Use the same model, effort, limits and tasks.
 --task py-debug-order --task py-filter-pagination --task py-refactor-split
 ```
 
+To compare the checks that Bonsai runs on its own after an edit, use
+`--after-edit off` and `--after-edit quick` on the same build. Bonsai detects
+the commands, and `own_checks` in the results counts them.
+
 Each of these tasks has visible tests. Hidden graders still run after the
 agent exits. Check `parent_efforts` in the results before attributing a
 difference to effort. A test already run on the final files may skip the

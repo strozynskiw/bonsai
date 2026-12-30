@@ -1142,6 +1142,7 @@ fn sample_verification_run(started_at_ms: i64) -> crate::verification::Verificat
         reasoning_escalations: Vec::new(),
         terminal_reason: None,
         terminal_reason_kind: None,
+        unasked: false,
         delivered_workspace_binding: None,
         shared_job_key: None,
     }

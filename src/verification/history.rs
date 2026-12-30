@@ -18,6 +18,8 @@ const MIN_UNSTABLE: usize = 2;
 /// Below this, running a part of the checks first saves no time: that is a step
 /// of its own for the model.
 const QUICK: Duration = Duration::from_secs(20);
+/// How long Bonsai runs checks on its own after an edit, all of them together.
+pub(crate) const UNASKED_LIMIT: Duration = Duration::from_secs(60);
 /// Close enough to the shell tool's own limit to be cut off.
 const SLOW: Duration = Duration::from_secs(30);
 /// The longest limit the shell tool accepts, in seconds.
@@ -121,6 +123,18 @@ impl CheckHistory {
         self.usual_total(checks).is_some_and(|total| total < QUICK)
     }
 
+    /// Whether nothing speaks against `checks` finishing within the time that
+    /// Bonsai runs them on its own. One that never ran gets a try.
+    pub(crate) fn may_run_unasked(&self, checks: &[VerificationCheck]) -> bool {
+        let expected = |check: &VerificationCheck| {
+            self.usual_duration(&check.command).or_else(|| {
+                let runs = self.runs(&check.command);
+                runs.iter().find_map(|run| run.duration)
+            })
+        };
+        checks.iter().filter_map(expected).sum::<Duration>() < UNASKED_LIMIT
+    }
+
     /// Whether `command` takes so long that other work should go on meanwhile.
     pub(crate) fn is_slow(&self, command: &str) -> bool {
         self.usual_duration(command)
@@ -205,6 +219,28 @@ mod tests {
             history.usual_total(&checks(&["cargo test", "npm test"])),
             None
         );
+    }
+
+    #[test]
+    fn a_check_that_ran_out_of_time_is_not_tried_again() {
+        use PastOutcome::{Failed, Passed};
+        let may_run = |runs: Vec<PastCheck>| {
+            CheckHistory::new(runs).may_run_unasked(&checks(&["cargo test", "npm test"]))
+        };
+        assert!(may_run(vec![]), "nothing is known yet");
+        assert!(!may_run(vec![past("cargo test", Failed, 60)]));
+        assert!(!may_run(vec![
+            past("cargo test", Passed, 35),
+            past("npm test", Passed, 30),
+        ]));
+        // The first build was slow, and it has passed quickly since.
+        assert!(may_run(vec![
+            past("cargo test", Passed, 4),
+            past("cargo test", Failed, 60),
+        ]));
+        let mut runs = vec![past("cargo test", Failed, 60)];
+        runs.extend((0..3).map(|_| past("cargo test", Passed, 4)));
+        assert!(may_run(runs), "one bad day does not count");
     }
 
     #[test]

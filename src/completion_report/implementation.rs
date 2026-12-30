@@ -408,6 +408,9 @@ impl CompletionReport {
                     caveats.push(FILES_UNCONFIRMED.to_string());
                 }
             }
+            Some(run) if run.left_to_the_user().is_some() => {
+                caveats.extend(run.left_to_the_user().map(str::to_owned));
+            }
             Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
                 "Latest {} verification is {}.",
                 run.kind.label(),
@@ -763,22 +766,26 @@ fn format_session_alert(alert: crate::run_budget::SessionBudgetAlertState) -> St
 }
 
 /// An optional check can reveal a problem in the project while answering
-/// a question. Keep its failure in the report, separate from the task result.
+/// a question. So can a check that Bonsai ran on its own after an edit: it may
+/// have failed before that edit too. Keep the failure in the report, separate
+/// from the task result.
 fn project_check_failed(
     status: CompletionStatus,
     evidence: &CompletionEvidenceSnapshot,
     verification: Option<&VerificationRunRecord>,
     guard: Option<&crate::agent::CompletionGuardTrace>,
 ) -> bool {
-    status == CompletionStatus::Completed
+    let answers_a_question = status == CompletionStatus::Completed
         && evidence.changed_files.is_empty()
-        && guard.is_some_and(crate::agent::CompletionGuardTrace::accepted_read_only_answer)
-        && verification.is_some_and(|run| {
-            run.status == VerificationRunStatus::Failed
-                && run.checks.iter().any(|check| {
-                    check.status == crate::verification::VerificationCheckStatus::Failed
-                })
-        })
+        && guard.is_some_and(crate::agent::CompletionGuardTrace::accepted_read_only_answer);
+    verification.is_some_and(|run| {
+        (run.unasked || answers_a_question)
+            && run.status == VerificationRunStatus::Failed
+            && run
+                .checks
+                .iter()
+                .any(|check| check.status == crate::verification::VerificationCheckStatus::Failed)
+    })
 }
 
 /// Promote a nominally completed run to failed only on strong evidence: a
@@ -1378,6 +1385,7 @@ mod tests {
             reasoning_escalations: Vec::new(),
             terminal_reason: None,
             terminal_reason_kind: None,
+            unasked: false,
             delivered_workspace_binding: None,
             shared_job_key: None,
         };
@@ -1423,6 +1431,7 @@ mod tests {
             reasoning_escalations: Vec::new(),
             terminal_reason: Some("arbitrary prose".to_string()),
             terminal_reason_kind: None,
+            unasked: false,
             delivered_workspace_binding: None,
             shared_job_key: None,
         };

@@ -232,6 +232,18 @@ struct PromptContext<'a> {
     reviewable: bool,
 }
 
+/// What the rules and the autonomy level say about one command.
+struct Judgement {
+    plan: ActionPlan,
+    permission: PermissionMatch,
+    level: ApprovalLevel,
+    confinement: Confinement,
+    reach: Option<Reach>,
+    remedy: Option<&'static str>,
+    reviewable: bool,
+    verdict: GateVerdict,
+}
+
 /// Added to the reason on an always-ask card when only the open network asks.
 const BLOCKED_NETWORK_REMEDY: &str = "would not ask with /sandbox net auto";
 
@@ -275,6 +287,50 @@ impl BashTool {
         request: CommandApprovalRequest<'_>,
         confinement: Confinement,
     ) -> Result<CommandDecision> {
+        let Judgement {
+            plan,
+            permission,
+            level,
+            confinement,
+            reach,
+            remedy,
+            reviewable,
+            verdict,
+        } = self.judge_command(cwd, command, analysis, &request, confinement);
+        // A grant for similar commands names no place outside the project.
+        let request = match request {
+            CommandApprovalRequest::CommandOnly(_) | CommandApprovalRequest::EscapedCommand(_)
+                if reach.is_some() =>
+            {
+                CommandApprovalRequest::CommandOnly(None)
+            }
+            request => request,
+        };
+        let prompt = PromptContext {
+            cwd,
+            command,
+            origin,
+            plan: &plan,
+            permission,
+            level,
+            confinement,
+            reach,
+            remedy,
+            reviewable,
+        };
+        self.apply_gate_verdict(analysis, request, prompt, verdict)
+            .await
+    }
+
+    /// Decide about a command without asking anyone or recording anything.
+    fn judge_command(
+        &self,
+        cwd: &Path,
+        command: &str,
+        analysis: &CommandAnalysis,
+        request: &CommandApprovalRequest<'_>,
+        confinement: Confinement,
+    ) -> Judgement {
         let configured_level = self.yolo_mode.level();
         let level = self.sandbox.bash_level(configured_level);
         // Below balanced, unread code keeps its one-time prompt.
@@ -288,15 +344,6 @@ impl BashTool {
             .classify(analysis)
             .max(reach.map_or(RiskTier::ReadOnly, Reach::tier));
         let stays_confined = matches!(request, CommandApprovalRequest::CommandOnly(_));
-        // A grant for similar commands names no place outside the project.
-        let request = match request {
-            CommandApprovalRequest::CommandOnly(_) | CommandApprovalRequest::EscapedCommand(_)
-                if reach.is_some() =>
-            {
-                CommandApprovalRequest::CommandOnly(None)
-            }
-            request => request,
-        };
         let plan =
             ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
         let mut remedy = None;
@@ -343,20 +390,34 @@ impl BashTool {
             }
             Err(denied) => (denied, GateVerdict::Deny),
         };
-        let prompt = PromptContext {
-            cwd,
-            command,
-            origin,
-            plan: &plan,
+        Judgement {
+            plan,
             permission,
             level,
             confinement,
             reach,
             remedy,
             reviewable,
-        };
-        self.apply_gate_verdict(analysis, request, prompt, verdict)
-            .await
+            verdict,
+        }
+    }
+
+    /// Whether `command` would run right now without a question. A command that
+    /// a rule denies does not run at all.
+    pub(super) fn is_unasked(
+        &self,
+        cwd: &Path,
+        command: &str,
+        analysis: &CommandAnalysis,
+        confinement: Confinement,
+    ) -> bool {
+        let request = CommandApprovalRequest::CommandOnly(None);
+        !crate::tool::repair_scope::active()
+            && matches!(
+                self.judge_command(cwd, command, analysis, &request, confinement)
+                    .verdict,
+                GateVerdict::AutoApproved { .. }
+            )
     }
 
     async fn apply_gate_verdict(

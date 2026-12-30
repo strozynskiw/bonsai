@@ -10,6 +10,8 @@ use crate::verification::{
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+mod quick_checks;
+
 fn verification_agent(fixture: &TestFixture) -> Agent {
     verification_agent_with_policy(fixture, VerifyAfterEdit::Ask)
 }
