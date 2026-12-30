@@ -4,7 +4,7 @@ mod go;
 
 use super::*;
 use crate::tool::ScriptLink;
-use crate::util::shell::executable_name;
+use crate::util::shell::{executable_name, shell_name};
 
 /// Recognize only unambiguous imperative requests for conventionally named
 /// shell checks. Quoted prose, conditional, and negative language stays unclassified.
@@ -994,7 +994,15 @@ fn classify_verification_check(
 
     let (binary, arguments) = arguments.split_first()?;
     let name = executable_name(binary);
-    let program = name.as_ref();
+    // Compare the original filename so a double extension such as
+    // npm.cmd.exe never counts as a package manager shim.
+    let program = match shell_name(binary) {
+        shim if shim.eq_ignore_ascii_case("npm.cmd") => "npm",
+        shim if shim.eq_ignore_ascii_case("pnpm.cmd") => "pnpm",
+        shim if shim.eq_ignore_ascii_case("yarn.cmd") => "yarn",
+        shim if shim.eq_ignore_ascii_case("bun.cmd") => "bun",
+        _ => name.as_ref(),
+    };
     let args = arguments.iter().map(String::as_str).collect::<Vec<_>>();
     // These flags exit without running a check, even with a zero exit status.
     if args.iter().any(|arg| {
@@ -1040,7 +1048,7 @@ fn classify_verification_check(
         ("cargo", ["nextest", "run", ..] | ["bench", ..])
         | ("deno", ["test", ..])
         | ("python" | "python3", ["-m", "doctest", ..]) => (Test, ExitStatus),
-        ("npm", ["test", ..] | ["run", "test", ..]) | ("pnpm" | "yarn" | "bun", ["test", ..]) => {
+        ("npm" | "pnpm" | "yarn" | "bun", ["test", ..] | ["run", "test", ..]) => {
             (Test, PackageTest)
         }
         ("node", ["--test", ..]) => (Test, NodeTest),
@@ -1919,6 +1927,53 @@ mod tests {
                 expected,
                 "{summary}"
             );
+        }
+    }
+
+    #[test]
+    fn windows_package_launchers_check_node_results() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        let empty = "> node --test\r\n# tests 0\r\n# suites 0\r\n# pass 0\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n# todo 0\r\n";
+        for command in [
+            "npm.cmd test",
+            r#""C:/Program Files/nodejs/NpM.CmD" run test"#,
+            "pnpm.cmd test",
+            "YARN.CMD run test",
+            "bun.exe run test",
+            "bun run test",
+        ] {
+            assert_eq!(
+                observed_check_output(command, empty, ""),
+                Pending,
+                "{command}"
+            );
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test),
+                "{command}"
+            );
+            assert_eq!(
+                observed_check_output(command, "custom suite OK", ""),
+                Passed
+            );
+        }
+        let failed = "# tests 1\n# suites 0\n# pass 0\n# fail 1\n";
+        assert_eq!(observed_check_output("npm.cmd test", "", failed), Failed);
+        assert_eq!(
+            observed_verification_kind("PNPM.CMD run build"),
+            Some(VerificationKind::Build)
+        );
+        for command in [
+            "NPM test",
+            "mynpm.cmd test",
+            "npm.cmd.exe test",
+            "npm.exe.cmd test",
+            "node.cmd --test",
+            "npm.cmd run smoke",
+            "npm.cmd test --help",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
         }
     }
 
