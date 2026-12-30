@@ -203,7 +203,10 @@ impl ToolDiscovery {
             .unwrap_or_else(|err| err.into_inner())
             .clone();
         let key = base.cache_key();
+        #[cfg(unix)]
         let docs_attached = super::read_docs::has_attachment();
+        #[cfg(not(unix))]
+        let docs_attached = false;
         if let Some(projection) = &self.projection
             && projection.base == key
             && projection.docs_attached == docs_attached

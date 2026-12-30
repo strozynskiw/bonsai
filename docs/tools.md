@@ -79,7 +79,7 @@ The normal output path redacts sensitive textual fields before delivery.
 
 These tools are `ReadOnly`. Paths stay inside the project root and the
 [folders you opened](#folders-outside-the-project).
-Plan turns can also read explicitly attached documentation via `read_docs`.
+On Unix, Plan turns can also read explicitly attached documentation via `read_docs`.
 
 ### `read`
 Read a file or directory. Files return line-numbered content and record
@@ -104,6 +104,9 @@ of the read-before-write guard. Directories return listings or a tree
   parses the file.
 
 ### `read_docs`
+External documentation folders require Unix. On other platforms, mention
+a file in the project or paste the relevant text.
+
 Use an absolute `path` under a directory attached by the user for the current
 Plan turn. Set `operation` to `list`, `read` or `search`. Search requires
 a regex `pattern`. List and search accept a relative `glob`, and reads accept

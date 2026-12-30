@@ -27,6 +27,7 @@ pub(crate) mod profile;
 mod project_info;
 pub(crate) mod question;
 mod read;
+#[cfg(unix)]
 pub(crate) mod read_docs;
 pub(crate) mod read_evidence;
 pub(crate) mod read_files;

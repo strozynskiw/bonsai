@@ -21,7 +21,11 @@ pub(super) fn harness_note(text: &str) -> String {
 }
 
 impl Agent {
-    pub(super) async fn push_live_user_message(&mut self, input: &UserInput) -> Result<()> {
+    pub(super) async fn push_live_user_message(
+        &mut self,
+        input: &UserInput,
+        sink: &SharedSink,
+    ) -> Result<()> {
         let external_dirs = if self.mode == AgentMode::Planning
             && self.execution_lane.kind == ExecutionLaneKind::Parent
         {
@@ -100,6 +104,14 @@ impl Agent {
                 .mention_read_evidence
                 .insert(message_id, expansion.read_evidence);
         }
+        // The external reader needs descriptor-relative traversal. Never
+        // substitute ordinary path reads where that reader is unavailable.
+        if cfg!(not(unix)) && !external_dirs.is_empty() {
+            let note = "Plan cannot attach external documentation folders on this platform. Mention a project file or paste the relevant text.";
+            sink.status(note);
+            self.push_harness_note(note);
+        }
+        #[cfg(unix)]
         for note in crate::tool::read_docs::attach(external_dirs).await {
             self.push_harness_note(&note);
         }

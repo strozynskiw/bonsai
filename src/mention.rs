@@ -183,15 +183,17 @@ async fn mark_mention_read(read_tracker: &ReadTracker, path: &Path, evidence: &R
     }
 }
 
-/// Extract explicit absolute directory attachment requests from composer text.
+/// Recognize rooted Plan directory requests even where the reader is unavailable,
+/// so the turn can explain the limitation without opening the directory.
 pub(crate) fn external_directory_mentions(text: &str) -> Vec<PathBuf> {
-    if !text.contains("@{/") {
+    let prefix = if cfg!(unix) { "@{/" } else { "@{" };
+    if !text.contains(prefix) {
         return Vec::new();
     }
     parse_mentions(text)
         .0
         .into_iter()
-        .filter(|mention| mention.raw.starts_with("@{/") && Path::new(&mention.path).is_absolute())
+        .filter(|mention| mention.raw.starts_with(prefix) && Path::new(&mention.path).has_root())
         .map(|mention| PathBuf::from(mention.path))
         .collect()
 }
@@ -733,6 +735,26 @@ fn format_mention_context(text: &str, expansion: &MentionExpansion) -> String {
 #[cfg(test)]
 mod mcp_mention_tests {
     use super::*;
+
+    #[test]
+    fn plan_directory_requests_leave_project_mentions_inline() {
+        let text = "Read @README.md @{docs folder} @{/external/docs} @{docs:data://x}";
+        let directories = external_directory_mentions(text);
+        assert_eq!(directories, [PathBuf::from("/external/docs")]);
+        let inline = parse_mentions(text)
+            .0
+            .into_iter()
+            .filter(|mention| is_inline_mention(mention, &directories))
+            .map(|mention| mention.path)
+            .collect::<Vec<_>>();
+        assert_eq!(inline, ["README.md", "docs folder"]);
+        #[cfg(windows)]
+        assert_eq!(
+            external_directory_mentions("Read @{C:/Manuals/API reference}"),
+            [PathBuf::from("C:/Manuals/API reference")]
+        );
+    }
+
     #[tokio::test]
     async fn a_mentioned_pdf_brings_its_pages_or_the_reason_it_cannot() {
         let dir = tempfile::tempdir().unwrap();

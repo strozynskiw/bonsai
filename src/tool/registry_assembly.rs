@@ -743,6 +743,7 @@ pub(crate) fn build_tool_registries(
         planning_instances.insert(ToolFactoryKey::Agent, agent_tool);
     }
     insert_plan_tools(&mut planning_instances, plan_store, session_title);
+    #[cfg(unix)]
     planning_instances.insert(
         ToolFactoryKey::ReadDocs,
         Arc::new(super::read_docs::ReadDocsTool),
@@ -1353,6 +1354,8 @@ pub(super) mod tests {
         let (_, advertised) = crate::tool::discovery::ToolDiscovery::default()
             .project(planning.clone())
             .unwrap();
+        assert_eq!(planning.get("read_docs").is_some(), cfg!(unix));
+        assert!(advertised.get("read_docs").is_none());
         for name in ["question", "plan_replace_draft", "plan_tasks"] {
             assert!(
                 advertised.get(name).is_some(),
@@ -1417,6 +1420,7 @@ pub(super) mod tests {
             "plan_patch_section",
             "plan_tasks",
             "plan_findings",
+            #[cfg(unix)]
             "read_docs",
             "webfetch",
         ];

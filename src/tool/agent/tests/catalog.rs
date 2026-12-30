@@ -566,6 +566,7 @@ fn agents_index_has_builtins_when_no_custom() {
     assert!(section.contains("- security-review —"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn read_docs_schema_follows_live_attachments_in_both_planning_modes() {
     use crate::tool::discovery::{DiscoveryMode, ToolDiscovery};

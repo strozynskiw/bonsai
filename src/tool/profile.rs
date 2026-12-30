@@ -66,6 +66,7 @@ pub(crate) enum ToolFactoryKey {
     PlanPatchSection,
     PlanTasks,
     PlanFindings,
+    #[cfg(unix)]
     ReadDocs,
     Recall,
 }
@@ -400,6 +401,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         optional: [false; 5],
         stage: Standard,
     },
+    #[cfg(unix)]
     ToolDescriptor {
         ordinal: 49,
         factory: ReadDocs,

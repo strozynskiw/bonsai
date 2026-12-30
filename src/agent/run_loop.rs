@@ -405,7 +405,7 @@ impl Agent {
             explicit_goal.as_ref().map(|goal| goal.objective.as_str()),
         )
         .await;
-        self.push_live_user_message(input).await?;
+        self.push_live_user_message(input, sink).await?;
         // Scope the advice to the trusted issue opener. A title, pasted draft
         // or continuation should never create another harness instruction.
         if input.completion == CompletionSource::Workflow(TaskCompletionContract::issue_work())
@@ -659,7 +659,9 @@ impl Agent {
         if input.is_some_and(|input| !crate::mention::qualified_mentions(&input.text).is_empty()) {
             sink.thinking("Loading MCP resources…");
         }
-        let result = crate::tool::read_docs::during_turn(async {
+        // A foreground subagent polls its turn on the parent's stack.
+        // Keep the large turn future out of the attachment scope's frame.
+        let turn = Box::pin(async {
             let opening = match input {
                 Some(input) => tokio::select! {
                     _ = foreground.cancelled() => return Ok(AgentRunResult::Interrupted(String::new())),
@@ -669,8 +671,10 @@ impl Agent {
             };
             self.run_with_turn_context(cancellation, sink, queued_messages, opening, admission)
                 .await
-        })
-        .await;
+        });
+        #[cfg(unix)]
+        let turn = crate::tool::read_docs::during_turn(turn);
+        let result = turn.await;
         self.input_cancellation = None;
         let result = if foreground.is_cancelled() && result.is_err() {
             Ok(AgentRunResult::Interrupted(String::new()))
@@ -781,7 +785,7 @@ impl Agent {
             self.add_requested_shell_checks(&message.input.text);
             self.self_review.append_request(&message.input.text);
             self.merge_completion_steering(&message.input.text);
-            self.push_live_user_message(&message.input).await?;
+            self.push_live_user_message(&message.input, sink).await?;
             self.remind_explicit_no_commands(&message.input.text);
             if crate::task_intent::requests_current_task_status(&message.input.text) {
                 self.push_harness_note("The latest queued human message requests a status update. For the next response to that message only, before issuing more tool calls, briefly report the current observed state and next step; then continue any work the user asked to continue. Do not invent progress. Once answered, do not repeat this reminder; follow later human corrections.");
