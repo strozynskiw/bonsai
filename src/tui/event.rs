@@ -372,6 +372,8 @@ pub enum PromptDecision {
     /// Persist a per-project *deny* ("Never") so the request is refused
     /// automatically next time. Offered only by the project-scoped families.
     DenyProject,
+    /// Look at each command of a group on its own.
+    AskSeparately,
     Deny,
 }
 

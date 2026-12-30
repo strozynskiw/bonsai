@@ -154,5 +154,10 @@
   "permission_prompt": {
     "kind": "permission", "request_id": 7, "command": "echo fixture", "origin": null,
     "decisions": ["allow_once", "allow_matching", "allow_for_project", "deny_for_project", "deny"]
+  },
+  "group_prompt": {
+    "kind": "permission", "request_id": 9, "scope": "group", "count": 2, "origin": null,
+    "command": "1. git push origin main\n2. rm -r old\n\nIf one fails, the rest ask again.",
+    "decisions": ["allow_once", "ask_separately", "deny"]
   }
 }

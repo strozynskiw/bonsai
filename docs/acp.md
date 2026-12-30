@@ -185,6 +185,7 @@ a denial.
 | Command with supported variations | `allow_once`, `allow_session`, `allow_similar`, `reject` | `allow_session` stays exact. `allow_similar` covers the variations named in the option for this directory and session only. |
 | File or anonymous HTTPS read | `allow_once`, `allow_session`, `reject` | Session covers the displayed targets and effects or HTTPS resource only. |
 | One-time confirmation | `allow_once`, `reject` | A forged `allow_session` is refused. |
+| Several commands in a row | `allow_once`, `ask_separately` (reject_once), `reject` | Allow exactly the listed commands once each, ask about each on its own, or deny all. |
 | Sandbox escalation | `allow_once`, optional `allow_session` and `allow_similar`, `reject` | `allow_session` covers an exact escape. `allow_similar` covers only the additional access named in that option, which can be network only. Combined destructive confirmations are one-time only. |
 | Single-select question | one `choice_<n>` per option (allow_once), plus `reject` | The chosen option, or no answer. |
 | Multi-select question, or one that asks for text | not sent | Declined by bonsai. ACP v1 has no prompt for them. |

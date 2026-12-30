@@ -578,7 +578,7 @@ only when advertised. It is omitted for a combined destructive confirmation.
 Questions use `{"kind":"question","choices":[0]}`; null cancels. A question with
 an empty `options` list asks for text: answer `{"kind":"question","text":"main"}`,
 at most 512 bytes. There is no
-HTTP approve-all. Unknown/stale/wrong-run/wrong-type answers cannot grant authority.
+HTTP approve-all beyond the commands listed in one prompt. Unknown/stale/wrong-run/wrong-type answers cannot grant authority.
 
 Several workers can have pending prompts at once. For a permission request
 in an `interaction` event or the snapshot’s `pending` list, show `origin`
@@ -614,7 +614,10 @@ For `files`, saved answers cover the
 displayed targets and effects. `file_read` shows a credential file to the
 model, and saved answers cover that file. For `https_read`, `allow_matching` covers the
 displayed resource within this session and no project option is available.
-For `once`, only `allow_once` and `deny` are valid. Clients must use the
+For `once`, only `allow_once` and `deny` are valid. A `group` prompt lists
+`count` commands that come next. `allow_once` allows exactly these, once each.
+`ask_separately` sends a prompt for each command instead, and `deny` refuses
+all of them. Show the whole list. Clients must use the
 advertised `decisions` for each request. The controller rejects broader answers.
 
 ## Curl and Python example

@@ -13,6 +13,7 @@ pub(super) fn permission_decision(decision: PromptDecision) -> PermissionDecisio
         PromptDecision::AllowSimilar => PermissionDecision::AllowSimilar,
         PromptDecision::AllowProject => PermissionDecision::AllowForProject,
         PromptDecision::DenyProject => PermissionDecision::DenyForProject,
+        PromptDecision::AskSeparately => PermissionDecision::AskSeparately,
         PromptDecision::Deny => PermissionDecision::Deny,
     }
 }
@@ -27,9 +28,10 @@ pub(super) fn escalation_decision(decision: PromptDecision) -> EscalationDecisio
         PromptDecision::AllowOnce => EscalationDecision::AllowOnce,
         PromptDecision::AllowSession => EscalationDecision::AllowForSession,
         PromptDecision::AllowSimilar => EscalationDecision::AllowSimilar,
-        PromptDecision::AllowProject | PromptDecision::DenyProject | PromptDecision::Deny => {
-            EscalationDecision::Deny
-        }
+        PromptDecision::AllowProject
+        | PromptDecision::DenyProject
+        | PromptDecision::AskSeparately
+        | PromptDecision::Deny => EscalationDecision::Deny,
     }
 }
 

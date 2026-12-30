@@ -423,6 +423,14 @@ impl BashTool {
         )))
     }
 
+    /// Whether Bonsai may answer this command with a web read of its own, which
+    /// has its own approval.
+    pub(super) async fn may_read_the_web(&self, prepared: &PreparedCommand) -> bool {
+        self.scoped_http.is_some()
+            && (Read::parse(&prepared.command).is_some()
+                || public::is_public_request(&prepared.command, &prepared.cwd).await)
+    }
+
     pub(super) async fn try_https_read(
         &self,
         prepared: &PreparedCommand,

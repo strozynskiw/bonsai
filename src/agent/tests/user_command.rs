@@ -16,7 +16,23 @@ fn harness(level: ApprovalLevel) -> Harness {
     harness_with_interaction(level, Arc::new(InteractionService::noninteractive()))
 }
 
+fn final_reply() -> StreamedResponse {
+    StreamedResponse {
+        content: "done".to_string(),
+        terminal: crate::provider::StreamTerminal::Completed(crate::provider::FinishReason::Stop),
+        ..StreamedResponse::default()
+    }
+}
+
 fn harness_with_interaction(level: ApprovalLevel, interaction: Arc<InteractionService>) -> Harness {
+    harness_with_turns(level, interaction, vec![Ok(final_reply())])
+}
+
+fn harness_with_turns(
+    level: ApprovalLevel,
+    interaction: Arc<InteractionService>,
+    turns: Vec<crate::provider::ProviderResult<StreamedResponse>>,
+) -> Harness {
     let fixture = TestFixture::new();
     let bash = BashTool::with_background_tasks_and_yolo_mode(
         fixture.project_root.clone(),
@@ -31,11 +47,7 @@ fn harness_with_interaction(level: ApprovalLevel, interaction: Arc<InteractionSe
     planning.register(Arc::new(bash.for_planning()));
     let mut coding = ToolRegistry::new();
     coding.register(Arc::new(bash));
-    let provider = MockProvider::new(vec![Ok(StreamedResponse {
-        content: "done".to_string(),
-        terminal: crate::provider::StreamTerminal::Completed(crate::provider::FinishReason::Stop),
-        ..StreamedResponse::default()
-    })]);
+    let provider = MockProvider::new(turns);
     let requests = provider.requests();
     let agent = Agent::new(
         Box::new(provider),
@@ -115,6 +127,128 @@ async fn command_execution_excludes_approval_and_is_absent_on_denial() {
     }
     assert!(fixture.project_root.join("ok").exists());
     assert!(!fixture.project_root.join("denied").exists());
+}
+
+/// Run one model turn with `commands` at `balanced`. Returns every prompt; the
+/// first gets `first`, and later ones are refused.
+async fn prompts_of_turn(
+    commands: &[&str],
+    first: crate::interaction::PermissionDecision,
+) -> (Harness, Vec<String>) {
+    use crate::interaction::{InteractionOutcome, InteractionRequest, PermissionDecision};
+    let (interaction, mut prompts) = InteractionService::new();
+    let interaction = Arc::new(interaction);
+    let calls = commands
+        .iter()
+        .enumerate()
+        .map(|(index, command)| {
+            let arguments = serde_json::json!({ "command": command }).to_string();
+            test_tool_call(&format!("call-{index}"), "bash", &arguments)
+        })
+        .collect();
+    let turns = vec![
+        Ok(StreamedResponse {
+            tool_calls: calls,
+            terminal: crate::provider::StreamTerminal::Completed(
+                crate::provider::FinishReason::Stop,
+            ),
+            ..StreamedResponse::default()
+        }),
+        Ok(final_reply()),
+        Ok(final_reply()),
+        Ok(final_reply()),
+    ];
+    let mut harness = harness_with_turns(ApprovalLevel::Balanced, interaction.clone(), turns);
+    for name in ["a", "b", "c"] {
+        harness.fixture.create_file(name, "text");
+    }
+    let mut seen = Vec::new();
+    let mut first = Some(first);
+    {
+        let run = harness.agent.run(
+            "Clean up the files a, b and c.",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        );
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                result = &mut run => {
+                    let _ = result.unwrap();
+                    break;
+                }
+                request = prompts.recv() => {
+                    let Some(InteractionRequest::Permission { request_id, command, .. }) = request
+                    else {
+                        panic!("unexpected prompt {request:?}");
+                    };
+                    seen.push(command);
+                    let answer = first.take().unwrap_or(PermissionDecision::Deny);
+                    interaction
+                        .respond(request_id, InteractionOutcome::Permission(answer))
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    }
+    (harness, seen)
+}
+
+#[tokio::test]
+async fn commands_in_a_row_that_need_approval_share_one_prompt() {
+    use crate::interaction::PermissionDecision::{AllowOnce, AskSeparately, Deny};
+    let left = |harness: &Harness| {
+        ["a", "b", "c"].map(|name| harness.fixture.project_root.join(name).exists())
+    };
+
+    let commands = ["rm a", "rm b", "rm c"];
+    let (harness, prompts) = prompts_of_turn(&commands, AllowOnce).await;
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(
+        prompts[0].starts_with("1. rm a\n2. rm b\n3. rm c\n"),
+        "{prompts:?}"
+    );
+    assert_eq!(left(&harness), [false; 3]);
+
+    let (harness, prompts) = prompts_of_turn(&commands, Deny).await;
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(left(&harness), [true; 3]);
+
+    let (harness, prompts) = prompts_of_turn(&commands, AskSeparately).await;
+    assert_eq!(prompts[1..], commands, "{prompts:?}");
+    assert_eq!(left(&harness), [true; 3]);
+}
+
+#[tokio::test]
+async fn after_a_failure_the_rest_of_a_group_asks_again() {
+    use crate::interaction::PermissionDecision::AllowOnce;
+    let (harness, prompts) = prompts_of_turn(&["rm missing", "rm b"], AllowOnce).await;
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[1], "rm b");
+    assert!(harness.fixture.project_root.join("b").exists());
+}
+
+#[tokio::test]
+async fn a_command_that_waits_for_other_work_is_not_asked_about_early() {
+    use crate::interaction::PermissionDecision::AllowOnce;
+    let commands = ["rm a", "test ! -e a", "rm b"];
+    let (_harness, prompts) = prompts_of_turn(&commands, AllowOnce).await;
+    assert_eq!(prompts, ["rm a", "rm b"]);
+}
+
+#[tokio::test]
+async fn a_refusal_says_what_to_do_instead() {
+    use crate::interaction::PermissionDecision::Deny;
+    let (harness, _) = prompts_of_turn(&["rm a"], Deny).await;
+    let requests = harness.requests.lock().await;
+    let told = requests
+        .iter()
+        .flatten()
+        .map(text)
+        .find(|text| text.contains("Permission denied by user for command: rm a"))
+        .unwrap();
+    assert!(told.contains("do not remove them another way"), "{told}");
 }
 
 async fn run(agent: &mut Agent, command: &str) -> ToolExecutionStatus {

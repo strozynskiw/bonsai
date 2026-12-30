@@ -158,6 +158,23 @@ impl CommandAnalysis {
         self.opaque
     }
 
+    /// Whether a command in the request exists to remove files.
+    pub(crate) fn removes_files(&self) -> bool {
+        self.simple_commands.iter().any(|command| {
+            let has = |name: &str| command.arguments.iter().any(|word| word == name);
+            command
+                .arguments
+                .iter()
+                .map(|word| word.rsplit('/').next().unwrap_or(word))
+                .any(|word| match word {
+                    "rm" | "rmdir" | "unlink" | "shred" => true,
+                    "find" => has("-delete"),
+                    "git" => has("clean"),
+                    _ => false,
+                })
+        })
+    }
+
     pub(crate) fn variables(&self) -> &Variables {
         &self.variables
     }

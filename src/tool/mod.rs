@@ -1309,6 +1309,18 @@ pub trait Tool: Send + Sync {
     async fn runs_without_asking(&self, _args: &serde_json::Value) -> bool {
         false
     }
+    /// Ask once about calls at the front of `calls` that would each ask. The
+    /// answer covers only these calls. A tool that does not support it asks
+    /// about every call when it runs.
+    async fn ask_together(
+        &self,
+        _calls: &[serde_json::Value],
+        _origin: Option<&str>,
+        _cancellation: &CancellationToken,
+    ) {
+    }
+    /// Drop answers from [`Self::ask_together`] that no call has used yet.
+    fn withdraw_shared_answers(&self, _which: SharedAnswers) {}
     /// A command rewrite this tool guarantees before execution, if any.
     /// Used to classify verification evidence, never to authorize a command.
     fn verification_command_rewrite(&self, _command: &str) -> Option<String> {
@@ -1349,6 +1361,14 @@ pub struct ToolExecutionContext {
     timing: Option<SharedTimingLedger>,
     background_wakes: Option<Arc<crate::background_wake::BackgroundWakeCoordinator>>,
     started_by: StartedBy,
+}
+
+/// Which answers of a prompt for several calls no longer count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedAnswers {
+    /// Only what the user allowed, because an earlier call failed.
+    Approvals,
+    All,
 }
 
 /// Who asked for something to run.

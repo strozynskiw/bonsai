@@ -162,6 +162,14 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
                 kind: crate::interaction::SandboxEscalationKind::Family { .. },
                 ..
             }) if enter => Some(PromptDecision::AllowSimilar),
+            ModalKind::Detail(DetailModal::PermissionPrompt {
+                scope: crate::interaction::ApprovalScope::Group(_),
+                ..
+            }) if matches!(key.code, KeyCode::Char('o' | 'O'))
+                && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
+            {
+                Some(PromptDecision::AskSeparately)
+            }
             _ => None,
         };
         if let Some(decision) = suggested
@@ -1548,6 +1556,47 @@ mod tests {
     }
 
     #[test]
+    fn a_group_of_commands_has_no_lasting_answer() {
+        use crate::interaction::ApprovalScope;
+        let mut state = app();
+        let show = |scope| {
+            Some(ModalKind::Detail(DetailModal::PermissionPrompt {
+                scope,
+                request_id: 1,
+                command: "1. rm a\n2. rm b".into(),
+                origin: None,
+            }))
+        };
+        let press =
+            |state: &AppState, code| map_key(KeyEvent::new(code, KeyModifiers::NONE), state);
+        state.modal = show(ApprovalScope::Group(2));
+        for (code, expected) in [
+            (KeyCode::Char('a'), PromptDecision::AllowOnce),
+            (KeyCode::Enter, PromptDecision::AllowOnce),
+            (KeyCode::Char('o'), PromptDecision::AskSeparately),
+            (KeyCode::Char('d'), PromptDecision::Deny),
+            (KeyCode::Esc, PromptDecision::Deny),
+        ] {
+            assert!(
+                matches!(
+                    press(&state, code),
+                    KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision { decision, .. }))
+                        if decision == expected
+                ),
+                "{code:?}"
+            );
+        }
+        for key in "sSpPnN".chars() {
+            assert!(matches!(press(&state, KeyCode::Char(key)), KeyIntent::Noop));
+        }
+        state.modal = show(ApprovalScope::ExactCommand);
+        assert!(!matches!(
+            press(&state, KeyCode::Char('o')),
+            KeyIntent::Action(_)
+        ));
+    }
+
+    #[test]
     fn similar_commands_require_an_offered_family_and_deliberate_keypress() {
         use crate::interaction::ApprovalScope;
         let mut state = app();
@@ -1566,6 +1615,7 @@ mod tests {
             ApprovalScope::Files,
             ApprovalScope::FileRead,
             ApprovalScope::Once,
+            ApprovalScope::Group(2),
         ] {
             state.modal = show(scope);
             assert!(matches!(map_key(f, &state), KeyIntent::Noop));

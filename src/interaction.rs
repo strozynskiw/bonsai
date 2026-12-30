@@ -40,6 +40,8 @@ pub enum ApprovalScope {
     /// Showing exact credential files to the model.
     FileRead,
     Once,
+    /// Exactly these commands, once each. The number says how many are listed.
+    Group(usize),
     HttpsRead,
     /// The recommended answer covers this resource for the conversation.
     SuggestedHttpsRead,
@@ -58,7 +60,7 @@ impl ApprovalScope {
     }
 
     pub(crate) fn session(self) -> bool {
-        self != Self::Once
+        !matches!(self, Self::Once | Self::Group(_))
     }
 
     pub(crate) fn project(self) -> bool {
@@ -71,6 +73,7 @@ impl ApprovalScope {
     pub(crate) fn accepts(self, decision: &PermissionDecision) -> bool {
         match decision {
             PermissionDecision::AllowOnce | PermissionDecision::Deny => true,
+            PermissionDecision::AskSeparately => matches!(self, Self::Group(_)),
             PermissionDecision::AllowMatching => self.session(),
             PermissionDecision::AllowSimilar => self.family().is_some(),
             PermissionDecision::AllowForProject | PermissionDecision::DenyForProject => {
@@ -214,6 +217,8 @@ pub enum PermissionDecision {
     /// The symmetric counterpart to [`Self::AllowForProject`]; attacks the
     /// decision-fatigue trap of an approval prompt that only remembers "yes".
     DenyForProject,
+    /// Settle nothing yet and ask about each command of the group on its own.
+    AskSeparately,
     Deny,
 }
 
@@ -458,6 +463,7 @@ impl InteractionService {
                     ApprovalScope::Files => "file change",
                     ApprovalScope::FileRead => "credential file",
                     ApprovalScope::Once => "one-time approval",
+                    ApprovalScope::Group(_) => "group of commands",
                     ApprovalScope::ExactCommand => "permission",
                     ApprovalScope::CommandFamily(_) | ApprovalScope::SuggestedFamily(_) => {
                         "command with session variants"
@@ -814,6 +820,13 @@ impl InteractionService {
             })
             .ok()
             .flatten()
+    }
+
+    /// Report a refusal that an earlier prompt for several commands gave.
+    pub(crate) fn note_grouped_denial(request_id: u64, command: &str) {
+        crate::tool::record_tool_denial(request_id);
+        let subject = crate::redact::redact(command).chars().take(160).collect();
+        let _ = PERMISSION_DENIALS.try_with(|denials| denials.borrow_mut().user.push(subject));
     }
 
     async fn remove_pending(&self, request_id: u64) {

@@ -268,6 +268,10 @@ pub(super) fn permission_prompt(
             "Allow this action once?",
             "This action requires confirmation on every run.",
         ),
+        ApprovalScope::Group(_) => (
+            "Allow all of these commands once?",
+            "Only the commands listed here, in this order.",
+        ),
         ApprovalScope::SuggestedFamily(_) => (
             "Allow this command and similar variants?",
             "Enter covers variants here this session. A runs once. S/P/N stay exact.",

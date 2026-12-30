@@ -422,6 +422,10 @@ impl AuthorizationLedger {
         self
     }
 
+    pub(crate) fn has_reviewer(&self) -> bool {
+        self.reviewer.is_some()
+    }
+
     /// Let the reviewer look at a request the user is about to be asked about.
     /// `request` returns `None` when a hard limit keeps it for the user. Call
     /// this only once the request is known to need a prompt.
@@ -983,7 +987,9 @@ impl ActionPolicy {
                 record("deny", reason).await?;
                 anyhow::bail!("Permission denied by user for action: {}", plan.subject())
             }
-            PermissionDecision::Deny | PermissionDecision::AllowSimilar => {
+            PermissionDecision::Deny
+            | PermissionDecision::AllowSimilar
+            | PermissionDecision::AskSeparately => {
                 record("deny", "user denied").await?;
                 anyhow::bail!("Permission denied by user for action: {}", plan.subject())
             }

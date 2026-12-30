@@ -876,13 +876,59 @@ impl Agent {
             inspection_turn_index,
             launch_group_id: &launch_group_id,
         };
-        self.execute_batches(
-            planned_batches,
-            tool_decisions,
-            queued_messages,
-            &batch_context,
-        )
-        .await
+        let outcome = self
+            .execute_batches(
+                planned_batches,
+                tool_decisions,
+                queued_messages,
+                &batch_context,
+            )
+            .await;
+        // An answer belongs to the turn that asked.
+        self.withdraw_shared_answers(tool_registry, crate::tool::SharedAnswers::All);
+        outcome
+    }
+
+    fn withdraw_shared_answers(
+        &self,
+        tool_registry: &ToolRegistry,
+        which: crate::tool::SharedAnswers,
+    ) {
+        if let Some(bash) = tool_registry.get("bash") {
+            bash.withdraw_shared_answers(which);
+        }
+    }
+
+    /// Commands that are next and would each ask share one prompt. A command
+    /// further on waits, because its answer can depend on what runs before it.
+    async fn ask_together(
+        &self,
+        batch: &[ToolCall],
+        later: &std::collections::VecDeque<Vec<ToolCall>>,
+        tool_decisions: &ToolDecisions,
+        batch_context: &BatchContext<'_>,
+    ) {
+        let Some(bash) = batch_context.tool_registry.get("bash") else {
+            return;
+        };
+        // A hook could still change what runs.
+        if self.hooks.tool_may_rewrite(bash.hook_match_name()) {
+            return;
+        }
+        let calls = batch
+            .iter()
+            .chain(later.iter().flatten())
+            .take_while(|call| call.name == "bash" && tool_decisions.message_for(call).is_none())
+            .map_while(|call| serde_json::from_str(&call.arguments).ok())
+            .collect::<Vec<serde_json::Value>>();
+        if calls.len() > 1 {
+            bash.ask_together(
+                &calls,
+                self.tool_origin.as_deref(),
+                batch_context.cancellation_token,
+            )
+            .await;
+        }
     }
 
     async fn execute_batches(
@@ -943,6 +989,10 @@ impl Agent {
                     break;
                 }
             };
+            if !outcome.interrupted_mid_tools {
+                self.ask_together(&batch, &batches, &tool_decisions, batch_context)
+                    .await;
+            }
             // Reuse decisions were made before the first wave. A write in
             // this wave can invalidate a later full read or partial delta.
             let pending = if self.mutation_transcript.is_some() || !tool_decisions.reads.is_empty()
@@ -982,6 +1032,15 @@ impl Agent {
                     batch_context,
                 )
                 .await;
+            if results
+                .iter()
+                .any(|result| result.status != crate::output::ToolExecutionStatus::Succeeded)
+            {
+                self.withdraw_shared_answers(
+                    batch_context.tool_registry,
+                    crate::tool::SharedAnswers::Approvals,
+                );
+            }
             let batch_wait_reason = self
                 .apply_batch_results(
                     results,

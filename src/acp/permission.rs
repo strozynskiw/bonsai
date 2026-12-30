@@ -19,6 +19,7 @@ use crate::interaction::{
 pub(crate) const ALLOW_ONCE: &str = "allow_once";
 pub(crate) const ALLOW_SESSION: &str = "allow_session";
 const ALLOW_SIMILAR: &str = "allow_similar";
+const ASK_SEPARATELY: &str = "ask_separately";
 pub(crate) const REJECT: &str = "reject";
 const CHOICE_PREFIX: &str = "choice_";
 
@@ -60,6 +61,21 @@ pub(crate) fn options(request: &InteractionRequest) -> Option<Vec<PermissionOpti
             }
             if !scope.session() {
                 options.remove(1);
+            }
+            if let ApprovalScope::Group(count) = scope {
+                options = vec![
+                    PermissionOption::new(
+                        ALLOW_ONCE,
+                        format!("Allow all {count} once"),
+                        PermissionOptionKind::AllowOnce,
+                    ),
+                    PermissionOption::new(
+                        ASK_SEPARATELY,
+                        "Decide one by one",
+                        PermissionOptionKind::RejectOnce,
+                    ),
+                    PermissionOption::new(REJECT, "Reject all", PermissionOptionKind::RejectOnce),
+                ];
             }
             Some(options)
         }
@@ -217,6 +233,12 @@ pub(crate) fn outcome(
             ..
         } if selected == ALLOW_SIMILAR => {
             InteractionOutcome::Permission(PermissionDecision::AllowSimilar)
+        }
+        InteractionRequest::Permission {
+            scope: ApprovalScope::Group(_),
+            ..
+        } if selected == ASK_SEPARATELY => {
+            InteractionOutcome::Permission(PermissionDecision::AskSeparately)
         }
         InteractionRequest::Permission { .. }
         | InteractionRequest::WebDomain { .. }
@@ -452,6 +474,29 @@ mod tests {
         };
         assert_eq!(options(&request).unwrap().len(), 2);
         assert!(is_denial(&outcome(&request, Some(&select(ALLOW_SESSION)))));
+    }
+
+    #[test]
+    fn a_group_offers_all_none_or_one_by_one_and_nothing_lasting() {
+        let request = InteractionRequest::Permission {
+            request_id: 1,
+            command: "1. rm a\n2. rm b".into(),
+            origin: None,
+            scope: ApprovalScope::Group(2),
+        };
+        let offered = options(&request).unwrap();
+        let ids: Vec<_> = offered.iter().map(|o| o.option_id.0.as_ref()).collect();
+        assert_eq!(ids, [ALLOW_ONCE, ASK_SEPARATELY, REJECT]);
+        assert!(matches!(
+            outcome(&request, Some(&select(ASK_SEPARATELY))),
+            InteractionOutcome::Permission(PermissionDecision::AskSeparately)
+        ));
+        assert!(is_denial(&outcome(&request, Some(&select(ALLOW_SESSION)))));
+        assert!(is_denial(&outcome(&request, None)));
+        // Nothing else understands this answer.
+        for other in all_requests() {
+            assert!(is_denial(&outcome(&other, Some(&select(ASK_SEPARATELY)))));
+        }
     }
 
     fn is_denial(outcome: &InteractionOutcome) -> bool {

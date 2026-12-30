@@ -149,6 +149,11 @@ pub(super) fn permission_hints(
         ],
         ApprovalScope::CommandFamily(_) => APPROVAL_FAMILY,
         ApprovalScope::Once => APPROVAL_ONCE,
+        ApprovalScope::Group(_) => &[
+            ("A/Enter", "all once"),
+            ("O", "one by one"),
+            ("D/Esc", "deny all"),
+        ],
         _ => approval_hints(scope.project()),
     }
 }

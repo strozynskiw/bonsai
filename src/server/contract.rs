@@ -56,6 +56,8 @@ pub(crate) fn interaction(request: &R) -> Value {
                 &permissions
             } else if scope.session() {
                 &["allow_once", "allow_matching", "deny"]
+            } else if matches!(scope, crate::interaction::ApprovalScope::Group(_)) {
+                &["allow_once", "ask_separately", "deny"]
             } else {
                 &["allow_once", "deny"]
             };
@@ -68,6 +70,10 @@ pub(crate) fn interaction(request: &R) -> Value {
                 ApprovalScope::Files => request["scope"] = json!("files"),
                 ApprovalScope::FileRead => request["scope"] = json!("file_read"),
                 ApprovalScope::Once => request["scope"] = json!("once"),
+                ApprovalScope::Group(count) => {
+                    request["scope"] = json!("group");
+                    request["count"] = json!(count);
+                }
                 ApprovalScope::CommandFamily(detail) | ApprovalScope::SuggestedFamily(detail) => {
                     request["scope"] = json!("command_family");
                     request["family"] = json!(detail);
@@ -172,6 +178,7 @@ impl Answer {
                 "allow_similar" => P::AllowSimilar,
                 "allow_for_project" => P::AllowForProject,
                 "deny_for_project" => P::DenyForProject,
+                "ask_separately" => P::AskSeparately,
                 "deny" => P::Deny,
                 _ => anyhow::bail!("Invalid decision"),
             }),
@@ -723,6 +730,35 @@ pub(crate) mod tests {
         ] {
             assert!(!scope.accepts(&P::AllowSimilar));
         }
+    }
+
+    #[test]
+    fn a_group_advertises_no_lasting_decision() {
+        use crate::interaction::ApprovalScope;
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../docs/server-contract.json")).unwrap();
+        let scope = ApprovalScope::Group(2);
+        let wire = interaction(&R::Permission {
+            scope,
+            request_id: 9,
+            command: "1. git push origin main\n2. rm -r old\n\nIf one fails, the rest ask again."
+                .into(),
+            origin: None,
+        });
+        assert_eq!(wire, fixture["group_prompt"]);
+        for decision in wire["decisions"].as_array().unwrap() {
+            let answer = Answer::Permission {
+                decision: decision.as_str().unwrap().into(),
+            };
+            let O::Permission(answer) = answer.outcome().unwrap() else {
+                panic!("not a permission answer");
+            };
+            assert!(scope.accepts(&answer));
+        }
+        for answer in [P::AllowMatching, P::AllowForProject, P::DenyForProject] {
+            assert!(!scope.accepts(&answer));
+        }
+        assert!(!ApprovalScope::Once.accepts(&P::AskSeparately));
     }
 
     #[test]

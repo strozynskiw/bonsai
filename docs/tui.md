@@ -468,8 +468,10 @@ For a file change, `A` or `Enter` allows once and `D` or `Esc` denies.
 Where available, `S` grants session access. `P` and `N` open a second
 decision to save a project allow or deny rule. Press `Y` to save the rule
 or `Esc` to return undecided. Some command prompts offer a different
-scope for `Enter`. Check the prompt before accepting. A sandbox escape
-has no project option. If an approval is hidden by a resize, restore at
+scope for `Enter`. Check the prompt before accepting. When the agent is
+about to run several commands that would each ask, one prompt lists them:
+`A` or `Enter` allows all of them once, `O` asks one by one and `D` or `Esc`
+denies all. A sandbox escape has no project option. If an approval is hidden by a resize, restore at
 least 40 columns and 10 rows to approve.
 
 In the model picker, `←/→` switch the provider/model/reasoning panes, typing

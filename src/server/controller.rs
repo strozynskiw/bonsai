@@ -2402,7 +2402,11 @@ fn validate_answer(request: &InteractionRequest, answer: &InteractionOutcome) ->
             | InteractionRequest::ExtensionTool { .. }
             | InteractionRequest::HookTrust { .. },
             InteractionOutcome::Permission(answer),
-        ) => !matches!(answer, crate::interaction::PermissionDecision::AllowSimilar),
+        ) => !matches!(
+            answer,
+            crate::interaction::PermissionDecision::AllowSimilar
+                | crate::interaction::PermissionDecision::AskSeparately
+        ),
         _ => false,
     };
     anyhow::ensure!(valid, "Response does not match interaction");

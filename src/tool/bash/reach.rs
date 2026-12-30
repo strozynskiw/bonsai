@@ -489,35 +489,67 @@ impl Walk<'_> {
         Some(self.resolve(path.parent()?)?.join(name))
     }
 
-    /// Follow every link in `path`, also when its end does not exist yet.
-    /// Returns `None` when the links go round in a circle.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        let mut resolved = PathBuf::new();
-        let mut pending: Vec<OsString> = Vec::new();
-        push_components(&mut pending, &mut resolved, path);
-        let mut links = 0;
-        while let Some(part) = pending.pop() {
-            if part == ".." {
-                resolved.pop();
-                continue;
-            }
-            resolved.push(&part);
-            let planned = self
-                .planned_links
-                .iter()
-                .find(|(link, _)| *link == resolved)
-                .map(|(_, target)| target.clone());
-            if let Some(target) = planned.or_else(|| std::fs::read_link(&resolved).ok()) {
-                links += 1;
-                if links > MAX_LINKS {
-                    return None;
-                }
-                resolved.pop();
-                push_components(&mut pending, &mut resolved, &target);
-            }
-        }
-        Some(resolved)
+        follow_links(path, &self.planned_links)
     }
+}
+
+/// Where every word of the command would lead as a path right now, also below
+/// every other word, as after a `cd`. Equal answers mean that no link changed.
+pub(super) fn destinations(
+    analysis: &CommandAnalysis,
+    command: &str,
+    cwd: &Path,
+) -> Vec<Option<PathBuf>> {
+    // Splitting the text as well finds redirect targets and `--name=path`.
+    let mut words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || "'\"`=;&|<>(){}".contains(c))
+        .collect();
+    words.extend(
+        analysis
+            .simple_commands()
+            .iter()
+            .flat_map(|simple| simple.arguments.iter().map(String::as_str)),
+    );
+    words.retain(|word| !word.is_empty());
+    words.sort_unstable();
+    words.dedup();
+    let mut bases = vec![cwd.to_path_buf()];
+    bases.extend(words.iter().map(|word| cwd.join(word)));
+    bases
+        .iter()
+        .flat_map(|base| words.iter().map(move |word| base.join(word)))
+        .map(|path| follow_links(&path, &[]))
+        .collect()
+}
+
+/// Follow every link in `path`, also when its end does not exist yet.
+/// Returns `None` when the links go round in a circle.
+fn follow_links(path: &Path, planned_links: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
+    let mut resolved = PathBuf::new();
+    let mut pending: Vec<OsString> = Vec::new();
+    push_components(&mut pending, &mut resolved, path);
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        if part == ".." {
+            resolved.pop();
+            continue;
+        }
+        resolved.push(&part);
+        let planned = planned_links
+            .iter()
+            .find(|(link, _)| *link == resolved)
+            .map(|(_, target)| target.clone());
+        if let Some(target) = planned.or_else(|| std::fs::read_link(&resolved).ok()) {
+            links += 1;
+            if links > MAX_LINKS {
+                return None;
+            }
+            resolved.pop();
+            push_components(&mut pending, &mut resolved, &target);
+        }
+    }
+    Some(resolved)
 }
 
 /// Queue the parts of `path`, last one first. An absolute path starts over.

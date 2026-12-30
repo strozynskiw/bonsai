@@ -1459,6 +1459,7 @@ const DECISION_LABELS = {
   allow_for_project: 'Always in this project',
   allow_for_session: 'For this session',
   deny_for_project: 'Never in this project',
+  ask_separately: 'Decide one by one',
   deny: 'Deny',
 };
 
@@ -1470,6 +1471,7 @@ const DECISION_DONE = {
   allow_for_project: 'Allowed in this project',
   allow_for_session: 'Allowed for this session',
   deny_for_project: 'Denied in this project',
+  ask_separately: 'Deciding one by one',
   deny: 'Denied',
 };
 
@@ -1608,6 +1610,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
       const once = decision === 'allow_once';
       const style = decision === recommended ? 'primary' : decision.startsWith('deny') ? 'quiet' : '';
       let label = DECISION_LABELS[decision];
+      if (request.scope === 'group') label = { allow_once: `Allow all ${request.count} once`, deny: 'Deny all' }[decision] ?? label;
       if (decision === 'allow_matching' && similar) label = 'This exact command this session';
       if (kind === 'sandbox' && request.similar_access) {
         if (decision === 'allow_similar') label = request.similar_access === 'network'
@@ -1672,6 +1675,7 @@ function promptTitle(request) {
   if (request.scope === 'files') return 'Allow these file changes?';
   if (request.scope === 'file_read') return 'Show this credential file to the model?';
   if (request.scope === 'once') return 'Allow this action once?';
+  if (request.scope === 'group') return `Allow these ${request.count} commands once?`;
   const action = request.kind === 'permission' ? toolAction(request.command) : null;
   if (action) {
     if (FILE_TOOLS.has(action.tool)) return `${action.tool === 'delete' ? 'Delete' : 'Change'} ${action.target.split('/').pop()}?`;
@@ -1724,6 +1728,7 @@ function promptDetail(request) {
       if (request.scope === 'https_read') { parts.push('Session covers this resource only'); break; }
       if (request.scope === 'files') { parts.push('Only the listed targets and effects'); break; }
       if (request.scope === 'file_read') { parts.push('Only this file'); break; }
+      if (request.scope === 'group') { parts.push('Only the listed commands, in this order'); break; }
       if (request.scope === 'once') {
         if (!/\nAlways ask · .+$/.test(request.command)) parts.push('Asks every time');
         break;

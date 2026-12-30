@@ -10,6 +10,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::background::BackgroundTaskRegistry;
 use crate::interaction::{InteractionService, SandboxAccess};
@@ -47,6 +48,7 @@ mod process;
 use process::{CommandResult, CommandRunSpec, CommandSummary, ProcessAccess, compact_summary_line};
 
 mod family;
+mod group;
 mod http_read;
 pub(in crate::tool) mod loopback;
 mod pipeline;
@@ -123,6 +125,8 @@ pub struct BashTool {
     /// Commands whose confined run failed with a sandbox-shaped denial; lifts
     /// the decline-unnecessary-escape shortcut so a retry can reach the prompt.
     pub(in crate::tool::bash) confined_failures: Arc<ConfinedFailures>,
+    /// Answers from one prompt for several commands.
+    group_answers: Arc<group::GroupAnswers>,
     pub(in crate::tool::bash) hooks: Arc<crate::hooks::HookEngine>,
     pub(in crate::tool::bash) authorization_ledger: AuthorizationLedger,
     pub(in crate::tool::bash) capability: BashCapability,
@@ -370,6 +374,7 @@ impl BashTool {
             sandbox,
             output_budget: BashOutputBudget::normal(),
             confined_failures: Arc::new(ConfinedFailures::default()),
+            group_answers: Arc::default(),
             hooks,
             authorization_ledger,
             capability: BashCapability::Coding,
@@ -403,6 +408,8 @@ impl BashTool {
             sandbox: self.sandbox.clone(),
             output_budget,
             confined_failures: self.confined_failures.clone(),
+            // Another agent never uses up answers given to this one.
+            group_answers: Arc::default(),
             hooks: self.hooks.clone(),
             authorization_ledger: self.authorization_ledger.clone(),
             capability: self.capability,
@@ -775,6 +782,19 @@ impl Tool for BashTool {
             && !prepared.escape_sandbox
             && prepared.planning_command.is_none()
             && self.command_runs_without_asking(&prepared)
+    }
+
+    async fn ask_together(
+        &self,
+        calls: &[serde_json::Value],
+        origin: Option<&str>,
+        cancellation: &CancellationToken,
+    ) {
+        self.ask_about_group(calls, origin, cancellation).await;
+    }
+
+    fn withdraw_shared_answers(&self, which: crate::tool::SharedAnswers) {
+        self.group_answers.withdraw(which);
     }
 }
 

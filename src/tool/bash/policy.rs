@@ -10,6 +10,7 @@ use anyhow::Result;
 
 use super::BashTool;
 use super::command::{CommandAnalysis, analyze_command};
+use super::group::GroupAnswer;
 use super::planning::{PlanningCommand, PlanningCommandKind};
 use super::reach::{Reach, reach};
 use super::scratch::with_new_folders;
@@ -218,6 +219,7 @@ pub(super) fn emit_hook_warnings(context: Option<&ToolExecutionContext>, warning
 }
 
 /// Keep the permission decision bound to the exact command and directory it covers.
+#[derive(Clone, Copy)]
 struct PromptContext<'a> {
     cwd: &'a Path,
     command: &'a str,
@@ -235,9 +237,72 @@ struct PromptContext<'a> {
 
 /// How risky a command is where it would run.
 #[derive(Debug, Clone, Copy)]
-struct Rating {
-    tier: RiskTier,
+pub(super) struct Rating {
+    pub(super) tier: RiskTier,
+    pub(super) reach: Option<Reach>,
+}
+
+/// A command with the reason why it needs approval below it.
+pub(super) fn explained(
+    command: &str,
+    analysis: &CommandAnalysis,
+    rated: Rating,
+    confinement: Confinement,
+    remedy: Option<&'static str>,
+) -> String {
+    if rated.tier == RiskTier::Destructive {
+        let segments = super::command::split_command_segments(command);
+        let detail = segments
+            .iter()
+            .enumerate()
+            .find(|(_, part)| {
+                confinement.segment_tier(part) == RiskTier::Destructive
+                    || arguments_tier(analysis, part) == Some(RiskTier::Destructive)
+            })
+            .map_or_else(
+                || {
+                    crate::tool::risk::floor_reason(analysis, analysis.permission_command())
+                        .to_owned()
+                },
+                |(idx, part)| {
+                    format!(
+                        "segment {} · {}",
+                        idx + 1,
+                        crate::tool::risk::floor_reason(analysis, part)
+                    )
+                },
+            );
+        let remedy = remedy.map(|r| format!(" · {r}")).unwrap_or_default();
+        format!("{command}\nAlways ask · {detail}{remedy}")
+    } else if let Some(reach) = rated.reach {
+        format!("{command}\nNeeds approval · {}", reach.reason())
+    } else {
+        command.to_owned()
+    }
+}
+
+/// Tell the model what to do instead. Without this it often tries to get the
+/// same effect with another command.
+fn refused(
+    refusal: String,
+    analysis: &CommandAnalysis,
+    confinement: Confinement,
     reach: Option<Reach>,
+) -> anyhow::Error {
+    // The offline sandbox lets a command work in a temp folder it made.
+    let scratch = confinement == Confinement::Offline;
+    let advice = if analysis.removes_files() {
+        if scratch {
+            "Leave these files in place and do not remove them another way. Finish the other work and name them in your final answer. Next time, test in a folder from tmp=$(mktemp -d): the same command may remove it."
+        } else {
+            "Leave these files in place and do not remove them another way. Finish the other work and name them in your final answer."
+        }
+    } else if matches!(reach, Some(Reach::RunsOutside | Reach::WritesOutside)) && scratch {
+        "Work inside the project, or in a folder that the same command makes with tmp=$(mktemp -d)."
+    } else {
+        "Do not get the same effect another way. If a narrower command does the job without approval, use it. Otherwise finish the other work and name this step in your final answer."
+    };
+    anyhow::anyhow!("{refusal}\n{advice}")
 }
 
 fn rated_gate(
@@ -262,15 +327,15 @@ fn rated_gate(
 }
 
 /// What the rules and the autonomy level say about one command.
-struct Judgement {
-    plan: ActionPlan,
-    permission: PermissionMatch,
-    level: ApprovalLevel,
-    confinement: Confinement,
-    reach: Option<Reach>,
-    remedy: Option<&'static str>,
-    reviewable: bool,
-    verdict: GateVerdict,
+pub(super) struct Judgement {
+    pub(super) plan: ActionPlan,
+    pub(super) permission: PermissionMatch,
+    pub(super) level: ApprovalLevel,
+    pub(super) confinement: Confinement,
+    pub(super) reach: Option<Reach>,
+    pub(super) remedy: Option<&'static str>,
+    pub(super) reviewable: bool,
+    pub(super) verdict: GateVerdict,
 }
 
 /// Added to the reason on an always-ask card when only the open network asks.
@@ -352,7 +417,7 @@ impl BashTool {
     }
 
     /// Decide about a command without asking anyone or recording anything.
-    fn judge_command(
+    pub(super) fn judge_command(
         &self,
         cwd: &Path,
         command: &str,
@@ -659,6 +724,21 @@ impl BashTool {
             remedy,
             reviewable,
         } = prompt;
+        let rated = Rating {
+            tier: plan.tier(),
+            reach,
+        };
+        let grouped =
+            self.group_answers
+                .take(&self.group_key(cwd, command), rated, confinement, || {
+                    super::reach::destinations(analysis, command, cwd)
+                });
+        if let Some(answer) = grouped {
+            return self
+                .settle_grouped(prompt, analysis, answer)
+                .await
+                .map(|()| CommandDecision::Standard(EscapeApproval::None));
+        }
         let review = self
             .authorization_ledger
             .review(&self.interaction, || {
@@ -670,35 +750,7 @@ impl BashTool {
                     .flatten()
             })
             .await;
-        let mut request_command = if plan.tier() == RiskTier::Destructive {
-            let segments = super::command::split_command_segments(command);
-            let detail = segments
-                .iter()
-                .enumerate()
-                .find(|(_, part)| {
-                    confinement.segment_tier(part) == RiskTier::Destructive
-                        || arguments_tier(analysis, part) == Some(RiskTier::Destructive)
-                })
-                .map_or_else(
-                    || {
-                        crate::tool::risk::floor_reason(analysis, analysis.permission_command())
-                            .to_owned()
-                    },
-                    |(idx, part)| {
-                        format!(
-                            "segment {} · {}",
-                            idx + 1,
-                            crate::tool::risk::floor_reason(analysis, part)
-                        )
-                    },
-                );
-            let remedy = remedy.map(|r| format!(" · {r}")).unwrap_or_default();
-            format!("{command}\nAlways ask · {detail}{remedy}")
-        } else if let Some(reach) = reach {
-            format!("{command}\nNeeds approval · {}", reach.reason())
-        } else {
-            command.to_owned()
-        };
+        let mut request_command = explained(command, analysis, rated, confinement, remedy);
         review.explain(&mut request_command);
         let scope = if crate::tool::repair_scope::active() {
             request_command.insert_str(0, "PR repair · this command could change other files\n");
@@ -798,9 +850,44 @@ impl BashTool {
             )
             .await?;
         match answer.refusal(command) {
-            Some(refusal) => Err(anyhow::anyhow!(refusal)),
+            Some(refusal) => Err(refused(refusal, analysis, confinement, reach)),
             None => Ok(CommandDecision::Standard(EscapeApproval::None)),
         }
+    }
+
+    /// Carry out what the user said about this command in a prompt for several.
+    async fn settle_grouped(
+        &self,
+        prompt: PromptContext<'_>,
+        analysis: &CommandAnalysis,
+        answer: GroupAnswer,
+    ) -> Result<()> {
+        let PromptContext {
+            cwd,
+            command,
+            plan,
+            permission,
+            level,
+            ..
+        } = prompt;
+        let (decision, reason) = match answer {
+            GroupAnswer::Allowed => {
+                self.ensure_not_denied(cwd, command, analysis)?;
+                ("allow", "user allowed once with other commands")
+            }
+            GroupAnswer::Denied { request_id } => {
+                crate::interaction::InteractionService::note_grouped_denial(request_id, command);
+                ("deny", "user denied with other commands")
+            }
+        };
+        self.authorization_ledger
+            .record(plan, permission, level, decision, reason)
+            .await?;
+        if answer == GroupAnswer::Allowed {
+            return Ok(());
+        }
+        let refusal = PermissionAnswer::Deny.refusal(command).unwrap_or_default();
+        Err(refused(refusal, analysis, prompt.confinement, prompt.reach))
     }
 
     pub(super) fn ensure_not_denied(
@@ -908,7 +995,12 @@ impl BashTool {
                     .await?;
                 Ok(approval)
             }
-            None => Err(anyhow::anyhow!(answer.refusal(command).unwrap_or_default())),
+            None => Err(refused(
+                answer.refusal(command).unwrap_or_default(),
+                analysis,
+                prompt.confinement,
+                prompt.reach,
+            )),
         }
     }
 
@@ -1032,7 +1124,14 @@ impl BashTool {
         self.authorization_ledger
             .record(&plan, permission, level, decision, reason)
             .await?;
-        answer.sandbox_result(command)
+        answer.sandbox_result(command).map_err(|refusal| {
+            refused(
+                refusal.to_string(),
+                &prepared.analysis,
+                Confinement::Open,
+                None,
+            )
+        })
     }
 
     async fn check_sandbox_family(
@@ -1124,6 +1223,7 @@ impl PermissionAnswer {
                 PermissionDecision::AllowForProject => Self::Project,
                 PermissionDecision::DenyForProject => Self::DenyProject,
                 PermissionDecision::Deny => Self::Deny,
+                PermissionDecision::AskSeparately => Self::Unexpected,
             },
             Err(InteractionStatus::Noninteractive) => Self::Unavailable,
             Err(InteractionStatus::Cancelled) => Self::Cancelled,

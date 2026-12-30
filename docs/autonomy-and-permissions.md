@@ -251,6 +251,30 @@ covers both decisions. Only one-time approval is available when the command
 requires a destructive confirmation. Lift a `Never` rule
 the same way as any other: `/permissions remove <id>`.
 
+### Several commands in a row
+
+When the next two to five commands of a turn would each ask, one prompt lists
+them all with the reason for each. **A** or Enter allows exactly these commands
+once each, **O** asks about them one by one, and **D** or Esc refuses all of
+them. There is no session or project choice.
+
+Each command is judged again right before it runs. It asks on its own if its
+risk, its target, the rules, the sandbox, the autonomy level or the
+conversation changed. A deny rule still wins. If one command fails, the rest
+ask again. Unused answers end with the turn.
+
+A command that comes after other work is not asked about early, because the
+result of that work can matter. Long commands, sandbox escapes, interactive
+commands, web reads and requests for the approval reviewer keep their own
+prompts. So do commands whose similar variants Enter would allow.
+
+### After a refusal
+
+A refused command returns a next step to the agent along with the refusal: do
+not get the same effect another way, finish the other work, and name the open
+step in the final answer. For removals in the offline sandbox it also points to
+a temp folder made with `mktemp -d`.
+
 ### Similar commands
 
 The autonomy threshold runs first. Commands that already qualify run without

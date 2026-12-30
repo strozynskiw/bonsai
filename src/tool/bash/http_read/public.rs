@@ -36,6 +36,11 @@ enum Operation {
     Cargo(cargo::Fetch),
 }
 
+/// Whether the command is a lookup on a public developer service.
+pub(super) async fn is_public_request(command: &str, cwd: &Path) -> bool {
+    Operation::request(command, cwd).await.is_some()
+}
+
 impl Operation {
     // The first stage supplies data. Never compose an operation that
     // updates the workspace or a cache with an automatic filter grant.
