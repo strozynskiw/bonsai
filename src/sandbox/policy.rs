@@ -69,18 +69,9 @@ fn external_git_common_dir(project_root: &Path) -> Option<PathBuf> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let path = Path::new(text.trim());
-    if path.as_os_str().is_empty() {
-        return None;
-    }
-    // rev-parse prints a relative path (".git") when the common dir is inside
-    // the directory it ran in; anchor it to the project root either way.
-    Some(if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        project_root.join(path)
-    })
+    let path = crate::util::git::path_record(&output.stdout).ok()?;
+    // Git can report a relative path such as ".git" inside a checkout.
+    Some(project_root.join(path))
 }
 
 /// Shared dependency stores that remain writable by design. Cargo and Go mix
@@ -319,6 +310,26 @@ mod tests {
                 .iter()
                 .any(|root| worktree_canonical.starts_with(root))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn separate_git_directory_keeps_exact_path_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = base.join("project");
+        let git_dir = base.join("metadata ");
+        std::fs::create_dir(&project).unwrap();
+        git(
+            &project,
+            &[
+                "init",
+                "--quiet",
+                "--separate-git-dir",
+                git_dir.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(external_git_common_dir(&project), Some(git_dir));
     }
 
     #[test]

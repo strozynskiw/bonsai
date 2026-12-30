@@ -46,16 +46,24 @@ pub(crate) async fn optional_git_stdout(
     }
 }
 
-// Git appends one LF. All other whitespace, including earlier newlines,
-// belongs to the path and may distinguish it from a neighboring checkout.
-async fn rev_parse_path(path: &Path, flag: &str) -> Result<PathBuf> {
-    let bytes = run_git_bytes(path, ["rev-parse", flag].map(OsString::from), &[]).await?;
-    let output = std::str::from_utf8(&bytes).context("Git returned a non-UTF-8 path")?;
+/// Parse Git output containing one path, followed by its LF delimiter.
+/// Other whitespace can distinguish it from a neighboring checkout.
+///
+/// # Errors
+///
+/// Returns an error for an empty, unterminated or non-UTF-8 path.
+pub(crate) fn path_record(bytes: &[u8]) -> Result<&Path> {
+    let output = std::str::from_utf8(bytes).context("Git returned a non-UTF-8 path")?;
     let name = output
         .strip_suffix('\n')
         .filter(|name| !name.is_empty())
         .context("Git returned an invalid path")?;
-    Ok(PathBuf::from(name))
+    Ok(Path::new(name))
+}
+
+async fn rev_parse_path(path: &Path, flag: &str) -> Result<PathBuf> {
+    let bytes = run_git_bytes(path, ["rev-parse", flag].map(OsString::from), &[]).await?;
+    path_record(&bytes).map(Path::to_owned)
 }
 
 /// The root of the checkout containing `path`.

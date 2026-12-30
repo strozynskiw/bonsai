@@ -354,10 +354,10 @@ fn git_fingerprint(root: &Path) -> GitFingerprint {
     let Ok(output) = output else {
         return empty_git_fingerprint(false);
     };
-    let lines = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let Ok(text) = std::str::from_utf8(&output.stdout) else {
+        return empty_git_fingerprint(false);
+    };
+    let lines = text.split_terminator('\n').collect::<Vec<_>>();
     if lines.len() < 2 {
         let not_a_repository = String::from_utf8_lossy(&output.stderr)
             .contains("fatal: not a git repository")
@@ -369,15 +369,18 @@ fn git_fingerprint(root: &Path) -> GitFingerprint {
     let unborn = !output.status.success()
         && lines.len() == 2
         && String::from_utf8_lossy(&output.stderr).contains("fatal: Needed a single revision");
-    if !output.status.success() && !unborn {
+    let committed = output.status.success() && lines.len() == 3;
+    // A newline in a path makes these records ambiguous. Inspect the
+    // requested file again instead of reusing a guess about its absence.
+    if !text.ends_with('\n') || !(unborn || committed) {
         return empty_git_fingerprint(false);
     }
     let state_digest = git_worktree_state_digest(root);
     GitFingerprint {
-        usable: state_digest.is_some() && (unborn || lines.len() >= 3),
+        usable: state_digest.is_some(),
         worktree: lines.first().map(PathBuf::from),
         git_dir: lines.get(1).map(PathBuf::from),
-        head: lines.get(2).cloned(),
+        head: lines.get(2).map(|oid| (*oid).to_owned()),
         state_digest,
     }
 }
@@ -681,6 +684,29 @@ mod tests {
         miss(&cache, "missing.md");
         assert!(cache.reused_missing("missing.md", false).is_some());
         assert!(!project.path().join("fsmonitor-ran").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_fingerprint_requires_exact_path_records() {
+        let home = TempDir::new().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        for name in ["project\r", "project\ntwo"] {
+            let path = base.join(name);
+            std::fs::create_dir(&path).unwrap();
+            git(&path, &["init"]);
+            git(&path, &["config", "user.email", "test@example.com"]);
+            git(&path, &["config", "user.name", "Test"]);
+            git(&path, &["commit", "--allow-empty", "-m", "init"]);
+            let fingerprint = git_fingerprint(&path);
+            if name.contains('\n') {
+                assert!(!fingerprint.usable);
+            } else {
+                assert!(fingerprint.usable);
+                assert_eq!(fingerprint.worktree.as_deref(), Some(path.as_path()));
+                assert_eq!(fingerprint.git_dir, Some(path.join(".git")));
+            }
+        }
     }
 
     #[test]
