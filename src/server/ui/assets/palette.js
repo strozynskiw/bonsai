@@ -98,7 +98,7 @@ export function buildCommands(ctx, act) {
   if (s && act.openPlan) {
     add('plan-open', 'Plan', 'Open plan canvas', act.openPlan, s.hasPlan ? '' : 'no plan yet', 'plan document outline');
     if (s.canSavePlan && act.savePlan) add('plan-save', 'Plan', 'Save plan', act.savePlan, 'freeze this revision', 'library snapshot keep');
-    if (!s.readOnly && !s.running && act.setMode) {
+    if (!s.readOnly && !s.running && !s.stopping && act.setMode) {
       if (s.mode === 'planning') {
         add('mode-coding', 'Plan', 'Switch to the coding agent', () => act.setMode('coding'), 'keeps the conversation', 'code mode persona');
       } else {

@@ -264,7 +264,8 @@ export function createConsole({
       dom.runProgress.textContent = detail;
       dom.runSummary.title = [status, detail].filter(Boolean).join(' · ');
     }
-    dom.message.placeholder = running ? 'Queue a reply…' : compacting ? 'Wait until the conversation is compacted…' : 'Reply, @file, /command';
+    dom.message.placeholder = running ? 'Queue a reply…' : compacting ? 'Wait until the conversation is compacted…'
+      : s?.mode === 'planning' ? 'Plan, @file, /command' : 'Reply, @file, /command';
     if (state.confirmStop && (state.confirmStop !== s?.runId || !running || state.settings ||
         state.library || state.link === 'reconnecting')) dom.confirm.close();
     const offline = state.link === 'reconnecting';
@@ -318,8 +319,6 @@ export function createConsole({
       dom.send.title = running ? 'Queue for the next turn (Enter)' : 'Enter to send · Shift+Enter for a new line';
     }
     dom.message.disabled = !s || state.readOnly;
-    dom.chatMode.value = s?.mode ?? 'coding';
-    dom.chatMode.disabled = !s || busy || state.readOnly || rewindBlocked || offline;
     resizeMessageInput(dom.message);
     drafts.restoreScroll();
     if (!state.hintLocked) {

@@ -1007,12 +1007,6 @@ export function createWorkspace({ state, dom, $ }) {
       if (state.reviewing) views.closeReview();
       else if (state.planning) views.closePlan();
     });
-    dom.chatMode.addEventListener('change', () => {
-      views.setMode(dom.chatMode.value).catch(e => {
-        setConn(`Could not switch: ${e.code ?? e.message}`);
-        schedule();
-      });
-    });
     dom.savedPlans.onclick = () => {
       panels.close(false);
       views.openPlans();

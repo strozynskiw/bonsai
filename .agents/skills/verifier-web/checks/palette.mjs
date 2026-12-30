@@ -430,3 +430,24 @@ for (const session of [null, { id: 2, running: true, readOnly: true }]) {
   assert.match(strayCommand('/model', null), /once a chat is open/);
   for (const text of ['/etc/hosts', '/modle please', 'model', '/']) assert.equal(strayCommand(text, available), null, text);
 }
+
+// Both agent switches remain in the palette, with the same run guard as before.
+{
+  const { readFileSync } = await import('node:fs');
+  const html = readFileSync(dir + '/index.html', 'utf8');
+  const composer = html.match(/<form\b[^>]*\bid=["']?composer\b[\s\S]+?<\/form>/)?.[0];
+  assert.ok(composer, 'the normal composer is present');
+  assert.match(composer, /\bid=["']?model\b/);
+  assert.match(composer, /\bid=["']?mode\b/);
+  assert.doesNotMatch(composer, /\bid=["']?chat-mode\b/, 'agent mode uses the command palette');
+
+  const base = { id: 2, running: false, readOnly: false, stopping: false };
+  for (const [from, to] of [['coding', 'planning'], ['planning', 'coding']]) {
+    const commands = (state) => buildCommands(ctx({ ...base, mode: from, ...state }), act);
+    commands({}).find((c) => c.id === 'mode-' + to).run();
+    assert.deepEqual(calls.at(-1), ['setMode', to]);
+    for (const blocked of [{ running: true }, { readOnly: true }, { stopping: true }]) {
+      assert.ok(!commands(blocked).some((c) => c.id.startsWith('mode-')));
+    }
+  }
+}

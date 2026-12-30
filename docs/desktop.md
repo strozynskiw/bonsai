@@ -255,6 +255,12 @@ overrides follow the folder path, even if another project has the same
 name. They apply to new chats. Existing sessions and selections you
 already made in a draft keep their settings.
 
+In an idle chat, open the command palette with **⌘K** or **Ctrl+K**.
+On a phone, choose **⋯ → Command palette**. Use **Switch to the plan
+agent** or **Switch to the coding agent** to keep the current conversation
+while changing agents. The plan agent is read-only. You can also send a
+planning request from the plan canvas.
+
 **Agents**, **Skills** and **MCP servers** list what the current project can
 use, with a switch for each entry.
 
