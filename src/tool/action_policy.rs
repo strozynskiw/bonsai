@@ -903,7 +903,8 @@ impl ActionPolicy {
                     .await?;
                 anyhow::bail!(crate::interaction::unavailable_permission(
                     "action",
-                    plan.subject()
+                    plan.subject(),
+                    crate::interaction::ApprovalRemedy::RoutineWork,
                 ))
             }
             Err(_) => {

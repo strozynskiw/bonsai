@@ -22,8 +22,11 @@ that still need approval are denied because a headless run cannot ask you.
 Bonsai prints a reminder to stderr before the first model call, except in
 silent `--report brief` mode. For routine edits and tests in a trusted project,
 use `--autonomy balanced`. Higher-risk actions can still need approval.
-If a request is refused for lack of an approver, Bonsai skips identical
-retries but can still try a permitted alternative.
+Web pages need `auto-accept` or a saved rule for the domain, and so do extension
+tools that are not declared read-only. No level lets a command
+leave the sandbox, or opens a network that the sandbox blocks. If a request is refused for lack of an approver, Bonsai
+skips identical retries but can still try a permitted alternative. The refusal
+names the level that would allow it, if there is one.
 
 Flags (both `--flag value` and `--flag=value` forms):
 

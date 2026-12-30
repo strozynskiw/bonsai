@@ -1550,9 +1550,9 @@ async fn artifact_rejects_sandbox_escape_even_under_yolo() -> Result<()> {
     .await?;
     assert!(!project.path().join("escaped").exists());
     assert!(
-        feedback(&requests)
-            .iter()
-            .any(|message| message.contains("Sandbox escape prompt unavailable")),
+        feedback(&requests).iter().any(|message| message
+            .contains("Sandbox escape prompt unavailable")
+            && message.contains("No autonomy level allows this")),
         "escape denial must reach provider; exit {}; stdout {}; stderr {}; feedback {:?}",
         output.status,
         String::from_utf8_lossy(&output.stdout),

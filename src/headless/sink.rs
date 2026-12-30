@@ -827,6 +827,11 @@ mod tests {
                 "bash",
                 r#"{"command":"python3 -m unittest -v"}"#,
             ),
+            (
+                "Write a summary of https://example.com/ to hello.txt",
+                "webfetch",
+                r#"{"url":"https://example.com/"}"#,
+            ),
         ] {
             let fixture = TestStorage::new().await;
             let root = fixture.project_path().to_path_buf();
@@ -859,7 +864,10 @@ mod tests {
                 first.contains("ask") && first.contains("--autonomy balanced"),
                 "{first}"
             );
-            assert!(stderr.contains("ask, conservative, balanced, auto-accept, yolo"));
+            assert!(
+                stderr.contains("ask, conservative, balanced, auto-accept, yolo"),
+                "{tool}: {stderr}"
+            );
             assert!(!root.join("hello.txt").exists());
             assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
             assert_eq!(result.exit_code(), 1);

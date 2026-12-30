@@ -212,11 +212,11 @@ impl ExtensionGate {
             ),
             Err(InteractionStatus::Noninteractive) => (
                 "prompt unavailable",
-                Err(anyhow::anyhow!(
-                    "Extension tool '{display_id}' is not allowed and prompting is unavailable in \
-                     noninteractive mode. Approve it in the TUI (allow for project), or run with a \
-                     higher --autonomy level."
-                )),
+                Err(anyhow::anyhow!(crate::interaction::unavailable_permission(
+                    "extension tool",
+                    display_id,
+                    crate::interaction::ApprovalRemedy::Risk(plan.tier()),
+                ))),
             ),
             Err(_) => (
                 "prompt cancelled",
@@ -263,6 +263,42 @@ mod tests {
 
     fn permission_match(permission: Permission, source: PermissionMatchSource) -> PermissionMatch {
         PermissionMatch { permission, source }
+    }
+
+    #[tokio::test]
+    async fn a_tool_nobody_can_approve_is_refused_for_good_with_the_level_that_allows_it() {
+        let gate = ExtensionGate::new(
+            PermissionManager::memory_only(),
+            Arc::new(InteractionService::noninteractive()),
+            YoloMode::with_level(ApprovalLevel::Ask),
+            AuthorizationLedger::disabled(),
+        );
+        for (tier, advice) in [
+            (RiskTier::Low, "--autonomy balanced."),
+            (RiskTier::High, "--autonomy auto-accept."),
+            (RiskTier::Destructive, "The user can approve it in the TUI."),
+        ] {
+            let plan = ActionPlan::new("mcp", "mcp.demo.run", [ActionEffect::Network])
+                .with_risk_tier(tier);
+            let (refusal, counted) =
+                crate::interaction::refusal_without_approver(gate.resolve_permission(
+                    "mcp.demo.run",
+                    "mcp.demo.run",
+                    PendingAuthorization {
+                        plan: &plan,
+                        permission: permission_match(
+                            Permission::Ask,
+                            PermissionMatchSource::Fallback,
+                        ),
+                        level: ApprovalLevel::Ask,
+                    },
+                    Err(InteractionStatus::Noninteractive),
+                ))
+                .await;
+            assert!(counted, "{refusal}");
+            assert!(refusal.contains(advice), "{refusal}");
+            assert!(!refusal.contains("--autonomy yolo"), "{refusal}");
+        }
     }
 
     #[test]

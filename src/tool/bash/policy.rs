@@ -17,8 +17,8 @@ use super::scratch::with_new_folders;
 use super::session::EscapeApproval;
 use crate::approval_review::{ReviewKind, ReviewRequest};
 use crate::interaction::{
-    EscalationDecision, InteractionOutcome, InteractionStatus, PermissionDecision, SandboxAccess,
-    SandboxEscalationKind,
+    ApprovalRemedy, EscalationDecision, InteractionOutcome, InteractionStatus, PermissionDecision,
+    SandboxAccess, SandboxEscalationKind, unavailable_permission,
 };
 use crate::permissions::{
     CommandPermissionCheck, Permission, PermissionMatch, PermissionMatchSource,
@@ -1253,8 +1253,10 @@ impl PermissionAnswer {
             Self::DenyProject | Self::Deny | Self::Cancelled => {
                 Some(format!("Permission denied by user for command: {command}"))
             }
-            Self::Unavailable => Some(crate::interaction::unavailable_permission(
-                "command", command,
+            Self::Unavailable => Some(unavailable_permission(
+                "command",
+                command,
+                ApprovalRemedy::RoutineWork,
             )),
             Self::Unexpected => Some(format!(
                 "Permission prompt received an unexpected response for command: {command}"
@@ -1314,9 +1316,11 @@ impl EscapeAnswer {
             Self::Once => Ok(EscapeApproval::Once),
             Self::Session => Ok(EscapeApproval::Session),
             Self::Deny => anyhow::bail!("Sandbox escape denied by user for command: {command}"),
-            Self::Unavailable => anyhow::bail!(
-                "Sandbox escape prompt unavailable in noninteractive mode for command: {command}"
-            ),
+            Self::Unavailable => anyhow::bail!(unavailable_permission(
+                "command",
+                command,
+                ApprovalRemedy::LeaveSandbox
+            )),
             Self::Cancelled => {
                 anyhow::bail!("Sandbox escape denied (prompt cancelled) for command: {command}")
             }
@@ -1348,8 +1352,10 @@ impl EscapeAnswer {
             Self::Deny => Some(format!(
                 "Command and sandbox escape denied by user for command: {command}"
             )),
-            Self::Unavailable => Some(format!(
-                "Command and sandbox escape prompt unavailable in noninteractive mode for command: {command}"
+            Self::Unavailable => Some(unavailable_permission(
+                "command",
+                command,
+                ApprovalRemedy::LeaveSandbox,
             )),
             Self::Cancelled => Some(format!(
                 "Command and sandbox escape denied (prompt cancelled) for command: {command}"
@@ -1364,6 +1370,7 @@ impl EscapeAnswer {
 #[cfg(test)]
 mod answer_tests {
     use super::*;
+    use crate::interaction::refusal_without_approver;
 
     #[test]
     fn permission_answers_allow_only_the_allow_decisions() {
@@ -1392,6 +1399,24 @@ mod answer_tests {
             let answer = PermissionAnswer::from_outcome(&outcome);
             assert_eq!(answer.ledger_entry().0, "deny");
             assert!(answer.refusal("ls").is_some_and(|text| text.contains("ls")));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_escape_nobody_can_approve_is_final_and_names_no_level() {
+        let answer = EscapeAnswer::Unavailable;
+        let alone = refusal_without_approver(async { answer.sandbox_result("ls") }).await;
+        let combined = refusal_without_approver(async {
+            Err::<(), _>(anyhow::anyhow!(answer.refusal("ls").unwrap()))
+        })
+        .await;
+        for (refusal, counted) in [alone, combined] {
+            assert!(counted, "{refusal}");
+            assert!(
+                refusal.contains("No autonomy level allows this"),
+                "{refusal}"
+            );
+            assert!(!refusal.contains("run again with"), "{refusal}");
         }
     }
 

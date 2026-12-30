@@ -467,8 +467,17 @@ impl WebFetchTool {
                 "sandbox network denied",
             )
             .await?;
+        let blocked = format!("{label} is blocked: the sandbox is active with network denied.");
+        if self.interaction.is_noninteractive() {
+            let refusal = crate::interaction::unavailable_permission(
+                "web domain",
+                &host,
+                crate::interaction::ApprovalRemedy::SandboxNetwork,
+            );
+            anyhow::bail!("{blocked} {refusal}");
+        }
         anyhow::bail!(
-            "{label} is blocked: the sandbox is active with network denied. Allow network with `/sandbox` or disable the sandbox to access the web."
+            "{blocked} Allow network with `/sandbox` or disable the sandbox to access the web."
         )
     }
 
@@ -591,9 +600,11 @@ impl WebFetchTool {
                         &review.audit_reason("prompt unavailable"),
                     )
                     .await?;
-                anyhow::bail!(
-                    "Domain '{host}' is not allowed and prompting is unavailable in noninteractive mode. Approve it in the TUI (allow for project), or run with a higher --autonomy level."
-                )
+                anyhow::bail!(crate::interaction::unavailable_permission(
+                    "web domain",
+                    host,
+                    crate::interaction::ApprovalRemedy::Risk(WEB_FETCH_TIER),
+                ))
             }
             Err(_) => {
                 self.authorization_ledger
@@ -1834,6 +1845,23 @@ mod tests {
         )
         .await
         .expect("an explicit session allow should not require another prompt");
+    }
+
+    #[tokio::test]
+    async fn a_page_nobody_can_approve_is_refused_for_good_with_the_level_that_allows_it() {
+        let tool = WebFetchTool::with_limits(
+            PermissionManager::memory_only_domains(),
+            Arc::new(InteractionService::noninteractive()),
+            YoloMode::with_level(crate::tool::ApprovalLevel::Balanced),
+            CommandSandbox::disabled(),
+            tiny_limits(),
+        );
+        let args = serde_json::json!({"url": "https://example.com/docs"});
+        let (refusal, counted) =
+            crate::interaction::refusal_without_approver(tool.execute(args)).await;
+        assert!(counted, "{refusal}");
+        assert!(refusal.contains("--autonomy auto-accept."), "{refusal}");
+        assert!(refusal.contains("Do not retry"), "{refusal}");
     }
 
     #[tokio::test]

@@ -270,18 +270,79 @@ tokio::task_local! {
     static PERMISSION_DENIALS: std::cell::RefCell<PermissionDenials>;
 }
 
+/// How the user could still let a refused action through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalRemedy {
+    /// An edit or a command.
+    RoutineWork,
+    /// Something every level judges by this risk alone.
+    Risk(crate::tool::RiskTier),
+    /// Leaving the sandbox, which every level asks about.
+    LeaveSandbox,
+    /// The network inside a sandbox that is set to block it.
+    SandboxNetwork,
+}
+
 /// Only the permission gate can mark a failure as non-retryable. Tool output
 /// (including a command printing this same message) is never such evidence.
-pub(crate) fn unavailable_permission(kind: &str, subject: &str) -> String {
+pub(crate) fn unavailable_permission(kind: &str, subject: &str, remedy: ApprovalRemedy) -> String {
+    use crate::tool::{ApprovalLevel, RiskTier};
     if let Some(id) = crate::tool::current_tool_call_id() {
         let _ = PERMISSION_DENIALS.try_with(|batch| batch.borrow_mut().unavailable.push(id));
     }
+    let prompt = match remedy {
+        ApprovalRemedy::LeaveSandbox => "Sandbox escape",
+        ApprovalRemedy::SandboxNetwork => "Sandbox network",
+        ApprovalRemedy::RoutineWork | ApprovalRemedy::Risk(_) => "Permission",
+    };
+    let user = match remedy {
+        ApprovalRemedy::RoutineWork => {
+            "The user can approve a matching rule in the TUI or run again with --autonomy balanced for routine edits and tests.".to_owned()
+        }
+        // Never point at `yolo`. It lifts far more than this one action.
+        ApprovalRemedy::Risk(tier) => ApprovalLevel::ALL
+            .into_iter()
+            .find(|level| tier != RiskTier::Destructive && level.auto_approves(tier))
+            .map_or_else(
+                || "The user can approve it in the TUI.".to_owned(),
+                |level| {
+                    format!(
+                        "The user can allow it for the project in the TUI or run again with --autonomy {}.",
+                        level.label()
+                    )
+                },
+            ),
+        ApprovalRemedy::LeaveSandbox => {
+            "No autonomy level allows this. The user can approve it in the TUI.".to_owned()
+        }
+        ApprovalRemedy::SandboxNetwork => {
+            "The sandbox blocks the network at every autonomy level. The user can allow it with /sandbox in the TUI.".to_owned()
+        }
+    };
+    let levels = ApprovalLevel::ALL.map(ApprovalLevel::label).join(", ");
     format!(
-        "Permission prompt unavailable in noninteractive mode for {kind}: {subject}. \
+        "{prompt} prompt unavailable in noninteractive mode for {kind}: {subject}. \
          Do not retry this action. Use a permitted alternative or report the blocker. \
-         The user can approve a matching rule in the TUI or run again with --autonomy balanced for routine edits and tests. \
-         Valid --autonomy or BONSAI_AUTONOMY levels: ask, conservative, balanced, auto-accept, yolo."
+         {user} Valid --autonomy or BONSAI_AUTONOMY levels: {levels}."
     )
+}
+
+/// Run `operation` as one tool call. Returns its error, and whether the run
+/// would count the call as refused for lack of an approver.
+#[cfg(test)]
+pub(crate) async fn refusal_without_approver<T: std::fmt::Debug>(
+    operation: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> (String, bool) {
+    let context = crate::tool::AuthorizationCallContext::new(
+        "call".into(),
+        std::sync::Arc::new(crate::output::StdoutSink),
+    );
+    let ((result, _), denials) = observe_permission_denials(
+        crate::tool::with_authorization_call_context(context, operation),
+    )
+    .await;
+    let refusal = result.expect_err("nobody can approve this").to_string();
+    (refusal, denials.unavailable == ["call"])
 }
 
 /// Return refusals observed by the interactions in this tool batch.
