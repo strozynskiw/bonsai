@@ -124,16 +124,13 @@ async fn finish_setup(
     app.reduce(AppAction::Modal(ModalAction::CloseModal));
     app.reduce(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
     app.onboarding.saved_trust = Some(trust);
+    // A chat message here would replace the welcome screen, which says what to
+    // do next.
     if trust == crate::workspace_trust::WorkspaceTrust::Trusted {
         app.notices.project_reload_pending = !app.workspace.trusted;
-        push_command_message(app, CommandOutputKind::Status, "Workspace trusted.");
-    }
-    if !app.onboarding.send_when_connected {
-        push_command_message(
-            app,
-            CommandOutputKind::Status,
-            "Ready. Describe a task to start.",
-        );
+        app.set_session_toast("Workspace trusted. Ready to start.");
+    } else {
+        app.set_session_toast("Restricted workspace. Ready to start.");
     }
 }
 

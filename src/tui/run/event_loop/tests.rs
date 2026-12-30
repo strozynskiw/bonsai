@@ -13759,6 +13759,29 @@ async fn connecting_shows_safety_then_sends_the_held_task_once() {
 }
 
 #[tokio::test]
+async fn finishing_setup_keeps_the_welcome_screen() {
+    for (choice, notice) in [
+        (0, "Workspace trusted. Ready to start."),
+        (1, "Restricted workspace. Ready to start."),
+    ] {
+        let mut first = FirstTask::new().await;
+        first.connect().await;
+        crate::tui::runtime_actions::open_first_run_step(
+            &mut first.app,
+            crate::onboarding::FirstRunStep::Safety,
+        );
+        first.press_enter_on(choice).await;
+        assert!(first.app.modal.is_none());
+        assert!(
+            first.app.transcript.is_empty(),
+            "a message in the chat would replace the welcome screen"
+        );
+        let toast = first.app.notices.session_toast.as_ref().unwrap();
+        assert_eq!(toast.text, notice);
+    }
+}
+
+#[tokio::test]
 async fn sandbox_choices_return_to_the_trust_decision() {
     let mut first = FirstTask::new().await;
     crate::tui::runtime_actions::open_first_run_step(
