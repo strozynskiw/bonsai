@@ -22,6 +22,7 @@ use crate::verification::FinalResult;
 
 mod denied;
 mod packages;
+mod progress;
 
 const WRITER: &str = "---\nname: writer\ndescription: Write\n\
     tools: [read, write, edit, grep, glob, git, bash, project_info]\n---\nWrite.";
@@ -42,6 +43,7 @@ pub(super) struct Script {
     policies: Mutex<HashMap<String, String>>,
     signals: Mutex<HashSet<String>>,
     signalled: Notify,
+    progress: progress::Progress,
 }
 
 impl Script {
@@ -51,15 +53,21 @@ impl Script {
     }
 
     pub(super) async fn wait(&self, name: &str) {
-        loop {
-            let next = self.signalled.notified();
-            tokio::pin!(next);
-            next.as_mut().enable();
-            if self.signals.lock().unwrap().contains(name) {
-                return;
+        let signalled = async {
+            loop {
+                let next = self.signalled.notified();
+                tokio::pin!(next);
+                next.as_mut().enable();
+                if self.signals.lock().unwrap().contains(name) {
+                    return;
+                }
+                next.await;
             }
-            let signalled = tokio::time::timeout(Duration::from_secs(30), next).await;
-            assert!(signalled.is_ok(), "nothing signalled '{name}'");
+        };
+        let what = format!("the wait for '{name}'");
+        let patience = Duration::from_secs(30);
+        if let Err(stuck) = self.progress.guard(&what, patience, signalled).await {
+            panic!("{stuck}");
         }
     }
 
@@ -124,6 +132,12 @@ impl Script {
                 *at - 1
             };
             let next = steps.get(at).filter(|(step, _)| step != "@answer");
+            let stage = match next {
+                Some((step, args)) if step.starts_with('@') => format!("reached {step} {args}"),
+                Some((step, _)) => format!("calls {step} as step {at}"),
+                None => "answers".to_owned(),
+            };
+            self.progress.reached(&task, stage);
             let Some((step, args)) = next else {
                 return StreamedResponse {
                     content: format!("answer of {task}"),
@@ -352,12 +366,17 @@ impl Project {
             crate::tool::ToolExecutionContext::new("call-1".to_string(), self.notices.clone())
                 .with_cancellation_token(stop)
                 .with_started_by(started_by);
-        let output = tokio::time::timeout(
-            Duration::from_secs(60),
-            self.agent.execute_with_context(args, context),
-        )
-        .await
-        .expect("the batch must finish")?;
+        let work = self.agent.execute_with_context(args, context);
+        let patience = Duration::from_secs(60);
+        let output = match self
+            .script
+            .progress
+            .guard("the batch", patience, work)
+            .await
+        {
+            Ok(output) => output?,
+            Err(stuck) => panic!("{stuck} {}", self.open_checkouts().await),
+        };
         let ToolOutput::TextWithUsage {
             text,
             status,
@@ -413,36 +432,66 @@ impl Project {
             .unwrap()
     }
 
+    /// How far each checkout got, without its paths or commands.
+    async fn open_checkouts(&self) -> String {
+        let storage = &self.db.storage;
+        let mut states = Vec::new();
+        for checkout in storage
+            .open_subagent_checkouts(self.session)
+            .await
+            .unwrap_or_default()
+        {
+            let point = storage.recovery_point(&checkout.recovery_id).await;
+            states.push(match point {
+                Ok(point) => {
+                    let task = &checkout.task_id;
+                    format!("{task} {:?}, setup {:?}", point.state, checkout.setup)
+                }
+                Err(_) => "unknown".to_owned(),
+            });
+        }
+        format!("Open checkouts: [{}].", states.join("; "))
+    }
+
     /// Wait until the user was told something that contains `part`.
     pub(super) async fn told(&self, part: &str) {
-        for _ in 0..200 {
-            let notices = self.notices.0.lock().unwrap().join("\n");
-            if notices.contains(part) {
-                return;
+        let told = async {
+            while !self.notices.0.lock().unwrap().join("\n").contains(part) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let what = format!("the wait for a notice about {part}");
+        let patience = Duration::from_secs(10);
+        if let Err(stuck) = self.script.progress.guard(&what, patience, told).await {
+            panic!("{stuck}");
         }
-        panic!("nobody was told about {part}");
     }
 
     /// The checkouts that are settled but not applied, once there are `count`.
     pub(super) async fn settled(&self, count: usize) -> Vec<crate::storage::SubagentCheckout> {
-        for _ in 0..600 {
-            let list = || self.db.storage.open_subagent_checkouts(self.session);
-            let open = list().await.unwrap();
-            let mut ready = 0;
-            for checkout in &open {
-                let id = &checkout.recovery_id;
-                let point = self.db.storage.recovery_point(id).await.unwrap();
-                ready += usize::from(point.state == RecoveryState::Ready);
+        let settled = async {
+            loop {
+                let list = || self.db.storage.open_subagent_checkouts(self.session);
+                let open = list().await.unwrap();
+                let mut ready = 0;
+                for checkout in &open {
+                    let id = &checkout.recovery_id;
+                    let point = self.db.storage.recovery_point(id).await.unwrap();
+                    ready += usize::from(point.state == RecoveryState::Ready);
+                }
+                if open.len() == count && ready == count {
+                    // One may have ended after the list was read.
+                    return list().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if open.len() == count && ready == count {
-                // One may have ended after the list was read.
-                return list().await.unwrap();
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let what = format!("settling {count} checkouts");
+        let patience = Duration::from_secs(30);
+        match self.script.progress.guard(&what, patience, settled).await {
+            Ok(checkouts) => checkouts,
+            Err(stuck) => panic!("{stuck} {}", self.open_checkouts().await),
         }
-        panic!("the checkouts were not settled");
     }
 }
 
