@@ -263,6 +263,25 @@ async fn the_agents_of_a_plan_get_the_goal_and_what_was_said_about_it() {
 }
 
 #[tokio::test]
+async fn batch_handoff_keeps_the_goal_when_feedback_quotes_a_split_prompt() {
+    let mut agent = agent_without_tools();
+    let goal = "Add tests for the planner. Leave the implementation alone.";
+    let example = crate::plan::split_goal_prompt("Rename the parser");
+    let feedback =
+        format!("Use this example as a fixture:\n\n{example}\n\nKeep the parser intact.");
+    agent.push_user_message_raw(&crate::plan::split_goal_prompt(goal));
+    agent.push_message(crate::agent::messages::user_message_with_attachments(
+        &feedback,
+        &[],
+        Some("Selected plan context: previous draft"),
+    ));
+    assert_eq!(
+        agent.request_to_split().unwrap(),
+        format!("{goal}\n\n{feedback}")
+    );
+}
+
+#[tokio::test]
 async fn batch_handoff_keeps_feedback_and_drops_planner_context_after_restore() {
     let mut agent = agent_without_tools();
     let goal = "Check inventory on export.";

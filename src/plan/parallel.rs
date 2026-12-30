@@ -216,7 +216,8 @@ const AFTER_GOAL: &str = "\n\nLook into the code first, then draft the plan.";
 
 /// The goal in a message that [`split_goal_prompt`] wrote.
 pub(crate) fn goal_to_split(message: &str) -> Option<&str> {
-    let (_, goal) = message.split_once(BEFORE_GOAL)?;
+    // A plan comment can quote another split prompt as an example.
+    let goal = message.strip_prefix(BEFORE_GOAL)?;
     Some(goal.rsplit_once(AFTER_GOAL)?.0)
 }
 
