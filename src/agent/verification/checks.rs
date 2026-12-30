@@ -797,6 +797,8 @@ pub(in crate::agent) fn direct_shell_check(command: &str) -> Option<(String, Str
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VerificationOutput {
+    /// Runner help, version or discovery output cannot prove a configured test.
+    Informational,
     ExitStatus,
     CargoBuild,
     CargoTest,
@@ -987,6 +989,12 @@ pub(super) fn observed_verification_kind(command: &str) -> Option<VerificationKi
 fn classify_verification_check(
     arguments: &[String],
 ) -> Option<(VerificationKind, VerificationOutput)> {
+    runner_invocation(arguments).filter(|(_, output)| *output != VerificationOutput::Informational)
+}
+
+// Keep informational invocations identifiable for configured checks, even
+// though they must never register as tests the agent decided to run.
+fn runner_invocation(arguments: &[String]) -> Option<(VerificationKind, VerificationOutput)> {
     use VerificationKind::{Build, Test};
     use VerificationOutput::{
         CargoBuild, CargoTest, ExitStatus, GoTest, NodeTest, PackageTest, Pytest, Unittest,
@@ -1004,8 +1012,7 @@ fn classify_verification_check(
         _ => name.as_ref(),
     };
     let args = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    // These flags exit without running a check, even with a zero exit status.
-    if args.iter().any(|arg| {
+    let informational = args.iter().position(|arg| {
         // Go listings emit a normal package result. Keep the runner
         // identifiable so even a configured --list command stays unverified.
         if *arg == "--list" && program == "go" && args.first() == Some(&"test") {
@@ -1013,16 +1020,10 @@ fn classify_verification_check(
         }
         matches!(
             *arg,
-            "--help"
-                | "-h"
-                | "--version"
-                | "-V"
-                | "--list"
-                | "--no-run"
-                | "--collect-only"
-                | "--collectonly"
+            "--help" | "-h" | "--version" | "-V" | "--list" | "--collect-only" | "--collectonly"
         )
-    }) {
+    });
+    if informational.is_none() && args.contains(&"--no-run") {
         return None;
     }
     // The Windows Python launcher accepts an optional -3 or -3.N before
@@ -1035,7 +1036,7 @@ fn classify_verification_check(
         }
         (_, args) => args,
     };
-    Some(match (program, args) {
+    let (kind, output) = match (program, args) {
         ("cargo", ["test", ..]) => (Test, CargoTest),
         ("go", ["test", ..]) => (Test, GoTest),
         ("python" | "python3" | "py", ["-m", "unittest", ..] | ["-B", "-m", "unittest", ..]) => {
@@ -1060,7 +1061,18 @@ fn classify_verification_check(
         | ("python" | "python3", ["-m", "build" | "compileall", ..]) => (Build, ExitStatus),
         ("cargo", ["fmt", args @ ..]) if args.contains(&"--check") => (Build, ExitStatus),
         _ => return None,
-    })
+    };
+    if let Some(flag) = informational {
+        // A project script owns its arguments, including forwarded flags.
+        if kind != Test
+            || output == PackageTest
+                && (program == "node" || arguments[..flag].iter().any(|arg| arg == "--"))
+        {
+            return None;
+        }
+        return Some((kind, VerificationOutput::Informational));
+    }
+    Some((kind, output))
 }
 
 // Direct scripts count only when their file name explicitly identifies a test.
@@ -1156,7 +1168,7 @@ pub(super) fn observed_run_status(check: VerificationCheckStatus) -> Verificatio
 }
 
 fn verification_check_format(arguments: &[String]) -> Option<VerificationOutput> {
-    classify_verification_check(arguments)
+    runner_invocation(arguments)
         .map(|(_, format)| format)
         .or_else(|| {
             (cargo_test_no_run_segment(arguments)
@@ -1297,6 +1309,11 @@ pub(super) fn observed_check_output(
         let Some(format) = verification_check_format(&segment.arguments) else {
             continue;
         };
+        // An informational prefix such as `pytest --version && pytest`
+        // supplies no evidence. Judge the actual test on its own output.
+        if format == VerificationOutput::Informational && primary_index != Some(index) {
+            continue;
+        }
         if format == VerificationOutput::GoTest && go::overridden(command) {
             primary_status = Pending;
         }
@@ -1342,6 +1359,7 @@ fn verification_output_summary(
     use VerificationCheckStatus::{Failed, Passed, Pending};
 
     let summarize: fn(&str) -> Option<VerificationCheckStatus> = match format {
+        VerificationOutput::Informational => return Some(Pending),
         VerificationOutput::ExitStatus => return None,
         VerificationOutput::GoTest => return Some(go::summary(arguments, stdout, stderr)),
         VerificationOutput::CargoBuild => {
@@ -1927,6 +1945,57 @@ mod tests {
                 expected,
                 "{summary}"
             );
+        }
+    }
+
+    #[test]
+    fn informational_runner_invocations_do_not_verify_configured_tests() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        for command in [
+            "/usr/bin/python3 -B -m unittest --help",
+            "py.exe -3.12 -m unittest discover -h",
+            "python -m pytest --collect-only tests",
+            "pytest --collectonly -q",
+            "py.test --version",
+            "cargo test -- --list",
+            "node --test --help",
+            "npm.cmd test --help",
+            "npm test --help -- pattern",
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
+            assert_eq!(
+                observed_check_output(command, "usage: runner", ""),
+                Pending,
+                "{command}"
+            );
+        }
+        assert_eq!(
+            observed_check_output("pytest --version && pytest", "2 passed in 0.1s", ""),
+            Passed
+        );
+        assert_eq!(
+            observed_check_output("pytest --collect-only", "2 passed in 0.1s", ""),
+            Pending
+        );
+        assert_eq!(
+            observed_check_output("python -m unittest -h || true", "", ""),
+            Pending
+        );
+        assert_eq!(
+            observed_check_output("pytest -q && python -m unittest -h", "1 failed in 0.1s", ""),
+            Failed
+        );
+        for command in [
+            "python cli.py --help",
+            "node help.js --version",
+            "node parser.test.js --help",
+            "npm test -- --version",
+            "npm run check-docs -- --help",
+            "cargo test --no-run",
+            "cargo test test_prints_help",
+        ] {
+            assert_eq!(observed_check_output(command, "", ""), Passed, "{command}");
         }
     }
 

@@ -231,6 +231,10 @@ the environment or worktree settings leave the result unconfirmed. This
 includes flags such as `-j`. As with any project script, the recipe is
 responsible for running the tests and propagating failures.
 
+Use commands that execute the tests. Runner help, version output and test
+listings such as `pytest --collect-only` and `cargo test -- --list` leave
+a configured test incomplete even when the command exits successfully.
+
 For Python `unittest`, pytest and `node --test`, a zero exit code alone
 doesn’t confirm that tests ran. Keep the runner’s summary visible. A suite
 with no tests or only skipped tests leaves verification incomplete. Node’s
