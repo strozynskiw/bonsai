@@ -224,8 +224,10 @@ impl HeadlessRun {
             .revalidate_verification_for_delivery(baseline.verification_runs)
             .await;
         let usage = core.agent.usage_totals();
-        let verification =
-            run_local_last(core.agent.verification_runs(), baseline.verification_runs);
+        let verification = core
+            .agent
+            .delivery_verification(baseline.verification_runs)
+            .cloned();
         let review = run_local_last(core.agent.self_review_runs(), baseline.self_review_runs);
         let evidence = self.sink.completion_evidence();
         let status = classify_headless_status(status, &evidence, verification.as_ref());

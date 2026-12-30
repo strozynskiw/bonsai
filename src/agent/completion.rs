@@ -1539,11 +1539,12 @@ impl Agent {
     /// Only a test run from this task can substantiate a pass. A build,
     /// explicit skip or an earlier task's successful run cannot.
     fn test_pass_evidence(&self) -> CompletionCheckEvidence {
-        let run = self
-            .current_completion_verification_runs()
+        let runs = self.current_completion_verification_runs();
+        let run = runs
             .iter()
             .rev()
-            .find(|run| run.kind == crate::verification::VerificationKind::Test);
+            .find(|run| run.kind == crate::verification::VerificationKind::Test)
+            .map(|latest| self.delivery_check(runs, latest));
         match run.map(Self::verification_run_evidence) {
             None | Some(CompletionCheckEvidence::Skipped(_)) => CompletionCheckEvidence::Missing,
             Some(evidence) => evidence,
@@ -1642,10 +1643,9 @@ impl Agent {
         } else {
             runs.last()
         };
-        let evidence = run.map_or(
-            CompletionCheckEvidence::Missing,
-            Self::verification_run_evidence,
-        );
+        let evidence = run.map_or(CompletionCheckEvidence::Missing, |latest| {
+            Self::verification_run_evidence(self.delivery_check(runs, latest))
+        });
         if self.completion.contract.verification_required
             && !requested.is_empty()
             && matches!(evidence, CompletionCheckEvidence::Skipped(_))

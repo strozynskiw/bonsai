@@ -1484,7 +1484,9 @@ async fn build_completion_report(
         }
         (
             agent.completion_guard_trace(),
-            run_local_last(agent.verification_runs(), baseline.verification_runs),
+            agent
+                .delivery_verification(baseline.verification_runs)
+                .cloned(),
             run_local_last(agent.self_review_runs(), baseline.self_review_runs),
             agent.usage_totals(),
             agent

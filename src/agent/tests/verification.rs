@@ -63,6 +63,68 @@ fn renderer_agent(fixture: &TestFixture, check: &str) -> Agent {
 }
 
 #[tokio::test]
+async fn project_checks_do_not_clear_a_different_failure_on_the_same_files() {
+    use crate::agent::completion::{CompletionCheckEvidence, TaskCompletionContract};
+    use crate::output::ToolExecutionStatus::{Failed, Succeeded};
+
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    let mut config = crate::config::Config::empty();
+    config.verification.test = Some(vec!["./first".into(), "./second".into()]);
+    agent.config = Arc::new(config);
+    agent.begin_completion_task(TaskCompletionContract::verification_action());
+    for (command, code, status) in [("./first", 1, Failed), ("./second", 0, Succeeded)] {
+        let arguments = serde_json::json!({"command": command});
+        let call = test_tool_call(command, "bash", &arguments.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &command_result(code), status)
+            .await;
+    }
+    agent.revalidate_verification_for_delivery(0).await;
+    let runs = agent.verification_runs();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].status, VerificationRunStatus::Failed);
+    assert_eq!(runs[1].status, VerificationRunStatus::Passed);
+    assert!(matches!(
+        agent.completion_verification_evidence(),
+        CompletionCheckEvidence::Blocked(_)
+    ));
+    let failure = agent.delivery_verification(0).unwrap();
+    assert_eq!(failure.checks[0].command, "./first");
+    assert_eq!(failure.checks[0].exit_code, Some(1));
+    // The failure belongs to this task only. The history remains chronological.
+    assert_eq!(agent.delivery_verification(1), Some(&runs[1]));
+    assert!(agent.delivery_verification(2).is_none());
+    assert_eq!(agent.verification_runs().last(), Some(&runs[1]));
+
+    // A real repair and successful rerun supersede the failure. A passing
+    // sibling must never revive an obsolete failure from different files.
+    std::fs::write(fixture.project_root.join("fixed.py"), "ok = True\n").unwrap();
+    for (id, command) in [("repaired", "./first"), ("confirmed", "./second")] {
+        let arguments = serde_json::json!({"command": command});
+        let call = test_tool_call(id, "bash", &arguments.to_string());
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(&call, &command_result(0), Succeeded)
+            .await;
+    }
+    agent.revalidate_verification_for_delivery(0).await;
+    assert_eq!(
+        agent.completion_verification_evidence(),
+        CompletionCheckEvidence::Satisfied
+    );
+    assert_eq!(
+        agent.delivery_verification(0).unwrap().status,
+        VerificationRunStatus::Passed
+    );
+}
+
+#[tokio::test]
 async fn file_tests_record_scoped_passes_without_replacing_configured_checks() {
     use crate::agent::completion::CompletionCheckEvidence;
     use crate::output::ToolExecutionStatus::Succeeded;

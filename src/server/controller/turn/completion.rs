@@ -30,9 +30,7 @@ impl TurnExecution<'_> {
         let evidence = sink.completion_evidence();
         let verification = core
             .agent
-            .verification_runs()
-            .get(admission.baseline.verification..)
-            .and_then(|runs| runs.last())
+            .delivery_verification(admission.baseline.verification)
             .cloned();
         let review = core
             .agent

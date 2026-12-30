@@ -963,6 +963,57 @@ impl Agent {
         &self.verification.verification_runs
     }
 
+    /// The result to surface for this task. Keep the actual records and
+    /// their completion order intact for history, recovery and rechecks.
+    pub(crate) fn delivery_verification(&self, baseline: usize) -> Option<&VerificationRunRecord> {
+        let runs = self.verification_runs().get(baseline..)?;
+        Some(self.delivery_check(runs, runs.last()?))
+    }
+
+    /// Independent shell calls produce separate records. A later pass of
+    /// another command cannot resolve a configured failure on these files.
+    pub(super) fn delivery_check<'a>(
+        &self,
+        runs: &'a [VerificationRunRecord],
+        latest: &'a VerificationRunRecord,
+    ) -> &'a VerificationRunRecord {
+        if latest.status != VerificationRunStatus::Passed
+            || !runs
+                .iter()
+                .any(|run| run.kind == latest.kind && run.status == VerificationRunStatus::Failed)
+        {
+            return latest;
+        }
+        let config = self.verification_config();
+        let Some(commands) = (match latest.kind {
+            VerificationKind::Test => config.test.as_deref(),
+            VerificationKind::Build => config.build.as_deref(),
+        }) else {
+            return latest;
+        };
+        let mut seen = std::collections::HashSet::new();
+        for run in runs.iter().rev().filter(|run| run.kind == latest.kind) {
+            for check in run.checks.iter().rev() {
+                let Some(identity) = check.delivered_identity() else {
+                    continue;
+                };
+                if identity.command_cwd != identity.project_root {
+                    continue;
+                }
+                let key = command_key(&check.command);
+                if run.status == VerificationRunStatus::Failed
+                    && !seen.contains(&key)
+                    && check.status.is_failure()
+                    && commands.iter().any(|command| command_key(command) == key)
+                {
+                    return run;
+                }
+                seen.insert(key);
+            }
+        }
+        latest
+    }
+
     pub(super) fn verification_kind_for_command(&self, command: &str) -> Option<VerificationKind> {
         let normalized = command_key(command);
         let active_kind = self
