@@ -129,6 +129,7 @@ impl QuestionTool {
             header,
             options,
             multiple: multi,
+            allow_custom: true,
             origin,
         };
         if !wait_for_answer {
@@ -187,6 +188,32 @@ impl QuestionTool {
     }
 }
 
+fn reply(text: &str) -> anyhow::Result<std::borrow::Cow<'_, str>> {
+    anyhow::ensure!(
+        crate::interaction::valid_single_line_reply(text),
+        "Invalid question answer"
+    );
+    Ok(crate::redact::redact(text.trim()))
+}
+
+fn labels(indices: &[usize], options: &[String]) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        !indices.is_empty(),
+        "Question prompt returned no selected options"
+    );
+    let mut labels = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        let label = options.get(idx).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Question prompt returned out-of-range choice index {idx} ({} options available)",
+                options.len()
+            )
+        })?;
+        labels.push(label.as_str());
+    }
+    Ok(labels.join(", "))
+}
+
 fn render_answer(
     outcome: Result<InteractionOutcome, InteractionStatus>,
     option_labels: &[String],
@@ -200,25 +227,19 @@ fn render_answer(
                 "Question timed out. Automatically assumed recommended option: {label}. This was not a user response or permission approval; the user may correct it while work continues."
             )))
         }
-        Ok(InteractionOutcome::Question(Some(InteractionAnswer::Choices(indices)))) => {
-            let mut labels = Vec::with_capacity(indices.len());
-            for idx in indices {
-                // An out-of-range index means the answer payload and the
-                // option list disagree; surface it instead of silently
-                // dropping the choice.
-                let label = option_labels.get(idx).ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "Question prompt returned out-of-range choice index {idx} ({} options available)",
-                            option_labels.len()
-                        )
-                    })?;
-                labels.push(label.clone());
-            }
-            if labels.is_empty() {
-                anyhow::bail!("Question prompt returned no selected options");
-            }
-            Ok(ToolOutput::Text(format!("Selected: {}", labels.join(", "))))
+        Ok(InteractionOutcome::Question(Some(InteractionAnswer::Text(text)))) => Ok(
+            ToolOutput::Text(format!("Custom answer: {}", reply(&text)?)),
+        ),
+        Ok(InteractionOutcome::Question(Some(InteractionAnswer::Annotated { choices, note }))) => {
+            Ok(ToolOutput::Text(format!(
+                "Selected: {} · Note: {}",
+                labels(&choices, option_labels)?,
+                reply(&note)?
+            )))
         }
+        Ok(InteractionOutcome::Question(Some(InteractionAnswer::Choices(indices)))) => Ok(
+            ToolOutput::Text(format!("Selected: {}", labels(&indices, option_labels)?)),
+        ),
         Ok(InteractionOutcome::Question(None)) => {
             anyhow::bail!("Question prompt cancelled by user");
         }
@@ -403,28 +424,40 @@ mod tests {
         service.set_goal_question_timeout(Some(60));
         let service = Arc::new(service);
         let tool = QuestionTool::new(service.clone());
-        tool.execute(serde_json::json!({
-            "question":"Pick", "options":[{"label":"A"},{"label":"B"}]
-        }))
-        .await
-        .unwrap();
-        let InteractionRequest::Question { request_id, .. } = rx.recv().await.unwrap() else {
-            panic!("question expected")
-        };
-        assert_eq!(service.pending_questions().await.len(), 1);
-        service
-            .respond(
-                request_id,
-                InteractionOutcome::Question(Some(InteractionAnswer::Choices(vec![1]))),
-            )
+        for (answer, expected) in [
+            (InteractionAnswer::Choices(vec![1]), "Selected: B"),
+            (
+                InteractionAnswer::Text("Use C".into()),
+                "Custom answer: Use C",
+            ),
+            (
+                InteractionAnswer::Annotated {
+                    choices: vec![1],
+                    note: "Keep tests".into(),
+                },
+                "Selected: B · Note: Keep tests",
+            ),
+        ] {
+            tool.execute(serde_json::json!({
+                "question":"Pick", "options":[{"label":"A"},{"label":"B"}]
+            }))
             .await
             .unwrap();
-        let results = service
-            .wait_question_results(&tokio_util::sync::CancellationToken::new())
-            .await;
-        assert!(results[0].contains("Selected: B"));
-        assert!(!results[0].contains("timed out"));
-        assert!(service.pending_questions().await.is_empty());
+            let InteractionRequest::Question { request_id, .. } = rx.recv().await.unwrap() else {
+                panic!("question expected")
+            };
+            assert_eq!(service.pending_questions().await.len(), 1);
+            service
+                .respond(request_id, InteractionOutcome::Question(Some(answer)))
+                .await
+                .unwrap();
+            let results = service
+                .wait_question_results(&tokio_util::sync::CancellationToken::new())
+                .await;
+            assert!(results[0].ends_with(expected));
+            assert!(!results[0].contains("timed out"));
+            assert!(service.pending_questions().await.is_empty());
+        }
     }
 
     fn pick(extra: serde_json::Value) -> serde_json::Value {
@@ -568,6 +601,7 @@ mod tests {
                             },
                         ],
                         multiple: false,
+                        allow_custom: false,
                         origin: None,
                     })
                     .await

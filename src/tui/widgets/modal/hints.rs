@@ -118,14 +118,16 @@ pub(super) const COMMAND_HELP_HINTS: &[(&str, &str)] =
 pub(super) const REVIEW_SCOPE_HINTS: &[(&str, &str)] =
     &[("Up/Down", "move"), ("Enter", "review"), ("Esc", "cancel")];
 
-/// Approval prompts that may be granted for the whole project.
-pub(super) const APPROVAL_ONCE: &[(&str, &str)] = &[("A/Enter", "once"), ("D/Esc", "deny")];
+pub(super) const DENIAL_HINTS: &[(&str, &str)] = &[("Enter", "deny and send"), ("Esc", "back")];
+pub(super) const APPROVAL_ONCE: &[(&str, &str)] =
+    &[("A/Enter", "once"), ("D/Esc", "deny"), ("E", "say why")];
 pub(super) const APPROVAL_FAMILY: &[(&str, &str)] = &[
     ("A/Enter", "once"),
     ("S", "exact"),
     ("F", "similar"),
     ("P", "project"),
     ("D/Esc", "deny"),
+    ("E", "say why"),
     ("N", "never"),
 ];
 pub(super) fn permission_hints(
@@ -139,12 +141,14 @@ pub(super) fn permission_hints(
             ("S", "exact"),
             ("P", "project"),
             ("D/Esc", "deny"),
+            ("E", "say why"),
             ("N", "never"),
         ],
         ApprovalScope::SuggestedHttpsRead => &[
             ("Enter/S", "resource this session"),
             ("A", "once"),
             ("D/Esc", "deny"),
+            ("E", "say why"),
         ],
         ApprovalScope::CommandFamily(_) => APPROVAL_FAMILY,
         ApprovalScope::Once => APPROVAL_ONCE,
@@ -152,6 +156,7 @@ pub(super) fn permission_hints(
             ("A/Enter", "all once"),
             ("O", "one by one"),
             ("D/Esc", "deny all"),
+            ("E", "say why"),
         ],
         _ => approval_hints(scope.project()),
     }
@@ -170,6 +175,7 @@ pub(super) fn sandbox_hints(
             ("A", "escape once"),
             ("S", "exact escape"),
             ("D/Esc", "deny"),
+            ("E", "say why"),
         ],
         SandboxEscalationKind::Family {
             access: SandboxAccess::Outside,
@@ -179,6 +185,7 @@ pub(super) fn sandbox_hints(
             ("A", "once"),
             ("S", "exact"),
             ("D/Esc", "deny"),
+            ("E", "say why"),
         ],
         _ if kind.session() => approval_hints(false),
         _ => APPROVAL_ONCE,
@@ -190,11 +197,23 @@ const APPROVAL_PROJECT: &[(&str, &str)] = &[
     ("S", "session"),
     ("P", "project"),
     ("D/Esc", "deny"),
+    ("E", "say why"),
+    ("N", "never"),
+];
+pub(super) const HOOK_TRUST: &[(&str, &str)] = &[
+    ("A/Enter", "once"),
+    ("S", "session"),
+    ("P", "project"),
+    ("D/Esc", "deny"),
     ("N", "never"),
 ];
 /// Approvals that cannot be scoped to the project (sandbox escalation).
-const APPROVAL_SESSION: &[(&str, &str)] =
-    &[("A/Enter", "once"), ("S", "session"), ("D/Esc", "deny")];
+const APPROVAL_SESSION: &[(&str, &str)] = &[
+    ("A/Enter", "once"),
+    ("S", "session"),
+    ("D/Esc", "deny"),
+    ("E", "say why"),
+];
 
 /// The approval prompt's keys, with the project/never tiers only where the popup can
 /// actually grant them.
@@ -231,6 +250,37 @@ const QUESTION_TEXT: &[(&str, &str)] = &[
     ("Tab", "hide · /questions to reopen"),
     ("Esc", "cancel"),
 ];
+
+pub(super) fn custom_question_hints(
+    mode: &crate::tui::event::QuestionMode,
+    multiple: bool,
+    typed: bool,
+) -> Option<&'static [(&'static str, &'static str)]> {
+    use crate::tui::event::QuestionMode;
+    match mode {
+        QuestionMode::Fixed => None,
+        QuestionMode::Other | QuestionMode::Note(_) => {
+            Some(&[("Enter", "answer"), ("Esc", "back"), ("Tab", "hide")])
+        }
+        QuestionMode::Choose if typed => None,
+        QuestionMode::Choose if multiple => Some(&[
+            ("Space", "toggle"),
+            ("F2", "Other…"),
+            ("F3", "note on checked"),
+            ("Enter", "answer"),
+            ("Tab", "hide"),
+            ("Esc", "cancel"),
+        ]),
+        QuestionMode::Choose => Some(&[
+            ("Up/Down", "move"),
+            ("F2", "Other…"),
+            ("F3", "note"),
+            ("Enter", "answer"),
+            ("Tab", "hide"),
+            ("Esc", "cancel"),
+        ]),
+    }
+}
 
 /// What a question accepts, which decides its keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -645,18 +695,32 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
     }
 }
 fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str, &'static str)] {
+    if matches!(
+        app.modal_ui.confirmation,
+        Some(crate::tui::event::PendingConfirmation::Denial { .. })
+    ) {
+        return DENIAL_HINTS;
+    }
     match detail {
         DetailModal::PermissionPrompt { scope, .. } => permission_hints(*scope),
-        DetailModal::WebDomainPrompt { .. }
-        | DetailModal::ExtensionToolPrompt { .. }
-        | DetailModal::HookTrustPrompt { .. } => approval_hints(true),
+        DetailModal::WebDomainPrompt { .. } | DetailModal::ExtensionToolPrompt { .. } => {
+            approval_hints(true)
+        }
+        DetailModal::HookTrustPrompt { .. } => HOOK_TRUST,
         DetailModal::SandboxEscalationPrompt { kind, .. } => sandbox_hints(*kind),
         DetailModal::QuestionPrompt {
             options, multiple, ..
-        } => question_hints(
-            QuestionInput::of(options, *multiple),
+        } => custom_question_hints(
+            &app.modal_ui.question_mode,
+            *multiple,
             app.modal_ui.typed_at_question,
-        ),
+        )
+        .unwrap_or_else(|| {
+            question_hints(
+                QuestionInput::of(options, *multiple),
+                app.modal_ui.typed_at_question,
+            )
+        }),
         DetailModal::ApiKeyPrompt { provider_id, .. } => api_key_hints(app, provider_id),
         DetailModal::Help => HELP_KEYS_HINTS,
         DetailModal::CommandHelp => COMMAND_HELP_HINTS,

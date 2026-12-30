@@ -2373,31 +2373,42 @@ fn deny(request: &InteractionRequest) -> InteractionOutcome {
 
 fn validate_answer(request: &InteractionRequest, answer: &InteractionOutcome) -> Result<()> {
     let valid = match (request, answer) {
+        (_, InteractionOutcome::DenyAndExplain(text)) => {
+            request.explained_denial().is_some()
+                && crate::interaction::valid_single_line_reply(text)
+        }
         (
             InteractionRequest::SandboxEscalation { kind, .. },
             InteractionOutcome::SandboxEscalation(answer),
         ) => kind.accepts(answer),
         (
             InteractionRequest::Question {
-                options, multiple, ..
+                options,
+                multiple,
+                allow_custom,
+                ..
             },
-            InteractionOutcome::Question(Some(crate::interaction::InteractionAnswer::Choices(
-                indices,
-            ))),
+            InteractionOutcome::Question(Some(answer)),
         ) => {
-            !indices.is_empty()
-                && (*multiple || indices.len() == 1)
-                && indices.iter().all(|i| *i < options.len())
-                && indices
-                    .iter()
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    == indices.len()
+            use crate::interaction::{InteractionAnswer, valid_single_line_reply};
+            let valid = |indices: &[usize]| {
+                !indices.is_empty()
+                    && (*multiple || indices.len() == 1)
+                    && indices.iter().all(|i| *i < options.len())
+                    && indices.iter().collect::<HashSet<_>>().len() == indices.len()
+            };
+            match answer {
+                InteractionAnswer::Choices(indices) => valid(indices),
+                InteractionAnswer::Annotated { choices, note } => {
+                    *allow_custom && valid(choices) && valid_single_line_reply(note)
+                }
+                InteractionAnswer::Text(text) if options.is_empty() => {
+                    text.len() <= crate::interaction::MAX_TEXT_ANSWER_BYTES
+                }
+                InteractionAnswer::Text(text) => *allow_custom && valid_single_line_reply(text),
+                InteractionAnswer::Recommended(_) => false,
+            }
         }
-        (
-            InteractionRequest::Question { options, .. },
-            InteractionOutcome::Question(Some(crate::interaction::InteractionAnswer::Text(text))),
-        ) => options.is_empty() && text.len() <= crate::interaction::MAX_TEXT_ANSWER_BYTES,
         (InteractionRequest::Question { .. }, InteractionOutcome::Question(None)) => true,
         (InteractionRequest::Permission { scope, .. }, InteractionOutcome::Permission(answer)) => {
             scope.accepts(answer)
@@ -2588,6 +2599,146 @@ mod answer_tests {
     use crate::interaction::{InteractionAnswer, QuestionOption};
 
     #[test]
+    fn deny_and_explain_is_a_bounded_one_line_answer_to_actions_only() {
+        use crate::server::contract::Answer;
+        let decode = |value| serde_json::from_value::<Answer>(value).ok()?.outcome().ok();
+        let answer =
+            |text: &str| decode(serde_json::json!({"kind":"deny_and_explain","text":text}));
+        let valid = answer(&"é".repeat(256)).unwrap();
+        for bad in [
+            "",
+            "  ",
+            "a\nb",
+            "a\rb",
+            "a\tb",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            &"é".repeat(257),
+        ] {
+            assert!(answer(bad).is_none());
+        }
+        for kind in ["permission", "sandbox", "deny_and_explain"] {
+            assert!(
+                decode(serde_json::json!({"kind":kind,"text":"no","decision":"allow_once"}))
+                    .is_none()
+            );
+        }
+        for request in [
+            InteractionRequest::Permission {
+                request_id: 1,
+                scope: crate::interaction::ApprovalScope::Files,
+                command: "write".into(),
+                origin: None,
+            },
+            InteractionRequest::SandboxEscalation {
+                request_id: 2,
+                kind: crate::interaction::SandboxEscalationKind::DestructiveCommandAndSandbox,
+                command: "command".into(),
+                origin: None,
+            },
+            InteractionRequest::WebDomain {
+                request_id: 3,
+                url: "https://example.test/".into(),
+                host: "example.test".into(),
+                redirected_from: None,
+                origin: None,
+            },
+            InteractionRequest::ExtensionTool {
+                request_id: 4,
+                id: "mcp.example.tool".into(),
+                server: "example".into(),
+                capabilities: vec![],
+                args_preview: String::new(),
+            },
+        ] {
+            assert!(validate_answer(&request, &valid).is_ok());
+        }
+        for request in [
+            InteractionRequest::Question {
+                request_id: 5,
+                prompt: "Branch?".into(),
+                header: None,
+                options: vec![],
+                multiple: false,
+                allow_custom: false,
+                origin: None,
+            },
+            InteractionRequest::HookTrust {
+                request_id: 6,
+                name: "hook".into(),
+                event: "PreToolUse".into(),
+                action_kind: "shell".into(),
+                action_preview: "echo".into(),
+            },
+        ] {
+            assert!(validate_answer(&request, &valid).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_question_replies_are_validated_for_the_exact_prompt() {
+        use crate::server::contract::{Answer, interaction};
+        use crate::tool::{Tool, ToolOutput, question::QuestionTool};
+        use serde_json::json;
+
+        let (service, mut rx) = crate::interaction::InteractionService::new();
+        let service = Arc::new(service);
+        let tool = QuestionTool::new(service.clone());
+        let fixed = InteractionRequest::Question {
+            request_id: 1,
+            prompt: "Trust?".into(),
+            header: None,
+            options: vec![
+                QuestionOption::new("Yes", ""),
+                QuestionOption::new("No", ""),
+            ],
+            multiple: false,
+            allow_custom: false,
+            origin: None,
+        };
+        let decode = |value| serde_json::from_value::<Answer>(value).ok()?.outcome().ok();
+        for (value, expected) in [
+            (
+                json!({"kind":"question","text":"Use C"}),
+                "Custom answer: Use C",
+            ),
+            (
+                json!({"kind":"question","choices":[1],"note":"Use a fixture"}),
+                "Selected: B · Note: Use a fixture",
+            ),
+        ] {
+            let mut answer = std::pin::pin!(tool.execute(json!({
+                "question": "Which option?", "options": [{"label":"A"},{"label":"B"}], "wait_for_answer": true
+            })));
+            assert!(futures::poll!(answer.as_mut()).is_pending());
+            let request = rx.recv().await.unwrap();
+            let wire = interaction(&request);
+            assert_eq!(wire["allow_custom"], true);
+            for bad in [
+                json!({"kind":"question","text":"  "}),
+                json!({"kind":"question","text":"é".repeat(257)}),
+                json!({"kind":"question","note":"Skip"}),
+                json!({"kind":"question","choices":[],"note":"Skip"}),
+                json!({"kind":"question","choices":[0,1],"note":"Both"}),
+                json!({"kind":"question","choices":[2],"note":"None"}),
+                json!({"kind":"question","choices":[1],"note":" "}),
+                json!({"kind":"question","choices":[1],"note":"a\nb"}),
+                json!({"kind":"question","choices":[1],"note":"a","text":"other"}),
+            ] {
+                assert!(decode(bad).is_none_or(|a| validate_answer(&request, &a).is_err()));
+            }
+            let reply = decode(value).unwrap();
+            assert!(validate_answer(&fixed, &reply).is_err());
+            assert!(validate_answer(&request, &reply).is_ok());
+            service
+                .respond(wire["request_id"].as_u64().unwrap(), reply)
+                .await
+                .unwrap();
+            assert!(matches!(answer.await.unwrap(), ToolOutput::Text(text) if text == expected));
+        }
+    }
+
+    #[test]
     fn a_question_takes_only_the_kind_of_answer_it_asked_for() {
         let question = |options| InteractionRequest::Question {
             request_id: 1,
@@ -2595,6 +2746,7 @@ mod answer_tests {
             header: None,
             options,
             multiple: false,
+            allow_custom: false,
             origin: None,
         };
         let text = |len: usize| {

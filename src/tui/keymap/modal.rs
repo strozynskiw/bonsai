@@ -96,7 +96,8 @@ const fn prompt_key_spec(family: PromptFamily) -> PromptKeySpec {
 /// Shared keymap for the five approval prompts (permission, sandbox
 /// escalation, web domain, extension tool, hook trust): a/Enter allow once,
 /// s allows for the session, p for the project (where offered), n denies for
-/// the project ("Never", where offered), d denies once.
+/// the project ("Never", where offered), d denies once, e adds a reason
+/// to the refusal for requests with a tool result.
 ///
 /// q mirrors Esc — deny the pending request rather than close the modal
 /// silently and leave the requesting tool call hung on the interaction.
@@ -131,6 +132,9 @@ pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> Ke
             decide(PromptDecision::DenyProject)
         }
         KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Esc => decide(PromptDecision::Deny),
+        KeyCode::Char('e' | 'E') if family != PromptFamily::HookTrust => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::ExplainDenial))
+        }
         KeyCode::Char('q') | KeyCode::Char('Q') => decide(PromptDecision::Deny),
         // Scroll the (possibly long) command/URL body when it wraps past the
         // viewport. The action hints stay pinned at the bottom.
@@ -154,9 +158,79 @@ pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> Ke
     }
 }
 
+pub(super) fn map_denial_key(key: KeyEvent, request: u64, text: &str) -> KeyIntent {
+    use crate::tui::filter::Edit;
+    let action = match key.code {
+        KeyCode::Esc if action_press(key) => {
+            return KeyIntent::Action(AppAction::Effect(
+                crate::tui::event::EffectAction::AnswerConfirmation(false),
+            ));
+        }
+        KeyCode::Enter
+            if action_press(key) && crate::interaction::valid_single_line_reply(text) =>
+        {
+            ModalAction::SubmitDenial(request)
+        }
+        KeyCode::Home => ModalAction::DenialEdit(Edit::Start),
+        KeyCode::End => ModalAction::DenialEdit(Edit::End),
+        KeyCode::Char('\u{2028}' | '\u{2029}') => return KeyIntent::Noop,
+        _ => match Edit::from_key(key) {
+            Some(edit) => ModalAction::DenialEdit(edit),
+            None => return KeyIntent::Noop,
+        },
+    };
+    KeyIntent::Action(AppAction::Modal(action))
+}
+
 pub(super) fn map_question_prompt_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    use crate::tui::event::{DetailModal::QuestionPrompt, QuestionMode};
+    let mode = |value| KeyIntent::Action(AppAction::Modal(ModalAction::QuestionReply(value)));
     if app.typed_question_open() {
+        if app.modal_ui.question_mode.editing() {
+            match key.code {
+                KeyCode::Esc => return mode(QuestionMode::Choose),
+                KeyCode::Enter
+                    if !action_press(key)
+                        || !crate::interaction::valid_single_line_reply(
+                            &app.modal_ui.question_answer.1.text,
+                        ) =>
+                {
+                    return KeyIntent::Noop;
+                }
+                KeyCode::Char('\u{2028}' | '\u{2029}') => return KeyIntent::Noop,
+                _ => {}
+            }
+        }
         return map_typed_question_key(key);
+    }
+    if matches!(app.modal_ui.question_mode, QuestionMode::Choose)
+        && action_press(key)
+        && let Some(ModalKind::Detail(QuestionPrompt {
+            multiple,
+            selected,
+            cursor,
+            ..
+        })) = &app.modal
+    {
+        match key.code {
+            KeyCode::F(2) => return mode(QuestionMode::Other),
+            KeyCode::F(3) => {
+                let picks = if *multiple {
+                    selected
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, on)| on.then_some(i))
+                        .collect()
+                } else {
+                    vec![*cursor]
+                };
+                if !picks.is_empty() {
+                    return mode(QuestionMode::Note(picks));
+                }
+                return KeyIntent::Noop;
+            }
+            _ => {}
+        }
     }
     // Someone who starts bonsai and types at once must not answer a question
     // they have not read, least of all whether to trust the project.
@@ -197,7 +271,7 @@ pub(super) fn map_question_prompt_key(key: KeyEvent, app: &AppState) -> KeyInten
     }
 }
 
-/// A question without options: printable keys write the answer.
+/// In the answer editor printable keys always write to the field.
 fn map_typed_question_key(key: KeyEvent) -> KeyIntent {
     let action = match key.code {
         KeyCode::Tab => ModalAction::CloseModal,

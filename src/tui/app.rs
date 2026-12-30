@@ -488,7 +488,7 @@ impl AppState {
             &self.modal,
             Some(ModalKind::Detail(
                 crate::tui::event::DetailModal::QuestionPrompt { options, .. }
-            )) if options.is_empty()
+            )) if options.is_empty() || self.modal_ui.question_mode.editing()
         )
     }
 
@@ -530,6 +530,7 @@ impl AppState {
             && self.modal_ui.question_answer.0 != *request_id
         {
             self.modal_ui.question_answer = (*request_id, Default::default());
+            self.modal_ui.question_mode = Default::default();
         }
         self.modal_ui.confirmation = None;
         self.modal_ui.picker_parent = None;

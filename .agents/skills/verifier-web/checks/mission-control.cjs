@@ -143,7 +143,7 @@ async function check() {
         const panel = page.locator('#approval');
         assert.ok(await panel.evaluate(n => n.scrollHeight <= n.clientHeight + 1),
           'A short file change and its choices should fit at ' + width);
-        assert.equal(await panel.locator('.actions > button:visible').count(), 2);
+        assert.equal(await panel.locator('.actions > button:visible').count(), 3);
         assert.ok(await page.locator('#conversation').evaluate(n => n.clientHeight >= 80));
         assert.ok(await panel.locator('.target .added').first().isVisible());
         const options = panel.locator('summary');
@@ -155,8 +155,20 @@ async function check() {
           'Keep More options beside the immediate decisions so a long diff cannot clip it');
         await deny.focus();
         await page.keyboard.press('Tab');
+        const explain = panel.getByRole('button', { name: 'Deny and explain…', exact: true });
+        assert.ok(await explain.evaluate(node => node === document.activeElement));
+        const bounds = await explain.boundingBox();
+        assert.ok(bounds && bounds.width >= 44 && bounds.height >= 44 &&
+          bounds.x >= refusal.x + refusal.width && bounds.x + bounds.width <= more.x);
+        await page.keyboard.press('Enter');
+        const field = panel.getByRole('textbox');
+        assert.ok(await field.evaluate(node => node === document.activeElement));
+        await field.fill('Show me a patch first');
+        await page.keyboard.press('Escape');
+        assert.ok(await explain.evaluate(node => node === document.activeElement));
+        await page.keyboard.press('Tab');
         assert.ok(await options.evaluate(node => node === document.activeElement),
-          'Tab from Deny must reach More options');
+          'Tab from Deny and explain must reach More options');
         await page.keyboard.press('Enter');
         for (const name of ['Allow in this session', 'Always in this project', 'Never in this project']) {
           const choice = panel.getByRole('button', {name, exact:true});

@@ -96,6 +96,13 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 
     if app.modal_ui.confirmation.is_some() && app.modal.is_some() {
         use crate::tui::event::EffectAction::AnswerConfirmation;
+        if let Some(crate::tui::event::PendingConfirmation::Denial {
+            request,
+            explanation,
+        }) = &app.modal_ui.confirmation
+        {
+            return map_denial_key(key, *request, &explanation.text);
+        }
         return match key.code {
             KeyCode::Char('y' | 'Y')
                 if key.kind == KeyEventKind::Press
@@ -1531,6 +1538,22 @@ mod tests {
     }
 
     #[test]
+    fn deny_and_explain_is_only_available_for_tool_requests() {
+        use PromptFamily::*;
+        let key = KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT);
+        for family in [Permission, SandboxEscalation, WebDomain, ExtensionTool] {
+            assert!(matches!(
+                map_prompt_decision_key(family, key),
+                KeyIntent::Action(AppAction::Modal(_))
+            ));
+        }
+        assert!(matches!(
+            map_prompt_decision_key(HookTrust, key),
+            KeyIntent::Noop
+        ));
+    }
+
+    #[test]
     fn approval_prompts_ignore_chords_and_auto_repeat() {
         use crate::tui::event::PromptFamily::*;
         for family in [
@@ -1540,7 +1563,7 @@ mod tests {
             ExtensionTool,
             HookTrust,
         ] {
-            for code in "asmpndq"
+            for code in "asmpndqe"
                 .chars()
                 .map(KeyCode::Char)
                 .chain([KeyCode::Enter, KeyCode::Esc])

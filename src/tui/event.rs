@@ -382,6 +382,11 @@ pub enum PromptDecision {
 /// or rewinding a session. The underlying dialog remains open for inspection.
 #[derive(Debug)]
 pub(crate) enum PendingConfirmation {
+    /// Only this request's failed tool result can carry the explanation.
+    Denial {
+        request: u64,
+        explanation: crate::tui::filter::Filter,
+    },
     Project {
         family: PromptFamily,
         decision: PromptDecision,
@@ -454,6 +459,28 @@ impl SubtaskListPane {
 }
 
 impl ModalKind {
+    /// Return the tool request and its timer label. Hook trust has no tool
+    /// result, and sandbox decisions never reset a permission timer.
+    pub(crate) fn denial_target(&self) -> Option<(u64, Option<&str>)> {
+        match self {
+            Self::Detail(DetailModal::PermissionPrompt {
+                request_id,
+                command,
+                ..
+            }) => Some((*request_id, Some(command))),
+            Self::Detail(DetailModal::WebDomainPrompt {
+                request_id, url, ..
+            }) => Some((*request_id, Some(url))),
+            Self::Detail(DetailModal::ExtensionToolPrompt { request_id, id, .. }) => {
+                Some((*request_id, Some(id)))
+            }
+            Self::Detail(DetailModal::SandboxEscalationPrompt { request_id, .. }) => {
+                Some((*request_id, None))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_confirmation(&self) -> bool {
         matches!(
             self,
@@ -1690,6 +1717,23 @@ pub enum ContextAction {
     ContextCollapseSelected,
 }
 
+/// Only agent questions opt into alternatives. A note keeps its original
+/// selections even when a hidden prompt is rebuilt with the cursor at zero.
+#[derive(Debug, Clone, Default)]
+pub enum QuestionMode {
+    #[default]
+    Fixed,
+    Choose,
+    Other,
+    Note(Vec<usize>),
+}
+
+impl QuestionMode {
+    pub(crate) fn editing(&self) -> bool {
+        matches!(self, Self::Other | Self::Note(_))
+    }
+}
+
 /// Actions handled by the modal reducer.
 #[derive(Debug, Clone)]
 pub enum ModalAction {
@@ -1775,12 +1819,16 @@ pub enum ModalAction {
         family: PromptFamily,
         decision: PromptDecision,
     },
+    ExplainDenial,
+    DenialEdit(crate::tui::filter::Edit),
+    SubmitDenial(u64),
     ResetPermissionToolTimer {
         command: String,
         /// Supplied by the caller so the reducer stays a pure, clock-free
         /// state transition.
         at: std::time::Instant,
     },
+    QuestionReply(QuestionMode),
     QuestionMove(i16),
     QuestionToggle,
     /// Edit the typed answer to a question without options.

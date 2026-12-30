@@ -1616,10 +1616,11 @@ export function answeredLine(request, value, now = new Date()) {
     if (value.text != null) return `Answered “${oneLine(value.text)}” · ${time}`;
     if (!value.choices) return `Dismissed “${oneLine(request.header || request.prompt || 'question')}” · ${time}`;
     const labels = value.choices.map((i) => request.options?.[i]?.label ?? `#${i + 1}`);
-    return `Answered ${labels.join(', ')} · ${time}`;
+    return `Answered ${labels.join(', ')}${value.note ? ' · ' + oneLine(value.note) : ''} · ${time}`;
   }
   const target = promptTarget(request);
-  return `${DECISION_DONE[value.decision] ?? value.decision} · ${time}${target ? ` · ${oneLine(target)}` : ''}`;
+  const decision = value.kind === 'deny_and_explain' ? 'deny' : value.decision;
+  return `${DECISION_DONE[decision] ?? decision} · ${time}${target ? ` · ${oneLine(target)}` : ''}`;
 }
 
 function oneLine(text) {
@@ -1637,13 +1638,13 @@ export function renderPrompt(request, onAnswer, response = {}) {
   const status = liveRegion('status', 'span', 'response-status');
   /** @type {(HTMLButtonElement|HTMLInputElement)[]} */
   const buttons = [];
-  let submit, field;
+  let submit, field, explain;
   const sync = () => {
     const locked = !!response.sending || response.sent;
-    for (const b of buttons) b.disabled = !!locked || (b === submit && !field && !response.picked.size);
+    for (const b of buttons) b.disabled = !!locked || (b === submit && !response.picked?.size && (request.allow_custom ? !field.value.trim() : !field));
     error.textContent = response.error ?? '';
     status.textContent = response.sending ? 'Sending…' : response.sent ? 'Sent'
-      : submit && !field ? `${response.picked.size} selected` : '';
+      : submit && response.picked ? `${response.picked.size} selected` : '';
   };
   const answer = async value => {
     if (response.sending || response.sent) return;
@@ -1666,6 +1667,24 @@ export function renderPrompt(request, onAnswer, response = {}) {
     return b;
   };
 
+  const validLine = () => {
+    const text = field.value.trim();
+    if (text && new Blob([text]).size <= 512 && !/[\p{Cc}\u2028\u2029]/u.test(field.value)) return true;
+    error.textContent = 'Enter one line, up to 512 bytes.';
+    return false;
+  };
+  const typed = (label, send) => {
+    field = el('input');
+    field.ariaLabel = label;
+    field.value = response.text ?? '';
+    field.oninput = () => { response.text = field.value; sync(); };
+    field.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) return send(); };
+    buttons.push(field);
+    const row = el('div', 'field');
+    row.append(field);
+    return row;
+  };
+
   const title = promptTitle(request);
   const head = el('div', 'head');
   head.append(el('span', 'title', title));
@@ -1679,44 +1698,39 @@ export function renderPrompt(request, onAnswer, response = {}) {
     if (request.header && request.prompt) card.append(el('div', 'question', request.prompt));
     const options = request.options ?? [];
     const list = el('div', 'options');
-    if (!options.length) {
-      // No choices: the question asks for a typed answer.
-      const send = () => answer({ kind: 'question', text: field.value.trim() });
-      field = el('input');
-      field.ariaLabel = request.prompt || title;
-      field.maxLength = 512;
-      field.value = response.text ?? '';
-      field.oninput = () => { response.text = field.value; };
-      field.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) send(); };
-      buttons.push(field);
-      const row = el('div', 'field');
-      row.append(field);
-      card.append(row);
-      submit = button('Answer', 'primary', send);
-      actions.append(submit);
-    } else if (request.multiple) {
-      const picked = response.picked ??= new Set(options.flatMap((o, i) => (o.preselected ? [i] : [])));
-      submit = button('Answer', 'primary', () => answer({ kind: 'question', choices: [...picked].sort((a, b) => a - b) }));
+    const picked = request.multiple && options.length
+      ? response.picked ??= new Set(options.flatMap((o, i) => o.preselected ? [i] : [])) : null;
+    const send = (choices = picked?.size ? [...picked].sort((a, b) => a - b) : null) => {
+      const text = field?.value.trim();
+      if (request.allow_custom && (!choices || text) && !validLine()) return;
+      if (!choices && !field) return;
+      return answer({ kind:'question', ...(choices
+        ? { choices, ...(text && { note:text }) } : { text }) });
+    };
+    if (options.length) {
       options.forEach((option, index) => {
         const row = button('', 'option', () => {
+          if (!picked) return send([index]);
           if (picked.has(index)) picked.delete(index);
           else picked.add(index);
           row.setAttribute('aria-pressed', String(picked.has(index)));
           sync();
         });
-        row.setAttribute('aria-pressed', String(picked.has(index)));
-        row.append(el('span', 'check'), optionText(option));
+        if (picked) row.setAttribute('aria-pressed', String(picked.has(index)));
+        row.append(picked ? el('span', 'check') : el('span', 'index', String(index + 1)), optionText(option));
         list.append(row);
       });
       card.append(list);
+    }
+    if (!options.length || request.allow_custom) {
+      const label = request.allow_custom ? 'Other… or type a note before choosing' : request.prompt || title;
+      card.append(typed(label, send));
+      if (request.allow_custom) field.placeholder = label;
+      else field.maxLength = 512;
+    }
+    if (picked || field) {
+      submit = button(request.allow_custom && !picked ? 'Send other answer' : 'Answer', 'primary', () => send());
       actions.append(submit);
-    } else {
-      options.forEach((option, index) => {
-        const row = button('', 'option', () => answer({ kind: 'question', choices: [index] }));
-        row.append(el('span', 'index', String(index + 1)), optionText(option));
-        list.append(row);
-      });
-      card.append(list);
     }
     actions.append(button('Dismiss', 'quiet', () => answer({ kind: 'question', choices: null })));
   } else {
@@ -1757,6 +1771,38 @@ export function renderPrompt(request, onAnswer, response = {}) {
       if (hasOnce && (fileRule || decision === 'deny_for_project' || (similar && ['allow_matching', 'allow_for_session'].includes(decision)))) choices.append(choice);
       else actions.append(choice);
     }
+    if (decisions.includes('deny') && ['permission', 'sandbox', 'extension', 'web_domain'].includes(request.kind)) {
+      const open = button('Deny and explain…', '', () => explain(true));
+      actions.append(open);
+      explain = focus => {
+        const original = [...actions.children];
+        const count = buttons.length;
+        const send = () => {
+          if (validLine()) return answer({ kind: 'deny_and_explain', text: field.value.trim() });
+        };
+        const row = typed('What should Bonsai do instead?', send);
+        field.placeholder = field.ariaLabel;
+        const cancel = () => {
+          if (response.sending || response.sent) return;
+          card.onkeydown = null;
+          response.text = null;
+          error.textContent = response.error = '';
+          buttons.length = count;
+          row.remove();
+          actions.replaceChildren(...original);
+          open.focus();
+        };
+        card.onkeydown = e => {
+          if (e.key === 'Escape' && !e.isComposing) {
+            e.stopPropagation();
+            cancel();
+          }
+        };
+        card.insertBefore(row, actions);
+        actions.replaceChildren(button('Send denial', 'primary', send), button('Cancel', 'quiet', cancel), status);
+        if (focus) field.focus();
+      };
+    }
     if (choices.childElementCount) {
       extra.append(el('summary', '', 'More options'), choices);
       extra.ontoggle = () => { if (extra.open) extra.scrollIntoView({ block: 'nearest' }); };
@@ -1765,6 +1811,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
   }
   actions.append(status);
   card.append(actions, error);
+  if (response.text != null) explain?.(false);
   sync();
   response.sending?.then(sync);
   return card;

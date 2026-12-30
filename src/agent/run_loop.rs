@@ -825,7 +825,7 @@ impl Agent {
         }
         let mut skipped_rust_edits = Vec::new();
         for completed in skipped_tool_results(skipped_calls, reason) {
-            completed.report(sink, None);
+            completed.report(sink);
             self.apply_tool_result(
                 completed,
                 sink,

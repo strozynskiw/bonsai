@@ -128,9 +128,14 @@ pub(crate) fn interaction(request: &R) -> Value {
             header,
             options,
             multiple,
+            allow_custom,
             origin,
         } => {
-            json!({"kind":"question","request_id":request_id,"prompt":prompt,"header":header,"multiple":multiple,"origin":origin,"options":options.iter().map(|o|json!({"label":o.label,"description":o.description,"preselected":o.preselected})).collect::<Vec<_>>() })
+            let mut question = json!({"kind":"question","request_id":request_id,"prompt":prompt,"header":header,"multiple":multiple,"origin":origin,"options":options.iter().map(|o|json!({"label":o.label,"description":o.description,"preselected":o.preselected})).collect::<Vec<_>>() });
+            if *allow_custom {
+                question["allow_custom"] = json!(true);
+            }
+            question
         }
         R::ExtensionTool {
             request_id,
@@ -155,6 +160,9 @@ pub(crate) fn interaction(request: &R) -> Value {
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Answer {
+    DenyAndExplain {
+        text: String,
+    },
     Permission {
         decision: String,
     },
@@ -164,7 +172,10 @@ pub(crate) enum Answer {
     Question {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choices: Option<Vec<usize>>,
-        /// The answer to a question without options.
+        /// An optional note on the chosen indices, never a choice itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// The answer to a question without options or a typed alternative.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
@@ -172,6 +183,13 @@ pub(crate) enum Answer {
 impl Answer {
     pub(crate) fn outcome(self) -> anyhow::Result<O> {
         Ok(match self {
+            Self::DenyAndExplain { text } => {
+                anyhow::ensure!(
+                    crate::interaction::valid_single_line_reply(&text),
+                    "Invalid denial explanation"
+                );
+                O::DenyAndExplain(text)
+            }
             Self::Permission { decision } => O::Permission(match decision.as_str() {
                 "allow_once" => P::AllowOnce,
                 "allow_matching" => P::AllowMatching,
@@ -190,14 +208,18 @@ impl Answer {
                 _ => anyhow::bail!("Invalid decision"),
             }),
             Self::Question {
-                choices: Some(_),
-                text: Some(_),
-            } => anyhow::bail!("Send either choices or text"),
-            Self::Question { choices, text } => O::Question(
-                choices
-                    .map(InteractionAnswer::Choices)
-                    .or(text.map(InteractionAnswer::Text)),
-            ),
+                choices,
+                text,
+                note,
+            } => O::Question(match (choices, text, note) {
+                (Some(choices), None, Some(note)) => {
+                    Some(InteractionAnswer::Annotated { choices, note })
+                }
+                (Some(choices), None, None) => Some(InteractionAnswer::Choices(choices)),
+                (None, Some(text), None) => Some(InteractionAnswer::Text(text)),
+                (None, None, None) => None,
+                _ => anyhow::bail!("Send choices with an optional note or a text answer"),
+            }),
         })
     }
 }

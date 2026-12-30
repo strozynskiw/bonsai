@@ -141,6 +141,7 @@ pub(crate) struct ModalUiState {
     /// The typed answer and the question it belongs to, so hiding a question
     /// to look something up keeps the text.
     pub(crate) question_answer: (u64, crate::tui::filter::Filter),
+    pub(crate) question_mode: crate::tui::event::QuestionMode,
     /// Text typed while a question is open went to the draft. Its Enter was
     /// meant for the message, so the question waits for a deliberate choice.
     pub(crate) typed_at_question: bool,

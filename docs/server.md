@@ -586,8 +586,28 @@ other permission decisions are allowed only as advertised. Sandbox prompts use
 only when advertised. It is omitted for a combined destructive confirmation.
 Questions use `{"kind":"question","choices":[0]}`; null cancels. A question with
 an empty `options` list asks for text: answer `{"kind":"question","text":"main"}`,
-at most 512 bytes. There is no
-HTTP approve-all beyond the commands listed in one prompt. Unknown/stale/wrong-run/wrong-type answers cannot grant authority.
+at most 512 bytes. There is no HTTP approve-all beyond the
+commands listed in one prompt. Unknown, stale, wrong-run or wrong-type
+answers cannot grant authority.
+
+For an agent question advertising `allow_custom: true`, the user can also
+send `text` instead of picking an option. To add a note, send
+`{"kind":"question","choices":[0],"note":"Keep the tests."}`.
+Each alternative or note must be a nonblank line of at most 512 UTF-8
+bytes without control characters. A note requires valid choices. Never
+combine `text` with `choices` or `note`. The answer applies only to that
+question. It grants no permissions.
+
+In the browser, use the **Other…** field and send your answer. For a
+single choice with a note, type the note first and click the choice.
+For several choices, tick the options, type the note and choose **Answer**.
+
+For a permission, sandbox, web domain or extension tool prompt, a client can
+also reply with `{"kind":"deny_and_explain","text":"Show me the patch first."}`.
+This refuses just that action and sends the reason with the failed tool result
+in the current turn. It grants no permission and saves no rule. Send one
+nonblank line of at most 512 UTF-8 bytes, without control characters or a
+`decision` field. Questions and hook trust prompts reject this answer.
 
 Several workers can have pending prompts at once. For a permission request
 in an `interaction` event or the snapshot’s `pending` list, show `origin`

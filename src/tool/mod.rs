@@ -64,8 +64,8 @@ pub(crate) mod write_scope;
 
 pub(crate) use action_policy::{
     ActionEffect, ActionPlan, ActionPolicy, AuthorizationCallContext, AuthorizationLedger,
-    AuthorizationVerdict, MutationTarget, authorization_verdict, current_tool_call_id,
-    record_tool_denial, with_authorization_call_context,
+    AuthorizationVerdict, MutationTarget, ToolDenial, authorization_verdict, current_tool_call_id,
+    observe_tool_denial, record_tool_denial, with_authorization_call_context,
 };
 pub use agent::{AgentTool, BatchWarning};
 pub(crate) use agent::{

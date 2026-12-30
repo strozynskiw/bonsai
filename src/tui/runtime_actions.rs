@@ -961,6 +961,7 @@ mod tests {
                                     crate::interaction::QuestionOption::new("b", ""),
                                 ],
                                 multiple: true,
+                                allow_custom: false,
                                 origin: None,
                             },
                         )
@@ -984,6 +985,7 @@ mod tests {
             header,
             options,
             multiple,
+            allow_custom: _,
             origin,
         } = request
         else {
@@ -1049,6 +1051,7 @@ mod tests {
                     header: None,
                     options: Vec::new(),
                     multiple: false,
+                    allow_custom: false,
                     origin: None,
                 }
             ),

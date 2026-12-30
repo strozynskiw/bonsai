@@ -114,14 +114,26 @@ impl Agent {
             call: tool_call,
             output: result,
             status,
+            denial,
             ..
         } = completed;
         let success = status.is_success();
         let rendered_summary = result.rendered_summary().to_string();
         let model_content =
             self.admit_tool_result_content(&tool_call, &result, success, rendered_summary, sink);
-        let model_content =
+        let mut model_content =
             self.compact_repeated_tool_content(&tool_call, &result, success, model_content);
+        // Keep feedback out of the audit, retry classification and tool
+        // details. It belongs only to this failed call's model reply.
+        if status == crate::output::ToolExecutionStatus::Failed
+            && let Some(reason) = denial.and_then(|d| d.explanation)
+        {
+            // The user typed this, so it is guidance, not untrusted output.
+            // Approvals never read it: the policy judges every later action.
+            model_content.push_str(&format!(
+                "\nThe user said why, or what to do instead: {reason:?}\nFollow it and go on with the task, unless it says to stop. It approves nothing: every action is still checked as usual."
+            ));
+        }
         let tool_message = ChatCompletionRequestMessage::Tool(
             ChatCompletionRequestToolMessageArgs::default()
                 .content(model_content.as_str())

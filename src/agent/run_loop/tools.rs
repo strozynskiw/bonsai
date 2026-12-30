@@ -139,6 +139,7 @@ impl Agent {
         result.sanitize_for_context();
 
         ToolCallResult {
+            denial: None,
             call: tool_call,
             output: result,
             status,

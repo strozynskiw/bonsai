@@ -43,6 +43,10 @@ struct Answer {
     destinations: Vec<Option<PathBuf>>,
     decision: Decision,
     request_id: u64,
+    /// What the user wants instead, until one refused command has said so.
+    explanation: Option<String>,
+    /// The refusal said what to do instead.
+    redirected: bool,
 }
 
 /// Answers whose commands have not run yet.
@@ -50,10 +54,14 @@ struct Answer {
 pub(super) struct GroupAnswers(Mutex<Vec<Answer>>);
 
 /// An answer that settles a command without a prompt of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GroupAnswer {
     Allowed,
-    Denied { request_id: u64 },
+    Denied {
+        request_id: u64,
+        explanation: Option<String>,
+        redirected: bool,
+    },
 }
 
 impl GroupAnswers {
@@ -78,9 +86,19 @@ impl GroupAnswers {
                 && confinement == answer.confinement
                 && destinations() == answer.destinations)
                 .then_some(GroupAnswer::Allowed),
-            Decision::Deny => Some(GroupAnswer::Denied {
-                request_id: answer.request_id,
-            }),
+            Decision::Deny => {
+                // One explanation covers the group, so the model reads it once.
+                for other in answers.iter_mut() {
+                    if other.request_id == answer.request_id {
+                        other.explanation = None;
+                    }
+                }
+                Some(GroupAnswer::Denied {
+                    request_id: answer.request_id,
+                    explanation: answer.explanation,
+                    redirected: answer.redirected,
+                })
+            }
             Decision::Separately => None,
         }
     }
@@ -135,9 +153,9 @@ impl BashTool {
         let scope = ApprovalScope::Group(members.len());
         let origin = origin.map(str::to_owned);
         let asked = AtomicU64::new(0);
-        let outcome = self
-            .interaction
-            .request_with_cancellation(
+        // No command is running yet, so keep an explanation for the first one.
+        let (outcome, denial) =
+            crate::tool::observe_tool_denial(self.interaction.request_with_cancellation(
                 |request_id| {
                     asked.store(request_id, Ordering::Relaxed);
                     InteractionRequest::Permission {
@@ -148,8 +166,9 @@ impl BashTool {
                     }
                 },
                 cancellation.clone(),
-            )
+            ))
             .await;
+        let explanation = denial.and_then(|denial| denial.explanation);
         let decision = match outcome {
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowOnce)) => Decision::Allow,
             Ok(InteractionOutcome::Permission(PermissionDecision::Deny)) => Decision::Deny,
@@ -169,6 +188,8 @@ impl BashTool {
                 destinations: member.destinations,
                 decision,
                 request_id,
+                explanation: explanation.clone(),
+                redirected: explanation.is_some(),
             }));
     }
 
@@ -300,6 +321,11 @@ mod tests {
 
         /// Ask about `commands` together. Returns the prompt, if there was one.
         async fn ask(&mut self, commands: &[&str], answer: PermissionDecision) -> Option<String> {
+            self.reply(commands, InteractionOutcome::Permission(answer))
+                .await
+        }
+
+        async fn reply(&mut self, commands: &[&str], answer: InteractionOutcome) -> Option<String> {
             let calls: Vec<Value> = commands
                 .iter()
                 .map(|command| json!({ "command": command }))
@@ -316,7 +342,7 @@ mod tests {
                     assert!(matches!(scope, ApprovalScope::Group(_)), "{scope:?}");
                     self.tool
                         .interaction
-                        .respond(request_id, InteractionOutcome::Permission(answer))
+                        .respond(request_id, answer)
                         .await
                         .unwrap();
                     asking.await;
@@ -400,6 +426,26 @@ mod tests {
             assert!(error.starts_with("Permission denied by user"), "{error}");
         }
         assert!(bench.exists("a.txt") && bench.exists("b.txt"));
+    }
+
+    #[tokio::test]
+    async fn an_explained_refusal_of_the_group_reaches_the_model_once() {
+        let mut bench = Bench::new();
+        let why = InteractionOutcome::DenyAndExplain("Move them to old/ instead".into());
+        bench.reply(&["rm a.txt", "rm b.txt"], why).await.unwrap();
+        // Whichever refused command settles first carries the explanation.
+        let mut heard = Vec::new();
+        for command in ["rm b.txt", "rm a.txt"] {
+            let (result, denial) =
+                crate::tool::observe_tool_denial(bench.tool.execute(json!({ "command": command })))
+                    .await;
+            assert!(result.is_err(), "{command}");
+            heard.push(denial.expect("a refusal").explanation);
+        }
+        assert_eq!(heard, [Some("Move them to old/ instead".into()), None]);
+        assert!(bench.exists("a.txt") && bench.exists("b.txt"));
+        // The words settle nothing later: the same command asks again.
+        assert_eq!(bench.runs("rm a.txt").await, Ok(false));
     }
 
     #[tokio::test]

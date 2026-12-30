@@ -661,6 +661,7 @@ async fn put(
             header: Some(header),
             options,
             multiple,
+            allow_custom: false,
             origin: None,
         },
         withdrawn,

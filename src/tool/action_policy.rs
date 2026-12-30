@@ -335,50 +335,65 @@ fn exact_files_scope(tool_name: &str, mut paths: Vec<&Path>, labels: &str) -> St
     )
 }
 
+/// Describes just the refusal for the current tool invocation. Only the
+/// request id is used by the transcript and authorization records.
+#[derive(Debug)]
+pub(crate) struct ToolDenial {
+    pub(crate) request_id: u64,
+    pub(crate) explanation: Option<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct AuthorizationCallContext {
     tool_call_id: String,
-    denied_request_id: std::cell::Cell<Option<u64>>,
     sink: SharedSink,
 }
 
 impl AuthorizationCallContext {
     pub(crate) fn new(tool_call_id: String, sink: SharedSink) -> Self {
-        Self {
-            tool_call_id,
-            sink,
-            denied_request_id: Default::default(),
-        }
+        Self { tool_call_id, sink }
     }
 }
 
 tokio::task_local! {
     static AUTHORIZATION_CALL_CONTEXT: AuthorizationCallContext;
+    static TOOL_DENIAL: std::cell::Cell<Option<ToolDenial>>;
 }
 
 pub(crate) async fn with_authorization_call_context<F>(
     context: AuthorizationCallContext,
     future: F,
-) -> (F::Output, Option<u64>)
+) -> (F::Output, Option<ToolDenial>)
 where
     F: Future,
 {
     AUTHORIZATION_CALL_CONTEXT
-        .scope(context, async {
+        .scope(context, observe_tool_denial(future))
+        .await
+}
+
+/// Runs `future` and returns the refusal the user gave during it, if any.
+pub(crate) async fn observe_tool_denial<F>(future: F) -> (F::Output, Option<ToolDenial>)
+where
+    F: Future,
+{
+    TOOL_DENIAL
+        .scope(Default::default(), async {
             let output = future.await;
-            (
-                output,
-                AUTHORIZATION_CALL_CONTEXT.with(|call| call.denied_request_id.get()),
-            )
+            (output, TOOL_DENIAL.with(std::cell::Cell::take))
         })
         .await
 }
 
 /// Only a validated interactive response can identify a denial. Each
 /// concurrent invocation has its own context, including nested dispatches.
-pub(crate) fn record_tool_denial(request_id: u64) {
-    let _ =
-        AUTHORIZATION_CALL_CONTEXT.try_with(|call| call.denied_request_id.set(Some(request_id)));
+pub(crate) fn record_tool_denial(request_id: u64, explanation: Option<String>) {
+    let _ = TOOL_DENIAL.try_with(|denial| {
+        denial.set(Some(ToolDenial {
+            request_id,
+            explanation,
+        }));
+    });
 }
 
 /// The id of the tool call currently executing on this task, when running
@@ -1576,11 +1591,13 @@ async fn parallel_denials_are_bound_to_their_own_calls() {
     };
     let (a, b) = tokio::join!(
         with_authorization_call_context(call("one"), async {
-            record_tool_denial(9);
+            record_tool_denial(9, Some("Show a patch".into()));
             tokio::task::yield_now().await;
         }),
         with_authorization_call_context(call("two"), tokio::task::yield_now())
     );
-    assert_eq!(a.1, Some(9));
-    assert_eq!(b.1, None);
+    let denied = a.1.unwrap();
+    assert_eq!(denied.request_id, 9);
+    assert_eq!(denied.explanation.as_deref(), Some("Show a patch"));
+    assert!(b.1.is_none());
 }

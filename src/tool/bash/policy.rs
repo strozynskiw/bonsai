@@ -870,20 +870,30 @@ impl BashTool {
             level,
             ..
         } = prompt;
+        let allowed = answer == GroupAnswer::Allowed;
         let (decision, reason) = match answer {
             GroupAnswer::Allowed => {
                 self.ensure_not_denied(cwd, command, analysis)?;
                 ("allow", "user allowed once with other commands")
             }
-            GroupAnswer::Denied { request_id } => {
-                crate::interaction::InteractionService::note_grouped_denial(request_id, command);
+            GroupAnswer::Denied {
+                request_id,
+                explanation,
+                redirected,
+            } => {
+                crate::interaction::InteractionService::note_grouped_denial(
+                    request_id,
+                    command,
+                    explanation,
+                    redirected,
+                );
                 ("deny", "user denied with other commands")
             }
         };
         self.authorization_ledger
             .record(plan, permission, level, decision, reason)
             .await?;
-        if answer == GroupAnswer::Allowed {
+        if allowed {
             return Ok(());
         }
         let refusal = PermissionAnswer::Deny.refusal(command).unwrap_or_default();

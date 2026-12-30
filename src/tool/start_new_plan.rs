@@ -75,6 +75,7 @@ impl StartNewPlanTool {
                 header: Some("Start new plan".to_string()),
                 options,
                 multiple: false,
+                allow_custom: false,
                 origin,
             })
             .await;

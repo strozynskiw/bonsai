@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTarget, renderTool, renderTranscript, waitsFor } = await import(`${dir}/view.js`);
+const { answeredLine, previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTarget, renderTool, renderTranscript, waitsFor } = await import(`${dir}/view.js`);
 const { PromptResponses, entryKey } = await import(`${dir}/responses.js`);
 const { InboxView } = await import(`${dir}/inbox.js`);
 
@@ -147,7 +147,7 @@ const request = {
 const answers = [];
 const card = renderPrompt(request, (prompt, value) => answers.push([prompt, value]));
 const actions = card.children.find(n => n.className === 'actions');
-assert.deepEqual(labels(actions.children.filter(n => n.tag === 'button')), ['Allow once', 'Allow in this session', 'Always in this project', 'Deny']);
+assert.deepEqual(labels(actions.children.filter(n => n.tag === 'button')), ['Allow once', 'Allow in this session', 'Always in this project', 'Deny', 'Deny and explain…']);
 const [more] = card.all('details');
 assert.deepEqual(labels(more.all('button')), ['Never in this project']);
 assert.equal(answers.length, 0);
@@ -157,7 +157,7 @@ assert.ok(card.all('button').every(b => b.disabled));
 for (const decisions of [['allow_once', 'deny'], ['deny'], ['allow_for_project', 'deny']]) {
   const prompt = renderPrompt({ ...request, decisions }, assert.fail);
   assert.equal(prompt.all('details').length, 0);
-  assert.equal(prompt.all('button').length, decisions.length);
+  assert.equal(prompt.all('button').length, decisions.length + 1);
   const primary = prompt.all('button').filter(b => b.className.includes('primary'));
   assert.deepEqual(labels(primary), decisions.includes('allow_once') ? ['Allow once'] : []);
 }
@@ -171,7 +171,7 @@ for (const decisions of [['allow_once', 'deny'], ['deny'], ['allow_for_project',
   const prompt = renderPrompt(variants, (req, value) => sent.push([req, value]));
   assert.ok(prompt.querySelector('.head').querySelector('.detail').textContent.includes(variants.family));
   const buttons = prompt.querySelector('.actions').children.filter(n => n.tag === 'button');
-  assert.deepEqual(labels(buttons), ['Allow once', 'Allow similar this session', 'Always in this project', 'Deny']);
+  assert.deepEqual(labels(buttons), ['Allow once', 'Allow similar this session', 'Always in this project', 'Deny', 'Deny and explain…']);
   assert.deepEqual(labels(prompt.all('details')[0].all('button')), ['This exact command this session', 'Never in this project']);
   await buttons[1].click();
   assert.deepEqual(sent, [[variants, { kind: 'permission', decision: 'allow_similar' }]]);
@@ -208,7 +208,7 @@ for (const [kind, scope, access, recommended, expected] of [
   assert.match(prompt['aria-label'], /anonymous HTTPS read/);
   assert.equal(prompt.querySelector('.target').textContent, read.command);
   assert.equal(prompt.all('details').length, 0);
-  assert.deepEqual(labels(prompt.all('button')), ['Allow once', 'Allow in this session', 'Deny']);
+  assert.deepEqual(labels(prompt.all('button')), ['Allow once', 'Allow in this session', 'Deny', 'Deny and explain…']);
   await prompt.all('button')[1].click();
   assert.deepEqual(sent, [[read, { kind: 'permission', decision: 'allow_matching' }]]);
 }
@@ -259,13 +259,13 @@ for (const [kind, scope, access, recommended, expected] of [
   assert.equal(preview(write + diff + '\ndiff --bonsai created another.txt')[0], write);
   const once = renderPrompt({ ...request, scope: 'once', decisions: ['allow_once', 'deny'] }, assert.fail);
   assert.equal(once.querySelector('.head').querySelector('.detail').textContent, 'Asks every time');
-  assert.deepEqual(labels(once.all('button')), ['Allow once', 'Deny']);
+  assert.deepEqual(labels(once.all('button')), ['Allow once', 'Deny', 'Deny and explain…']);
   const reasoned = renderPrompt({ ...request, scope: 'once', command: "python3 - <<'PY'\nprint(1)\nPY\nAlways ask · segment 1 · interpreter",
     decisions: ['allow_once', 'deny'] }, assert.fail);
   assert.equal(reasoned.querySelector('.target').textContent, "python3 - <<'PY'\nprint(1)\nPY");
   assert.equal(reasoned.querySelector('.question').textContent, 'Always ask · segment 1 · interpreter');
   assert.ok(!reasoned.querySelector('.head').querySelector('.detail'));
-  assert.deepEqual(labels(reasoned.all('button')), ['Allow once', 'Deny']);
+  assert.deepEqual(labels(reasoned.all('button')), ['Allow once', 'Deny', 'Deny and explain…']);
   const worker = renderPrompt({ ...request, scope: 'once', origin: 'tests',
     command: 'python3 -B -m unittest\nAlways ask · interpreter', decisions: ['allow_once', 'deny'] }, assert.fail);
   assert.equal(worker.querySelector('.head').querySelector('.detail').textContent, 'from tests');
@@ -273,9 +273,117 @@ for (const [kind, scope, access, recommended, expected] of [
   assert.equal(worker.querySelector('.question').textContent, 'Always ask · interpreter');
 }
 
+// Explaining is a separate one-shot refusal. Editing it must not arm a grant.
+{
+  const open = card => card.all('button').find(b => b.textContent === 'Deny and explain…');
+  for (const kind of ['permission', 'sandbox', 'web_domain', 'extension']) {
+    const sent = [], state = {};
+    const prompt = renderPrompt({ ...request, kind }, (_, a) => sent.push(a), state);
+    const trigger = open(prompt);
+    trigger.click();
+    assert.deepEqual(labels(prompt.all('button')), ['Send denial', 'Cancel']);
+    const [input] = prompt.all('input');
+    assert.equal(document.activeElement, input);
+    assert.ok(input.ariaLabel);
+    for (const text of [' ', 'á'.repeat(257), 'inside\tcontrol', 'two\u2028lines']) {
+      input.value = text;
+      input.oninput();
+      await input.onkeydown({ key: 'Enter' });
+      assert.match(prompt.querySelector('.error').textContent, /512/);
+    }
+    input.value = 'Show me a patch';
+    input.oninput();
+    await input.onkeydown({ key: 'Enter', isComposing: true });
+    assert.equal(sent.length, 0);
+    prompt.onkeydown({ key: 'Escape', stopPropagation() {}, preventDefault() {} });
+    assert.equal(document.activeElement, trigger);
+    assert.equal(sent.length, 0);
+    trigger.click();
+    const [blank] = prompt.all('input');
+    assert.equal(blank.value, '');
+    blank.value = '  Show me a patch  ';
+    blank.oninput();
+    await blank.onkeydown({ key: 'Enter' });
+    assert.deepEqual(sent, [{ kind: 'deny_and_explain', text: 'Show me a patch' }]);
+    assert.match(answeredLine(request, sent[0]), /^Denied · /);
+    assert.ok(prompt.all('button').every(b => b.disabled));
+  }
+  for (const other of [{ ...request, kind: 'hook_trust' }, { ...request, decisions: ['allow_once'] }]) {
+    assert.equal(open(renderPrompt(other, assert.fail)), undefined);
+  }
+  const state = new PromptResponses(), queue = new Element('div'), sent = [];
+  const another = { ...request, request_id: 43 };
+  const show = (items, run = 'current') => renderPending(queue, items, (req, answer) => {
+    sent.push([req.request_id, answer]);
+    if (sent.length === 1) throw new Error('offline');
+  }, 4, run, state);
+  show([request, another]);
+  const [a, b] = queue.children;
+  open(a).click();
+  const [input] = a.all('input');
+  input.value = 'á'.repeat(256);
+  input.oninput();
+  await a.all('button')[0].click();
+  assert.match(a.querySelector('.error').textContent, /offline/);
+  assert.equal(input.disabled, false);
+  await b.all('button').find(n => n.textContent === 'Deny').click();
+  assert.deepEqual(sent[1], [43, {kind: 'permission', decision: 'deny'}]);
+  show([]);
+  show([request]);
+  const [retained] = queue.all('input');
+  assert.equal(retained.value, input.value);
+  const retry = queue.all('button')[0];
+  await Promise.all([retry.click(), retry.click()]);
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent[2], [7, {kind: 'deny_and_explain', text: input.value}]);
+  show([request], 'different');
+  assert.ok(open(queue.children[0]));
+  assert.equal(queue.all('input').length, 0);
+}
+
 // An unrelated prompt changing must not reset the question under review.
 const container = new Element('div');
 const question = { kind: 'question', request_id: 8, prompt: 'Pick', multiple: true, options: [{ label: 'A' }] };
+// Agent questions opt into text. A trust or MCP picker must never do so.
+{
+  const fixed = renderPrompt(question, () => {});
+  assert.equal(fixed.all('input').length, 0);
+  for (const multiple of [false, true]) {
+    const custom = { ...question, allow_custom: true, multiple, options: [{ label: 'A' }, { label: 'B' }] };
+    const notes = [];
+    const ask = state => renderPrompt(custom, (_, value) => notes.push(value), state);
+    const state = {};
+    let prompt = ask(state);
+    const [field] = prompt.all('input');
+    assert.match(field?.placeholder, /Other/);
+    const type = text => { field.value = text; field.oninput(); };
+    for (const text of [' ', 'abc\u2028def', 'é'.repeat(257)]) {
+      type(text);
+      await field.onkeydown({ key: 'Enter' });
+    }
+    type('  Try C  ');
+    await field.onkeydown({key:'Enter', isComposing:true});
+    assert.deepEqual(notes, []);
+    prompt = ask(state);
+    assert.equal(prompt.all('input')[0].value, '  Try C  ');
+    await prompt.all('input')[0].onkeydown({key:'Enter'});
+    assert.deepEqual(notes, [{kind:'question', text:'Try C'}]);
+
+    prompt = ask({});
+    const [input] = prompt.all('input');
+    input.value = 'Use a fixture';
+    input.oninput();
+    await prompt.all('button')[1].click();
+    if (multiple) {
+      await prompt.all('button')[0].click();
+      await input.onkeydown({key:'Enter'});
+    }
+    const choices = multiple ? [0,1] : [1];
+    assert.deepEqual(notes[1], {kind:'question', choices, note:'Use a fixture'});
+    assert.match(answeredLine(custom, notes[1]), /B.*Use a fixture/);
+    assert.equal(notes.length, 2);
+  }
+}
 const replies = [];
 const reply = (...args) => replies.push(args);
 renderPending(container, [request, question], reply, 5, 'first');

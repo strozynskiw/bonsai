@@ -85,7 +85,9 @@
   "answers": [
     {"kind": "permission", "decision": "allow_once"},
     {"kind": "sandbox", "decision": "deny"},
+    {"kind": "deny_and_explain", "text": "Show me the patch first."},
     {"kind": "question", "choices": [0]},
+    {"kind": "question", "choices": [1], "note": "Keep the existing test fixtures."},
     {"kind": "question", "text": "main"}
   ],
   "event_kinds": [

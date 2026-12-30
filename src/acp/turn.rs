@@ -322,7 +322,8 @@ async fn ask(
             crate::interaction::PermissionDecision::Deny
         ) | crate::interaction::InteractionOutcome::SandboxEscalation(
             crate::interaction::EscalationDecision::Deny
-        ) | crate::interaction::InteractionOutcome::Question(None)
+        ) | crate::interaction::InteractionOutcome::DenyAndExplain(_)
+            | crate::interaction::InteractionOutcome::Question(None)
     );
     if let Err(error) = handle
         .controller

@@ -1065,6 +1065,7 @@ impl Agent {
                         },
                     ],
                     multiple: false,
+                    allow_custom: false,
                     origin: None,
                 },
                 cancellation_token,

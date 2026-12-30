@@ -478,6 +478,7 @@ async fn review_bundle(
                         header: Some("Bug bundle review".to_string()),
                         options,
                         multiple: true,
+                        allow_custom: false,
                         origin: None,
                     },
                 )

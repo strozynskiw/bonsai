@@ -940,6 +940,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         mut response: StreamedResponse,
         response_id: crate::provider::ResponseId,
     ) -> Result<TurnOutcome> {
+        self.agent.note_completion_reply();
         super::settlement::checkpoint_child_progress(self.agent).await?;
         let mut preview_read = false;
         let dispatch = if let Some((reads, grouped)) = self

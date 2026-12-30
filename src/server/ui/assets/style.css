@@ -1772,12 +1772,14 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .approval .target ~ .actions > .button.primary { grid-column: 1; min-height: 44px; }
   .approval .target ~ .actions:has(> .primary) > .button.quiet { grid-area: 1 / 2; }
   .approval .actions > .button { padding: 6px; font-size: var(--type-small); white-space: normal; text-wrap: balance; }
+  .approval .target ~ .actions > .button { min-height: 44px; padding-block: 2px; line-height: 1.15; }
+  .approval .field { margin-top: 0; }
   .permission-options { grid-column: 1 / -1; }
   .permission-options summary { display: list-item; padding-block: 10px; }
-  .approval .target ~ .actions:has(.permission-options:not([open])):not(:has(> button:nth-of-type(3))) {
-    grid-template-columns: minmax(0, 1fr) minmax(0, .7fr) minmax(0, 1fr);
+  .approval .target ~ .actions:has(.permission-options:not([open])):not(:has(> button:nth-of-type(4))) {
+    grid-template-columns: minmax(0, 1fr) minmax(44px, .75fr) minmax(0, 1.3fr) minmax(0, 1fr);
   }
-  .approval .actions:not(:has(> button:nth-of-type(3))) .permission-options:not([open]) { grid-column: 3; }
+  .approval .actions:not(:has(> button:nth-of-type(4))) .permission-options:not([open]) { grid-column: 4; }
   .approval .permission-options summary { padding: 0 4px; line-height: 1.2; text-align: center; align-content: center; }
   .permission-choices .button { flex: 1 1 100%; }
   .prompt .option-text { grid-template-columns: minmax(0, 1fr); gap: 2px; }
@@ -1868,7 +1870,7 @@ p.verification { margin: 0; font-size: var(--type-meta); }
     border-top: 1px solid var(--hairline);
     padding-block: 3px;
   }
-  .approval .target ~ .actions:not(:has(details[open], > button:nth-of-type(3))) { position: sticky; bottom: 0; }
+  .approval .target ~ .actions:not(:has(details[open], > button:nth-of-type(4))) { position: sticky; bottom: 0; }
 }
 @media (max-width: 600px) and (max-height: 399px) {
   /* When the model is locked, give their row back to

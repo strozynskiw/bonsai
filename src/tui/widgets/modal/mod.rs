@@ -290,6 +290,7 @@ fn render_detail_prompt(item: &DetailModal, f: &mut Frame, modal: Rect, app: &Ap
                 cursor: *cursor,
                 selected,
                 typed: app.modal_ui.typed_at_question,
+                mode: &app.modal_ui.question_mode,
                 answer: app.modal_ui.question_answer.1.parts(),
             },
             app.modal_ui.modal_scroll,

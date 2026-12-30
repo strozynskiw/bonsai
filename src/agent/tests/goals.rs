@@ -942,7 +942,7 @@ async fn repeated_goal_claims_cannot_erase_a_denial() {
     let fixture = TestFixture::new();
     let mut agent = goal_agent(&fixture, vec![]);
     agent.begin_inferred_completion_task("Inspect the changes");
-    agent.note_completion_permission_denials(vec!["git diff".into()]);
+    agent.note_completion_permission_denials(vec!["git diff".into()], Vec::new());
     let failure = agent.missing_goal_answer().await;
     assert_eq!(failure.outcome, CompletionFailureOutcome::Blocked);
     assert!(matches!(

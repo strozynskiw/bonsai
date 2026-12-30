@@ -4348,6 +4348,7 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
             header: None,
             options: vec![crate::interaction::QuestionOption::new("one", "")],
             multiple: false,
+            allow_custom: false,
             origin: None,
         },
     ];

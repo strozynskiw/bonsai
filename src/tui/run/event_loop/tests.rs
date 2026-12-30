@@ -11355,6 +11355,180 @@ fn interaction_requests_wait_while_permission_prompt_is_open() {
     ));
 }
 
+#[tokio::test]
+async fn deny_and_explain_only_answers_the_active_request() {
+    use crate::interaction::{ApprovalScope, InteractionOutcome, PermissionDecision};
+    use crate::tool::{AuthorizationCallContext, with_authorization_call_context};
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, mut id) = storage_with_active_session(dir.path()).await;
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(tx.clone());
+    let mut deps = runtime_action_deps(&storage, dir.path(), id, Default::default(), tx);
+    let (service, mut rx) = InteractionService::new();
+    Arc::get_mut(&mut deps).unwrap().interaction = Arc::new(service);
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut id,
+        signatures: &mut zero_signatures(),
+    };
+    let ask = |name: &'static str| {
+        with_authorization_call_context(
+            AuthorizationCallContext::new(name.into(), Arc::new(NullSink)),
+            deps.interaction
+                .request(move |request_id| InteractionRequest::Permission {
+                    scope: ApprovalScope::SuggestedFamily("Same command"),
+                    request_id,
+                    command: name.into(),
+                    origin: None,
+                }),
+        )
+    };
+    let mut first = std::pin::pin!(ask("first"));
+    let mut second = std::pin::pin!(ask("second"));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    let mut app = app();
+    let press = |app: &AppState, code| map_key(KeyEvent::new(code, KeyModifiers::NONE), app);
+    assert!(apply_interaction_request(&mut app, &mut rx));
+    let KeyIntent::Action(begin) = press(&app, KeyCode::Char('e')) else {
+        panic!("E should open the explanation field");
+    };
+    app.reduce(begin);
+    assert!(!apply_interaction_request(&mut app, &mut rx));
+    let paste = |app: &mut AppState, text: &str| {
+        handle_paste_event(
+            text.into(),
+            app,
+            &mut None,
+            &deps.registry,
+            &deps.model_catalog,
+        );
+    };
+    for invalid in ["allow\ny", "a\u{2028}b", &"x".repeat(513)] {
+        paste(&mut app, invalid);
+        assert!(matches!(press(&app, KeyCode::Enter), KeyIntent::Noop));
+    }
+    paste(&mut app, "Show patch ");
+    for ch in "yaspmdnfq".chars() {
+        let KeyIntent::Action(edit) = press(&app, KeyCode::Char(ch)) else {
+            panic!("shortcut leaked from editor");
+        };
+        app.reduce(edit);
+    }
+    let repeat = KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+    assert!(matches!(map_key(repeat, &app), KeyIntent::Noop));
+    let KeyIntent::Action(send) = press(&app, KeyCode::Enter) else {
+        panic!("Enter should submit");
+    };
+    assert!(matches!(
+        handle_runtime_action(send.clone(), &mut app, &mut tasks, deps.clone(), &mut state).await,
+        RuntimeActionResult::Handled
+    ));
+    assert!(app.modal.is_none() && app.modal_ui.confirmation.is_none());
+    let (answer, denial) = tokio::time::timeout(Duration::from_secs(2), first)
+        .await
+        .unwrap();
+    assert!(matches!(
+        answer,
+        Ok(InteractionOutcome::Permission(PermissionDecision::Deny))
+    ));
+    assert_eq!(
+        denial.unwrap().explanation.as_deref(),
+        Some("Show patch yaspmdnfq")
+    );
+
+    assert!(apply_interaction_request(&mut app, &mut rx));
+    handle_runtime_action(send, &mut app, &mut tasks, deps.clone(), &mut state).await;
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    let KeyIntent::Action(deny) = press(&app, KeyCode::Char('D')) else {
+        panic!("D should remain an immediate denial");
+    };
+    handle_runtime_action(deny, &mut app, &mut tasks, deps.clone(), &mut state).await;
+    let (answer, denial) = tokio::time::timeout(Duration::from_secs(2), second)
+        .await
+        .unwrap();
+    assert!(matches!(
+        answer,
+        Ok(InteractionOutcome::Permission(PermissionDecision::Deny))
+    ));
+    assert!(denial.unwrap().explanation.is_none());
+}
+
+#[tokio::test]
+async fn custom_question_keeps_a_typed_answer_and_note_separate_from_the_draft() {
+    use crate::tool::{Tool, ToolOutput, question::QuestionTool};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, mut id) = storage_with_active_session(dir.path()).await;
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(tx.clone());
+    let mut deps = runtime_action_deps(&storage, dir.path(), id, Default::default(), tx);
+    let (service, mut rx) = InteractionService::new();
+    Arc::get_mut(&mut deps).unwrap().interaction = Arc::new(service);
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut id,
+        signatures: &mut zero_signatures(),
+    };
+    let tool = QuestionTool::new(deps.interaction.clone());
+    let mut app = app();
+    let press = |app: &AppState, code| map_key(KeyEvent::new(code, KeyModifiers::NONE), app);
+    let edit = |app: &mut AppState, key| {
+        let KeyIntent::Action(action) = press(app, key) else {
+            panic!("expected question action for {key:?}");
+        };
+        app.reduce(action);
+    };
+    for (multiple, key, expected) in [
+        (false, 2, "Custom answer: q"),
+        (false, 3, "Selected: B · Note: q"),
+        (true, 3, "Selected: B · Note: q"),
+    ] {
+        let mut answer = std::pin::pin!(tool.execute(serde_json::json!({
+            "question":"Pick", "options":[{"label":"A"},{"label":"B"}], "multi_select":multiple,
+            "wait_for_answer":true
+        })));
+        assert!(futures::poll!(answer.as_mut()).is_pending());
+        assert!(apply_interaction_request(&mut app, &mut rx));
+        edit(&mut app, KeyCode::Down);
+        if multiple {
+            edit(&mut app, KeyCode::Char(' '));
+        }
+        edit(&mut app, KeyCode::F(2));
+        edit(&mut app, KeyCode::Char('x'));
+        edit(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_some());
+        edit(&mut app, KeyCode::F(key));
+        assert!(matches!(press(&app, KeyCode::Enter), KeyIntent::Noop));
+        edit(&mut app, KeyCode::Char('q'));
+        assert!(!app.modal_ui.typed_at_question);
+        edit(&mut app, KeyCode::Tab);
+        assert!(app.modal.is_none());
+        let (sender, mut pending) = mpsc::unbounded_channel();
+        sender
+            .send(deps.interaction.pending_questions().await.pop().unwrap())
+            .unwrap();
+        assert!(apply_interaction_request(&mut app, &mut pending));
+        assert_eq!(app.modal_ui.question_answer.1.text, "q");
+        if key == 3 {
+            // Esc returns to the choices the note referred to, even after /questions.
+            edit(&mut app, KeyCode::Esc);
+            edit(&mut app, KeyCode::F(3));
+            edit(&mut app, KeyCode::Char('q'));
+        }
+        let KeyIntent::Action(send) = press(&app, KeyCode::Enter) else {
+            panic!("Enter should submit");
+        };
+        handle_runtime_action(send, &mut app, &mut tasks, deps.clone(), &mut state).await;
+        let output = tokio::time::timeout(Duration::from_secs(2), answer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(output, ToolOutput::Text(text) if text == expected));
+        assert!(app.modal.is_none());
+    }
+}
+
 #[test]
 fn question_request_seeds_multi_select_checkboxes_from_preselected() {
     let mut app = app();
@@ -11368,6 +11542,7 @@ fn question_request_seeds_multi_select_checkboxes_from_preselected() {
         header: Some("Review".to_string()),
         options: vec![checked, unchecked],
         multiple: true,
+        allow_custom: false,
         origin: None,
     })
     .expect("question request should enqueue");

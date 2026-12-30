@@ -320,6 +320,7 @@ pub(super) const INTERRUPTED_TOOL_MESSAGE: &str = "Error: tool interrupted befor
 /// A completed request retains its provider identity even if a hook
 /// redirected a filesystem operation before execution.
 pub(super) struct ToolCallResult {
+    pub(super) denial: Option<crate::tool::ToolDenial>,
     pub(super) call: ToolCall,
     pub(super) output: ToolOutput,
     pub(super) status: crate::output::ToolExecutionStatus,
@@ -338,7 +339,8 @@ pub(super) struct MutationTargets {
 }
 
 impl ToolCallResult {
-    pub(super) fn report(&self, sink: &SharedSink, denial: Option<u64>) {
+    pub(super) fn report(&self, sink: &SharedSink) {
+        let denial = self.denial.as_ref().map(|d| d.request_id);
         let changes = self
             .changes
             .as_deref()
@@ -364,6 +366,7 @@ fn unexecuted_calls(
     calls
         .into_iter()
         .map(|call| ToolCallResult {
+            denial: None,
             call,
             output: ToolOutput::Text(message.to_owned()),
             status,

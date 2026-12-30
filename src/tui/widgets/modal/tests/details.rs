@@ -1270,6 +1270,52 @@ fn permission_prompt_keeps_a_worker_file_change_visible_on_narrow_terminals() {
 }
 
 #[test]
+fn deny_and_explain_keeps_one_line_and_the_action_visible_on_small_terminals() {
+    use crate::tui::keymap::{KeyIntent, map_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = app_with_modal(ModalKind::Detail(DetailModal::PermissionPrompt {
+        request_id: 7,
+        origin: None,
+        scope: crate::interaction::ApprovalScope::Files,
+        command: "write: draft.txt\n+draft".into(),
+    }));
+    let area = Rect::new(0, 0, 40, 10);
+    let before = buffer_text(&render_full_modal(area, &app));
+    for hint in [
+        "A/Enter once",
+        "D/Esc deny",
+        "E say why",
+        "S session",
+        "P project",
+        "N never",
+    ] {
+        assert!(before.contains(hint), "missing {hint}: {before}");
+    }
+
+    for ch in "eShow the complete patch instead of editing café".chars() {
+        let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        let KeyIntent::Action(action) = map_key(key, &app) else {
+            panic!("missing editor action for {ch}");
+        };
+        app.reduce(action);
+    }
+    for size in [area, Rect::new(0, 0, 120, 34)] {
+        let text = buffer_text(&render_full_modal(size, &app));
+        for marker in [
+            "Deny and explain",
+            "draft.txt",
+            "editing café▏",
+            "Enter deny and send",
+            "Esc back",
+        ] {
+            assert!(text.contains(marker), "missing {marker}: {text}");
+        }
+        assert!(!text.contains("A/Enter once"), "{text}");
+    }
+}
+
+#[test]
 fn permission_prompt_pages_follow_the_visible_body_on_resize() {
     use crate::tui::event::{
         AppAction, PendingConfirmation, PromptDecision, PromptFamily, ScrollAction,
@@ -1441,6 +1487,7 @@ fn question_prompt_last_option_visible_at_max_scroll() {
                     cursor: last,
                     selected: &selected,
                     typed: false,
+                    mode: &crate::tui::event::QuestionMode::Fixed,
                     answer: ("", ""),
                 },
                 metrics.max_scroll,
@@ -1714,6 +1761,7 @@ fn question_prompt_uses_its_header_as_the_title_and_aligns_option_details() {
                     cursor: 0,
                     selected: &selected,
                     typed: false,
+                    mode: &crate::tui::event::QuestionMode::Fixed,
                     answer: ("", ""),
                 },
                 0,

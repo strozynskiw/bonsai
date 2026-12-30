@@ -121,6 +121,7 @@ impl WorkspaceTrustGate {
                         },
                     ],
                     multiple: false,
+                    allow_custom: false,
                     origin: None,
                 })
                 .await;

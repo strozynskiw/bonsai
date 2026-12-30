@@ -37,6 +37,22 @@ in one and type a draft in the other. Open **Inbox** from the top bar.
 Check that the request is there, then press **Esc**. Your draft and
 scroll position should be just as you left them.
 
+## Say what to do instead (next release)
+
+At the Ask level, tell Bonsai to change a file you can throw away. When
+it asks, press E in the terminal or choose **Deny and explain…** in the
+browser. Type “Put it in a new file instead” and press Enter. Check that
+the first file is untouched and that Bonsai continues in the same turn
+with a new request. Your words never approve anything. D still denies at
+once.
+
+## Answer a question in your own words (next release)
+
+Ask Bonsai to “offer me three names for this project and wait”. In the
+terminal, press F2 for **Other…** and type a different one, or highlight
+a name and press F3 to add a note. In the browser, use the field below
+the choices.
+
 ## Repeat a command in the browser (next release)
 
 Open a chat in the browser or desktop app and press ⌘K or Ctrl+K. Actions

@@ -751,6 +751,31 @@ fn handle_paste_event(
         if app.modal_ui.decision_obscured {
             return;
         }
+        if let Some(crate::tui::event::PendingConfirmation::Denial { explanation, .. }) =
+            &app.modal_ui.confirmation
+        {
+            // A partial paste could reverse the user's instruction. Accept
+            // a complete single line or leave the previous text untouched.
+            if !crate::interaction::valid_single_line_reply(&text)
+                || text.len() + explanation.text.len() > crate::interaction::MAX_TEXT_ANSWER_BYTES
+            {
+                app.set_copy_notice(
+                    format!(
+                        "Use one line up to {} bytes.",
+                        crate::interaction::MAX_TEXT_ANSWER_BYTES
+                    ),
+                    crate::tui::app::CopyNoticeKind::Error,
+                );
+            } else if let Some(kind) = crate::redact::first_secret(&text) {
+                app.set_copy_notice(
+                    format!("Refused paste: looks like a live {}.", kind.label()),
+                    crate::tui::app::CopyNoticeKind::Error,
+                );
+            } else {
+                app.reduce(AppAction::Modal(ModalAction::DenialEdit(Edit::Paste(text))));
+            }
+            return;
+        }
         match modal {
             ModalKind::Detail(DetailModal::Inspect(state)) => state.paste(&text),
             ModalKind::Detail(DetailModal::ToolDetail { .. })
@@ -765,10 +790,22 @@ fn handle_paste_event(
                 app.reduce(AppAction::Modal(ModalAction::FilterHelp(Edit::Paste(text))));
             }
             ModalKind::Detail(DetailModal::QuestionPrompt { options, .. })
-                if options.is_empty() =>
+                if options.is_empty() || app.modal_ui.question_mode.editing() =>
             {
-                // The answer may go to an outside program.
-                if let Some(kind) = crate::redact::first_secret(&text) {
+                // A partial note could reverse the intended answer.
+                if app.modal_ui.question_mode.editing()
+                    && (!crate::interaction::valid_single_line_reply(&text)
+                        || text.len() + app.modal_ui.question_answer.1.text.len()
+                            > crate::interaction::MAX_TEXT_ANSWER_BYTES)
+                {
+                    app.set_copy_notice(
+                        format!(
+                            "Use one line up to {} bytes.",
+                            crate::interaction::MAX_TEXT_ANSWER_BYTES
+                        ),
+                        crate::tui::app::CopyNoticeKind::Error,
+                    );
+                } else if let Some(kind) = crate::redact::first_secret(&text) {
                     app.set_copy_notice(
                         format!("Refused paste: looks like a live {}.", kind.label()),
                         crate::tui::app::CopyNoticeKind::Error,
@@ -3283,6 +3320,7 @@ fn apply_interaction_request(
             header,
             options,
             multiple,
+            allow_custom,
             origin,
         } => {
             // Multi-select checkboxes open in each option's declared default
@@ -3303,6 +3341,11 @@ fn apply_interaction_request(
                 }),
                 crate::tui::app::ModalReturn::Caller,
             );
+            if !allow_custom {
+                app.modal_ui.question_mode = crate::tui::event::QuestionMode::Fixed;
+            } else if !app.modal_ui.question_mode.editing() {
+                app.modal_ui.question_mode = crate::tui::event::QuestionMode::Choose;
+            }
         }
     }
     true

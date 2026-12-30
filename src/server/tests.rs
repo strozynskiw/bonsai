@@ -2128,6 +2128,7 @@ async fn bridge_forwards_every_interaction_and_interrupt_denies_pending_requests
             header: None,
             options: vec![],
             multiple: false,
+            allow_custom: false,
             origin: None,
         },
     ];
@@ -2216,6 +2217,7 @@ async fn a_withdrawn_question_leaves_every_client() {
                         header: None,
                         options: vec![],
                         multiple: false,
+                        allow_custom: false,
                         origin: None,
                     },
                     withdraw,

@@ -20,9 +20,13 @@ pub(super) struct ConfirmPrompt {
 }
 
 pub(super) fn approval_footer(scopes: &ApprovalScopes) -> Vec<Line<'static>> {
-    if *scopes == approval_hints(true) {
+    if *scopes == approval_hints(true) || *scopes == HOOK_TRUST {
         return vec![
-            footer_hint_line(APPROVAL_ONCE),
+            footer_hint_line(if *scopes == HOOK_TRUST {
+                &[("A/Enter", "once"), ("D/Esc", "deny")]
+            } else {
+                APPROVAL_ONCE
+            }),
             footer_hint_line(&[
                 ("S", "session"),
                 ("P", "project allow"),
@@ -62,7 +66,25 @@ struct DecisionView<'a> {
 
 fn decision_view<'a>(area: Rect, app: &AppState, prompt: &'a ConfirmPrompt) -> DecisionView<'a> {
     let mut header_lines = confirm_prompt_header_lines(prompt);
+    let width = theme::frame("", true).inner(area).width.max(1) as usize;
     let footer = match app.modal_ui.confirmation {
+        Some(crate::tui::event::PendingConfirmation::Denial {
+            ref explanation, ..
+        }) => {
+            header_lines[0] = modal_heading("Deny and explain");
+            let marker = "Instead ";
+            let field = crate::tui::widgets::text::filter_field(
+                explanation.parts(),
+                width.saturating_sub(marker.len()),
+            );
+            vec![
+                Line::from(vec![
+                    Span::styled(marker, theme::label(theme::palette().tool)),
+                    Span::styled(field, theme::body(theme::palette().text)),
+                ]),
+                footer_hint_line(DENIAL_HINTS),
+            ]
+        }
         Some(crate::tui::event::PendingConfirmation::Project { decision, .. }) => {
             let rule = if decision == crate::tui::event::PromptDecision::AllowProject {
                 "save project allow rule"
@@ -98,7 +120,6 @@ fn decision_view<'a>(area: Rect, app: &AppState, prompt: &'a ConfirmPrompt) -> D
         }
         _ => approval_footer(&prompt.scopes),
     };
-    let width = theme::frame("", true).inner(area).width.max(1) as usize;
     let regions = split_scrollable_modal_lines(area, &header_lines, &footer);
     let mut body = std::borrow::Cow::Borrowed(prompt.body.as_slice());
     if wrapped_lines_height(&header_lines, width) > usize::from(regions.header.height) {
@@ -127,7 +148,10 @@ pub(super) fn render_confirm_prompt(
     // an existing row, never another row at the expense of the evidence.
     let body = split_scrollable_modal_lines(area, &view.header, &view.footer).body;
     let hint = footer_hint_line(&[("PgUp/PgDn", "scroll")]);
-    if let Some(row) = view
+    if !matches!(
+        app.modal_ui.confirmation,
+        Some(crate::tui::event::PendingConfirmation::Denial { .. })
+    ) && let Some(row) = view
         .footer
         .iter_mut()
         .find(|line| line.width() + 2 + hint.width() <= usize::from(body.width))
@@ -494,7 +518,7 @@ pub(super) fn hook_trust_prompt(
             Line::from("Once and session trust this loaded definition. It may run repeatedly."),
             Line::from(Span::styled(action_preview.to_string(), theme::dim())),
         ],
-        scopes: approval_hints(true),
+        scopes: HOOK_TRUST,
     }
 }
 
@@ -509,7 +533,8 @@ pub(super) struct QuestionPromptView<'a> {
     pub(super) selected: &'a [bool],
     /// Text was typed at the question, so Enter does not answer it.
     pub(super) typed: bool,
-    /// The typed answer around its caret, for a question without options.
+    pub(super) mode: &'a crate::tui::event::QuestionMode,
+    /// The typed answer around its caret.
     pub(super) answer: (&'a str, &'a str),
 }
 
@@ -529,11 +554,31 @@ pub(super) fn render_question_prompt(
         selected,
         typed,
         answer,
+        mode,
     } = question;
-    let header_lines = question_prompt_header_lines(prompt, origin, multiple);
+    use crate::tui::event::QuestionMode;
+    let mut header_lines =
+        question_prompt_header_lines(prompt, origin, multiple && !mode.editing());
 
     let width = theme::frame(String::new(), true).inner(area).width;
-    let body_lines = if options.is_empty() {
+    if mode.editing() {
+        let label = if let QuestionMode::Note(indices) = mode {
+            let names = indices
+                .iter()
+                .filter_map(|i| options.get(*i))
+                .map(|opt| opt.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Note for {names}")
+        } else {
+            "Other answer".to_owned()
+        };
+        header_lines.push(modal_subtitle(super::picker_common::truncate_ascii(
+            &label,
+            usize::from(width),
+        )));
+    }
+    let body_lines = if options.is_empty() || mode.editing() {
         let room = usize::from(width).saturating_sub(ANSWER_MARKER.len());
         vec![Line::from(vec![
             Span::styled(ANSWER_MARKER, theme::label(theme::palette().tool)),
@@ -546,7 +591,11 @@ pub(super) fn render_question_prompt(
         question_prompt_body(options, multiple, cursor, selected, width).lines
     };
 
-    let footer_lines = question_prompt_footer_lines(options, multiple, typed);
+    let footer_lines = if let Some(hints) = custom_question_hints(mode, multiple, typed) {
+        vec![footer_hint_line(hints)]
+    } else {
+        question_prompt_footer_lines(options, multiple, typed)
+    };
 
     render_scrollable_modal(
         f,

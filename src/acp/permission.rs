@@ -316,6 +316,7 @@ mod tests {
                     crate::interaction::QuestionOption::new("B", ""),
                 ],
                 multiple: false,
+                allow_custom: true,
                 origin: None,
             },
             InteractionRequest::ExtensionTool {
@@ -582,6 +583,7 @@ mod tests {
             header: None,
             options: vec![crate::interaction::QuestionOption::new("A", "")],
             multiple: true,
+            allow_custom: false,
             origin: None,
         };
         assert!(options(&multi).is_none());
@@ -592,6 +594,7 @@ mod tests {
             header: None,
             options: Vec::new(),
             multiple: false,
+            allow_custom: false,
             origin: None,
         };
         assert!(options(&typed).is_none(), "ACP v1 has no text field");

@@ -1,7 +1,7 @@
 //! Prompts runtime actions.
 
 use super::*;
-use crate::tui::event::{CoreAction, ModalAction};
+use crate::tui::event::{CoreAction, ModalAction, PendingConfirmation};
 
 /// Map the shared prompt tiers onto [`PermissionDecision`] — the outcome type
 /// of every prompt family except sandbox escalation. The session tier is the
@@ -185,7 +185,16 @@ pub(super) fn respond_to_question_submit(app: &mut AppState, interaction: Arc<In
     // The agent asked for a choice and has no use for an empty one, so Enter
     // with nothing ticked keeps the question open; Esc is how to dismiss it.
     // Clearing boxes that came ticked is an answer.
-    if multiple && !selected.contains(&true) && !options.iter().any(|option| option.preselected) {
+    let editing = app.modal_ui.question_mode.editing();
+    if editing && !crate::interaction::valid_single_line_reply(&app.modal_ui.question_answer.1.text)
+    {
+        return;
+    }
+    if !editing
+        && multiple
+        && !selected.contains(&true)
+        && !options.iter().any(|option| option.preselected)
+    {
         return;
     }
 
@@ -193,9 +202,19 @@ pub(super) fn respond_to_question_submit(app: &mut AppState, interaction: Arc<In
     // Multi-select submits are faithful: an all-deselected submit delivers the
     // empty set instead of silently substituting the cursor row. Consumers
     // decide what empty means (/bug builds a minimal bundle).
-    let answer = if options.is_empty() {
-        let (_, answer) = std::mem::take(&mut app.modal_ui.question_answer);
-        InteractionAnswer::Text(answer.text.trim().to_owned())
+    let answer = if options.is_empty() || editing {
+        let (_, field) = std::mem::take(&mut app.modal_ui.question_answer);
+        let text = field.text.trim().to_owned();
+        if let crate::tui::event::QuestionMode::Note(choices) =
+            std::mem::take(&mut app.modal_ui.question_mode)
+        {
+            InteractionAnswer::Annotated {
+                choices,
+                note: text,
+            }
+        } else {
+            InteractionAnswer::Text(text)
+        }
     } else if multiple {
         InteractionAnswer::Choices(
             selected
@@ -267,7 +286,41 @@ pub(super) async fn dispatch(
     let app = &mut *context.app;
     let deps = &context.deps;
     match action {
+        AppAction::Modal(ModalAction::SubmitDenial(id)) => {
+            let Some(PendingConfirmation::Denial {
+                request,
+                explanation,
+            }) = &mut app.modal_ui.confirmation
+            else {
+                return ControlFlow::Break(());
+            };
+            if let Some((active, label)) = app.modal.as_ref().and_then(ModalKind::denial_target)
+                && id == active
+                && id == *request
+                && crate::interaction::valid_single_line_reply(&explanation.text)
+            {
+                let outcome =
+                    InteractionOutcome::DenyAndExplain(std::mem::take(&mut explanation.text));
+                let command = label.map(str::to_owned);
+                app.dismiss_modal();
+                if let Some(command) = command {
+                    app.reduce(AppAction::Modal(ModalAction::ResetPermissionToolTimer {
+                        command,
+                        at: std::time::Instant::now(),
+                    }));
+                }
+                if let Err(err) = deps.interaction.respond(id, outcome).await {
+                    tracing::warn!(error = ?err, "failed to deliver explained denial");
+                }
+            }
+        }
         AppAction::Modal(ModalAction::PromptDecision { family, decision }) => {
+            if matches!(
+                app.modal_ui.confirmation,
+                Some(PendingConfirmation::Denial { .. })
+            ) {
+                return ControlFlow::Break(());
+            }
             if matches!(
                 decision,
                 PromptDecision::AllowProject | PromptDecision::DenyProject

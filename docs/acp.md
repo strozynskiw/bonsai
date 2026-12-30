@@ -187,8 +187,11 @@ a denial.
 | One-time confirmation | `allow_once`, `reject` | A forged `allow_session` is refused. |
 | Several commands in a row | `allow_once`, `ask_separately` (reject_once), `reject` | Allow exactly the listed commands once each, ask about each on its own, or deny all. |
 | Sandbox escalation | `allow_once`, optional `allow_session` and `allow_similar`, `reject` | `allow_session` covers an exact escape. `allow_similar` covers only the additional access named in that option, which can be network only. Combined destructive confirmations are one-time only. |
-| Single-select question | one `choice_<n>` per option (allow_once), plus `reject` | The chosen option, or no answer. |
+| Single-select question | one `choice_<n>` per option (allow_once), plus `reject` | The chosen option, or no answer. ACP v1 offers no text field, so the browser and terminal's **Other…** and notes have no synthetic choice ID. |
 | Multi-select question, or one that asks for text | not sent | Declined by bonsai. ACP v1 has no prompt for them. |
+
+ACP v1 returns a selected option ID or cancellation. Reject declines the
+action without an explanation because the response has no free-text field.
 
 When a request has an origin, Bonsai identifies the caller in a separate
 `toolCall.content` text block. Editors can show this beside the action, for

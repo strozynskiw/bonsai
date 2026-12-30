@@ -18,7 +18,7 @@ struct ChildProgress {
 
 enum BatchEvent {
     Progress(ChildProgress),
-    Finished(usize, Box<ToolCallResult>, Option<u64>),
+    Finished(usize, Box<ToolCallResult>),
 }
 
 tokio::task_local! {
@@ -205,12 +205,13 @@ impl Agent {
                 // Keep the large execution future out of both nested scopes.
                 let tool = Box::pin(Self::execute_single_tool_call(task_env, call, parallel));
                 let execution = crate::tool::with_authorization_call_context(context, tool);
-                let (result, denial) = if checkpoint {
+                let (mut result, denial) = if checkpoint {
                     CHILD_PROGRESS.scope(sender.clone(), execution).await
                 } else {
                     execution.await
                 };
-                let _ = sender.send(BatchEvent::Finished(index, Box::new(result), denial));
+                result.denial = denial;
+                let _ = sender.send(BatchEvent::Finished(index, Box::new(result)));
             }
         }));
         drop(sender);
@@ -246,7 +247,7 @@ impl Agent {
             let mut settled = Vec::with_capacity(started_calls.len());
             let mut ledger = DelegationProgress::new(self);
             while let Some(event) = events.recv().await {
-                let (index, completed, denial) = match event {
+                let (index, completed) = match event {
                     BatchEvent::Progress(update) => {
                         let ChildProgress {
                             call_id,
@@ -269,7 +270,7 @@ impl Agent {
                         let _ = resume.send(saved.map_err(|_| ()));
                         continue;
                     }
-                    BatchEvent::Finished(index, result, denial) => (index, *result, denial),
+                    BatchEvent::Finished(index, result) => (index, *result),
                 };
                 let ToolCallResult {
                     call,
@@ -299,7 +300,7 @@ impl Agent {
                     sink.status("Could not save the delegated result. Check available storage before retrying.");
                 }
                 if let Some((_, completed)) = settled.last() {
-                    completed.report(sink, denial);
+                    completed.report(sink);
                 }
             }
             settled.sort_unstable_by_key(|(index, _)| *index);
@@ -318,7 +319,7 @@ impl Agent {
             self.usage.absorb_side_call(review);
         }
         *interrupted_mid_tools |= cancellation_token.is_cancelled();
-        self.note_completion_permission_denials(denials.user);
+        self.note_completion_permission_denials(denials.user, denials.redirected);
         for result in &results {
             if result.status == crate::output::ToolExecutionStatus::Failed
                 && denials.unavailable.contains(&result.call.id)

@@ -114,7 +114,8 @@ return to the same page, draft and scroll position. Inbox opens over the
 page and keeps its address.
 
 **Inbox** groups requests, issues, completed work and running agents. Filter by project or
-by outcome. Answer a question or approve a command on its card. For a
+by outcome. Answer a question or approve a command on its card. Choose
+**Deny and explain…** to say what the agent should do instead. For a
 request in another project, **Respond** switches to that project's inbox
 and focuses the agent. Only the owning project reads the prompt and sends
 the decision. Saved projects contribute recorded outcomes only.

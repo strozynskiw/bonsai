@@ -111,7 +111,24 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) {
         ModalAction::DraftEpisodeRecall => draft_episode_recall(app),
         ModalAction::OpenModal(kind) => open_modal(app, kind),
         ModalAction::CloseModal => close_modal(app),
-        ModalAction::PromptDecision { .. } => {
+        ModalAction::ExplainDenial => {
+            if app.modal_ui.confirmation.is_none()
+                && let Some((request, _)) = app.modal.as_ref().and_then(ModalKind::denial_target)
+            {
+                app.modal_ui.confirmation = Some(crate::tui::event::PendingConfirmation::Denial {
+                    request,
+                    explanation: Default::default(),
+                });
+            }
+        }
+        ModalAction::DenialEdit(edit) => {
+            if let Some(crate::tui::event::PendingConfirmation::Denial { explanation, .. }) =
+                &mut app.modal_ui.confirmation
+            {
+                explanation.edit(edit);
+            }
+        }
+        ModalAction::PromptDecision { .. } | ModalAction::SubmitDenial(_) => {
             // Runtime effect: `tui::runtime_actions::respond_to_prompt_decision`
             // responds through the interaction service using the modal's
             // request id (and emits the audit banner for approved sandbox
@@ -119,6 +136,35 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) {
         }
         ModalAction::ResetPermissionToolTimer { command, at } => {
             app.reset_permission_tool_timer(&command, at);
+        }
+        ModalAction::QuestionReply(mode) => {
+            use crate::tui::event::{DetailModal::QuestionPrompt, QuestionMode};
+            if !matches!(app.modal_ui.question_mode, QuestionMode::Fixed)
+                && let Some(ModalKind::Detail(QuestionPrompt {
+                    cursor,
+                    selected,
+                    multiple,
+                    reveal_cursor,
+                    ..
+                })) = &mut app.modal
+            {
+                // A hidden question is rebuilt from the original options.
+                // Going back must restore the choices this note refers to.
+                if let QuestionMode::Note(choices) = &app.modal_ui.question_mode {
+                    if *multiple {
+                        for (index, checked) in selected.iter_mut().enumerate() {
+                            *checked = choices.contains(&index);
+                        }
+                    } else if let Some(first) = choices.first() {
+                        *cursor = *first;
+                    }
+                }
+                *reveal_cursor = !mode.editing();
+                app.modal_ui.question_mode = mode;
+                app.modal_ui.question_answer.1 = Default::default();
+                app.modal_ui.modal_scroll = 0;
+                app.modal_ui.typed_at_question = false;
+            }
         }
         ModalAction::QuestionMove(delta) => question_move(app, delta),
         ModalAction::QuestionToggle => question_toggle(app),

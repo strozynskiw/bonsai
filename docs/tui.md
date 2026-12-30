@@ -182,6 +182,13 @@ shows its state and stop reason; `/goal pause`, `/goal resume`, and `/goal clear
 control it while retaining the conversation. Messages sent during work steer
 the active objective. A restored session waits for explicit `/goal resume`.
 
+For an agent question, press **F2** for **Other…** to type an alternative.
+To add a note to an option, highlight it and press **F3**. For several
+choices, mark them with **Space** before pressing **F3**. Enter one line
+up to 512 UTF-8 bytes. **Enter** sends the answer. **Esc** returns to the
+list without sending. Trust decisions and structured forms keep their
+original choices.
+
 Questions can remain pending while the agent does independent work.
 **Tab** hides the question so you can type; `/questions` brings it back.
 With a goal, the recommended choice is assumed after 60 seconds unless the
@@ -502,6 +509,9 @@ diff before deciding. Each page keeps one line in view when space allows,
 even after a resize. Use `↑` and `↓` for one line at a time.
 
 For a file change, `A` or `Enter` allows once and `D` or `Esc` denies.
+`E` denies and opens one line for what the agent should do instead. The
+agent reads it and carries on in the same turn. Your words approve nothing:
+its next action is checked as usual. `Esc` returns to the request.
 Where available, `S` grants session access. `P` and `N` open a second
 decision to save a project allow or deny rule. Press `Y` to save the rule
 or `Esc` to return undecided. Some command prompts offer a different

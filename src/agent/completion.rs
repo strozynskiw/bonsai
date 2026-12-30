@@ -789,6 +789,10 @@ pub(super) struct CompletionGuardState {
     changes_await_merge: bool,
     pub(super) plan_mutated: bool,
     permission_denials: Vec<String>,
+    /// Refusals that said what to do instead, which the model has yet to read.
+    new_redirections: Vec<String>,
+    /// The same, once it has replied. A later change answers them.
+    heard_redirections: Vec<String>,
     /// Exact invocations refused because prompting was impossible. Keep
     /// fingerprints locally, never the arguments or their file contents.
     pub(super) unavailable_approvals: std::collections::HashSet<blake3::Hash>,
@@ -1017,6 +1021,8 @@ impl Agent {
         self.completion.unavailable_approvals.clear();
         if !self.completion.permission_denials.is_empty() {
             self.completion.permission_denials.clear();
+            self.completion.new_redirections.clear();
+            self.completion.heard_redirections.clear();
             self.completion.action_observed = self.completion.workspace_mutated;
         }
     }
@@ -1213,7 +1219,23 @@ impl Agent {
         self.completion.action_observed = true;
     }
 
-    pub(super) fn note_completion_permission_denials(&mut self, denials: Vec<String>) {
+    /// The model replied, so it has read every earlier refusal. A change made
+    /// in the reply that was refused cannot be the answer to the refusal.
+    pub(super) fn note_completion_reply(&mut self) {
+        let state = &mut self.completion;
+        state.heard_redirections.append(&mut state.new_redirections);
+    }
+
+    pub(super) fn note_completion_permission_denials(
+        &mut self,
+        denials: Vec<String>,
+        redirected: Vec<String>,
+    ) {
+        // Refused again without a word, it is a plain refusal again.
+        let state = &mut self.completion;
+        state.new_redirections.retain(|it| !denials.contains(it));
+        state.heard_redirections.retain(|it| !denials.contains(it));
+        state.new_redirections.extend(redirected);
         for denial in denials {
             if !self.completion.permission_denials.contains(&denial) {
                 self.completion.permission_denials.push(denial);
@@ -1241,6 +1263,11 @@ impl Agent {
         }
         self.completion.action_observed = true;
         self.completion.workspace_mutated = true;
+        // The user said what to do instead of these, and a change followed.
+        let answered = std::mem::take(&mut self.completion.heard_redirections);
+        self.completion
+            .permission_denials
+            .retain(|subject| !answered.contains(subject));
         self.finalization.note_workspace_change();
     }
 

@@ -121,6 +121,9 @@ pub enum InteractionRequest {
         /// ([`InteractionAnswer::Text`]).
         options: Vec<QuestionOption>,
         multiple: bool,
+        /// Only the agent's question tool accepts alternatives and notes.
+        /// Decision prompts and structured MCP forms require exact options.
+        allow_custom: bool,
         origin: Option<String>,
     },
     /// Approval to run one namespaced extension tool call (MCP tools and
@@ -245,15 +248,22 @@ pub(crate) const MAX_TEXT_ANSWER_BYTES: usize = 512;
 #[derive(Debug, Clone)]
 pub enum InteractionAnswer {
     Choices(Vec<usize>),
+    /// The note supplements the selected indices. It is never a choice ID.
+    Annotated {
+        choices: Vec<usize>,
+        note: String,
+    },
     /// The question deadline elapsed; this is an assumption, not user consent.
     Recommended(usize),
-    /// The typed answer to a question without options. Empty when the user
-    /// confirmed an empty field; the asker decides what that means.
+    /// A typed alternative or an answer to a question without options.
+    /// Only a dedicated text field may accept an empty answer.
     Text(String),
 }
 
 #[derive(Debug, Clone)]
 pub enum InteractionOutcome {
+    /// Refuse this action once and send feedback with its tool reply.
+    DenyAndExplain(String),
     Permission(PermissionDecision),
     SandboxEscalation(EscalationDecision),
     Question(Option<InteractionAnswer>),
@@ -262,8 +272,44 @@ pub enum InteractionOutcome {
 #[derive(Debug, Default)]
 pub(crate) struct PermissionDenials {
     pub(crate) user: Vec<String>,
+    /// The ones of `user` that came with something to do instead.
+    pub(crate) redirected: Vec<String>,
     /// Tool ids whose permission gate needed a prompt but had no human to ask.
     pub(crate) unavailable: Vec<String>,
+}
+
+impl PermissionDenials {
+    fn add(&mut self, subject: String, redirected: bool) {
+        if redirected {
+            self.redirected.push(subject.clone());
+        }
+        self.user.push(subject);
+    }
+}
+
+/// One nonblank line, bounded like typed answers on every surface.
+pub(crate) fn valid_single_line_reply(text: &str) -> bool {
+    text.len() <= MAX_TEXT_ANSWER_BYTES
+        && !text.trim().is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+impl InteractionRequest {
+    /// Resolve feedback to the same one-shot refusal each policy already
+    /// understands. A question or startup trust decision has no tool reply.
+    pub(crate) fn explained_denial(&self) -> Option<InteractionOutcome> {
+        match self {
+            Self::Permission { .. } | Self::WebDomain { .. } | Self::ExtensionTool { .. } => {
+                Some(InteractionOutcome::Permission(PermissionDecision::Deny))
+            }
+            Self::SandboxEscalation { .. } => Some(InteractionOutcome::SandboxEscalation(
+                EscalationDecision::Deny,
+            )),
+            Self::Question { .. } | Self::HookTrust { .. } => None,
+        }
+    }
 }
 
 tokio::task_local! {
@@ -793,6 +839,7 @@ impl InteractionService {
         };
         let wait = record_wait.then(|| self.begin_wait(&request)).flatten();
         let permission_subject = Self::permission_subject(&request);
+        let explained_denial = request.explained_denial();
         let mut outcome = if self.sender.send(request).is_err() {
             self.remove_pending(request_id).await;
             Err(InteractionStatus::Cancelled)
@@ -828,6 +875,16 @@ impl InteractionService {
         if conversation != self.conversation_revision() {
             outcome = Err(InteractionStatus::Cancelled);
         }
+        let mut explanation = None;
+        if let Ok(InteractionOutcome::DenyAndExplain(text)) = &outcome {
+            outcome = match explained_denial {
+                Some(denial) if valid_single_line_reply(text) => {
+                    explanation = Some(crate::redact::redact(text.trim()).into_owned());
+                    Ok(denial)
+                }
+                _ => Err(InteractionStatus::Cancelled),
+            };
+        }
         if let Ok(InteractionOutcome::Permission(answer)) = &outcome
             && !scope.unwrap_or(ApprovalScope::ExactCommand).accepts(answer)
         {
@@ -853,9 +910,10 @@ impl InteractionService {
                 PermissionDecision::Deny | PermissionDecision::DenyForProject
             ) | InteractionOutcome::SandboxEscalation(EscalationDecision::Deny))
         ) {
-            crate::tool::record_tool_denial(request_id);
+            let redirected = explanation.is_some();
+            crate::tool::record_tool_denial(request_id, explanation);
             if let Some(subject) = permission_subject {
-                PERMISSION_DENIALS.with(|denials| denials.borrow_mut().user.push(subject));
+                PERMISSION_DENIALS.with(|denials| denials.borrow_mut().add(subject, redirected));
             }
         }
         outcome
@@ -884,10 +942,17 @@ impl InteractionService {
     }
 
     /// Report a refusal that an earlier prompt for several commands gave.
-    pub(crate) fn note_grouped_denial(request_id: u64, command: &str) {
-        crate::tool::record_tool_denial(request_id);
+    /// Only one of them carries the explanation, but it covers them all.
+    pub(crate) fn note_grouped_denial(
+        request_id: u64,
+        command: &str,
+        explanation: Option<String>,
+        redirected: bool,
+    ) {
+        crate::tool::record_tool_denial(request_id, explanation);
         let subject = crate::redact::redact(command).chars().take(160).collect();
-        let _ = PERMISSION_DENIALS.try_with(|denials| denials.borrow_mut().user.push(subject));
+        let _ =
+            PERMISSION_DENIALS.try_with(|denials| denials.borrow_mut().add(subject, redirected));
     }
 
     async fn remove_pending(&self, request_id: u64) {
@@ -932,6 +997,7 @@ mod tests {
                     header: None,
                     options: vec![QuestionOption::new("A", ""), QuestionOption::new("B", "")],
                     multiple: false,
+                    allow_custom: false,
                     origin: None,
                 },
                 Some(60),
@@ -1237,6 +1303,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deny_and_explain_keeps_simultaneous_answers_with_their_own_gate() {
+        use crate::tool::{AuthorizationCallContext, with_authorization_call_context};
+        let (service, mut prompts) = InteractionService::new();
+        let call = |id: &str| {
+            AuthorizationCallContext::new(id.into(), Arc::new(crate::output::StdoutSink))
+        };
+        let edit = service.request(|request_id| InteractionRequest::Permission {
+            scope: ApprovalScope::Files,
+            request_id,
+            command: "edit".into(),
+            origin: None,
+        });
+        let sandbox = service.request(|request_id| InteractionRequest::SandboxEscalation {
+            kind: SandboxEscalationKind::SandboxOnly,
+            request_id,
+            command: "check".into(),
+            origin: None,
+        });
+        let answer = async {
+            let first = prompts.recv().await.unwrap();
+            let second = prompts.recv().await.unwrap();
+            for request in [second, first] {
+                let (id, text) = match request {
+                    InteractionRequest::Permission { request_id, .. } => {
+                        (request_id, "  Explain first  ".into())
+                    }
+                    InteractionRequest::SandboxEscalation { request_id, .. } => (
+                        request_id,
+                        format!("Offline only ghp_{}", "a1B2c3D4e5".repeat(4)),
+                    ),
+                    _ => panic!("unexpected prompt"),
+                };
+                service
+                    .respond(id, InteractionOutcome::DenyAndExplain(text))
+                    .await
+                    .unwrap();
+                assert!(
+                    service
+                        .respond(
+                            id,
+                            InteractionOutcome::Permission(PermissionDecision::AllowOnce)
+                        )
+                        .await
+                        .is_err()
+                );
+            }
+        };
+        let ((edit, first), (sandbox, second), ()) = tokio::join!(
+            with_authorization_call_context(call("a"), edit),
+            with_authorization_call_context(call("b"), sandbox),
+            answer
+        );
+        assert!(matches!(
+            edit,
+            Ok(InteractionOutcome::Permission(PermissionDecision::Deny))
+        ));
+        assert!(matches!(
+            sandbox,
+            Ok(InteractionOutcome::SandboxEscalation(
+                EscalationDecision::Deny
+            ))
+        ));
+        assert_eq!(first.unwrap().explanation.as_deref(), Some("Explain first"));
+        assert_eq!(
+            second.unwrap().explanation.as_deref(),
+            Some("Offline only [REDACTED:GitHub token]")
+        );
+    }
+
+    #[tokio::test]
     async fn concurrent_permission_prompts_keep_independent_responders() {
         let (service, mut rx) = InteractionService::new();
         let first = tokio::spawn({
@@ -1318,6 +1454,7 @@ mod tests {
                     preselected: false,
                 }],
                 multiple: false,
+                allow_custom: false,
                 origin: None,
             })
             .await;
@@ -1338,6 +1475,7 @@ mod tests {
                     preselected: false,
                 }],
                 multiple: false,
+                allow_custom: false,
                 origin: None,
             })
             .await;

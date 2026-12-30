@@ -679,6 +679,7 @@ fn completed_effect_uses_observed_delegation_effect() {
 #[test]
 fn delegated_effect_refinement_only_proves_a_lone_noop() {
     let result = |id: &str| ToolCallResult {
+        denial: None,
         call: ToolCall {
             id: id.to_string(),
             name: "agent".to_string(),
@@ -1825,6 +1826,7 @@ async fn todowrite_only_compacts_receipts_that_echo_the_model_request() {
         agent
             .apply_tool_result(
                 ToolCallResult {
+                    denial: None,
                     call: update.clone(),
                     output: ToolOutput::Text(body.to_owned()),
                     status,
