@@ -8,9 +8,9 @@ import { button, el, glyph, wireOptions, liveRegion, plural } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
 import { planParts, draftingKey } from './plan-parts.js';
-import { planTasks, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
+import { canSplit, planTasks, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
 
-export { planParts, draftingKey };
+export { canSplit, planParts, draftingKey };
 
 /** @typedef {{heading: string, body: string}} Section */
 /** @typedef {{text: string, done: boolean, status?: 'todo'|'in_progress'|'done', id?: string, folder?: string, files?: string[], depends_on?: string[]}} Task */
@@ -75,12 +75,6 @@ export function startState({ plan, running, readOnly }) {
   if (running) return { ok: false, why: 'Waits for the planner to finish' };
   if (planIsEmpty(plan)) return { ok: false, why: 'No plan yet' };
   return { ok: true, why: 'Hand the plan to the coding agent' };
-}
-
-/** Whether each open task can go to an agent of its own. @param {Plan|null} plan */
-export function canSplit(plan) {
-  const open = [...(plan?.tasks ?? []), ...(plan?.phases ?? []).flatMap((p) => p.tasks)].filter((t) => !t.done);
-  return open.length > 1 && open.length <= 16 && open.every((t) => t.id);
 }
 
 /** Saving freezes the revision on screen, including while drafting. */

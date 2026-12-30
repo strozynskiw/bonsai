@@ -72,6 +72,27 @@ assert.deepEqual(startState({ plan: plan(), running: false, readOnly: false }), 
   assert.equal(canSplit(plan({ tasks: [task('a'), task(null)] })), false);
   assert.equal(canSplit(plan({ phases: [{ name: 'One', tasks: [task('a')] }, { name: 'Two', tasks: [task('b')] }] })), true);
   assert.equal(canSplit(null), false);
+
+  // The saved graph is valid. Only parallel launch adds the phase barrier.
+  const report = task('report');
+  const draft = plan({ phases: [
+    { name: 'Export', tasks: [{ ...task('export'), depends_on: ['report'] }] },
+    { name: 'Spec', tasks: [task('spec', true)] },
+    { name: 'Report', tasks: [report] },
+  ] });
+  const original = structuredClone(draft);
+  assert.equal(canSplit(draft), false, 'a completed phase does not break the cycle');
+  assert.deepEqual(draft, original);
+  assert.equal(startState({ plan: draft, running: false, readOnly: false }).ok, true);
+  report.depends_on = ['spec'];
+  assert.equal(canSplit(draft), true, 'explicit prerequisites override phase order even when done');
+  draft.phases[1].tasks[0].done = false;
+  assert.equal(canSplit(draft), false, 'reopening a task can restore the cycle');
+  assert.equal(canSplit(plan({ tasks: [task('a'), { ...task('b'), status: 'done' }] })), false);
+  const many = Array.from({ length: 17 }, (_, i) => task(String(i)));
+  assert.equal(canSplit(plan({ tasks: many })), false);
+  many[0].done = true;
+  assert.equal(canSplit(plan({ tasks: many })), true);
 }
 
 // The planner chat keeps messages only.

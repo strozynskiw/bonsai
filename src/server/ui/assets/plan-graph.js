@@ -7,13 +7,13 @@ import { renderMarkdown } from './markdown.js';
 export const taskState = (task) => task.status === 'in_progress' ? 'in_progress' : task.done || task.status === 'done' ? 'done' : 'todo';
 export const STATE_LABEL = { todo: 'To do', in_progress: 'In progress', done: 'Done' };
 
-export function planTasks(plan) {
+export function planTasks(plan, parallel = false) {
   const rows = [];
   const add = (tasks, phase, group) => (tasks ?? []).forEach((task, index) => rows.push({
     ...task, phase, index, group, state: taskState(task), number: rows.length + 1,
     key: task.id ? `id:${task.id}` : `legacy:${phase ?? 'flat'}:${index}`,
   }));
-  if (!plan?.phases?.length) add(plan?.tasks, null, 'Tasks');
+  if (parallel || !plan?.phases?.length) add(plan?.tasks, null, 'Tasks');
   (plan?.phases ?? []).forEach((phase, index) => add(phase.tasks, index, phase.name));
   // Positions are local to this projection. Resolve stable IDs again on every revision.
   const numbers = new Map(rows.filter(t => t.id).map(t => [t.id, t.number]));
@@ -70,38 +70,49 @@ export function progressNode(rows) {
   return line;
 }
 
-/** Topological columns with phase bands; malformed input is bounded and shown. */
-export function graphLayout(rows, suppliedGroups = null) {
-  const byId = new Map(rows.filter(t => t.id).map(t => [t.id, t]));
-  const incoming = new Map(rows.map(t => [t.key, 0]));
-  const outgoing = new Map(rows.map(t => [t.key, []]));
-  const depths = new Map(rows.map(t => [t.key, 0]));
+// Use the same revision-local task numbers as the document and board.
+function dependencies(rows) {
+  const nodes = rows.map(task => ({ task, incoming: 0, next: [], depth: 0 }));
   const edges = [];
   let invalid = false;
-  for (const task of rows) for (const id of new Set(task.depends_on ?? [])) {
-    const from = byId.get(id);
-    if (!from || from.key === task.key) { invalid = true; continue; }
-    incoming.set(task.key, incoming.get(task.key) + 1);
-    outgoing.get(from.key).push(task.key);
-    edges.push({ from: from.key, to: task.key });
+  for (const to of nodes) for (const n of new Set(to.task.after)) {
+    const from = nodes[n - 1];
+    if (!from || from === to) { invalid = true; continue; }
+    to.incoming += 1;
+    from.next.push(to);
+    edges.push({ from: from.task.key, to: to.task.key });
   }
-  const ready = rows.filter(t => incoming.get(t.key) === 0).map(t => t.key);
-  let visited = 0;
-  for (let cursor = 0; cursor < ready.length; cursor += 1) {
-    const key = ready[cursor]; visited += 1;
-    for (const next of outgoing.get(key)) {
-      depths.set(next, Math.max(depths.get(next), depths.get(key) + 1));
-      incoming.set(next, incoming.get(next) - 1);
-      if (incoming.get(next) === 0) ready.push(next);
+  const ready = nodes.filter(node => !node.incoming);
+  for (const node of ready) {
+    for (const next of node.next) {
+      next.depth = Math.max(next.depth, node.depth + 1);
+      if (--next.incoming === 0) ready.push(next);
     }
   }
-  invalid ||= visited !== rows.length;
-  const groups = suppliedGroups ?? [];
-  if (!suppliedGroups) for (const task of rows) {
-    let group = groups.find(g => g.phase === task.phase);
-    if (!group) { group = { phase: task.phase, name: task.group, tasks: [] }; groups.push(group); }
-    group.tasks.push(task);
+  return { nodes, edges, invalid: invalid || ready.length !== nodes.length };
+}
+
+// Parallel work inherits the preceding open phase only for tasks without
+// declared prerequisites. Change this projection alone, never the saved plan.
+export function canSplit(plan) {
+  const rows = planTasks(plan, true);
+  let before = [], open = 0;
+  for (const { tasks } of planGroups(null, rows)) {
+    const here = [];
+    for (const task of tasks) {
+      if (task.state === 'done') { task.after = []; continue; }
+      if (!task.id || ++open > 16) return false;
+      if (!task.after.length) task.after = before;
+      here.push(task.number);
+    }
+    if (here.length) before = here;
   }
+  return open > 1 && !dependencies(rows).invalid;
+}
+
+/** Topological columns with phase bands; malformed input is bounded and shown. */
+export function graphLayout(rows, groups = planGroups(null, rows)) {
+  const { nodes: ordered, edges, invalid } = dependencies(rows);
   const nodes = [];
   let top = 0;
   let width = 300;
@@ -109,7 +120,7 @@ export function graphLayout(rows, suppliedGroups = null) {
     const counts = new Map();
     group.top = top;
     for (const task of group.tasks) {
-      const depth = depths.get(task.key);
+      const { depth } = ordered[task.number - 1];
       const row = counts.get(depth) ?? 0; counts.set(depth, row + 1);
       const node = { ...task, x: 16 + depth * 292, y: top + 44 + row * 180 };
       nodes.push(node); width = Math.max(width, node.x + 280);
@@ -121,10 +132,15 @@ export function graphLayout(rows, suppliedGroups = null) {
 }
 
 export function planGroups(plan, rows = planTasks(plan)) {
-  const groups = [];
-  if (!plan?.phases?.length) groups.push({phase:null,name:'Tasks',tasks:rows.filter(t=>t.phase==null)});
-  (plan?.phases ?? []).forEach((phase,index)=>groups.push({phase:index,name:phase.name,tasks:rows.filter(t=>t.phase===index)}));
-  return groups;
+  const groups = new Map();
+  function group(phase, name) {
+    if (!groups.has(phase)) groups.set(phase, { phase, name, tasks: [] });
+    return groups.get(phase);
+  }
+  if (plan && !plan.phases?.length) group(null, 'Tasks');
+  (plan?.phases ?? []).forEach((phase, index) => group(index, phase.name));
+  for (const task of rows) group(task.phase, task.group).tasks.push(task);
+  return [...groups.values()];
 }
 
 function detailsNode(task, rows, container) {
