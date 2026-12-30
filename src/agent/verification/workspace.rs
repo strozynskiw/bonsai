@@ -1473,26 +1473,37 @@ fn shell_assignment(word: &str) -> bool {
 }
 
 async fn resolve_executable(command_cwd: &Path, program: &str) -> Option<PathBuf> {
-    let path = Path::new(program);
-    if path.is_absolute() || program.contains('/') || program.contains('\\') {
-        let candidate = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            command_cwd.join(path)
-        };
-        return tokio::fs::symlink_metadata(&candidate)
-            .await
-            .ok()
-            .map(|_| candidate);
+    if Path::new(program).is_absolute() || program.contains(['/', '\\']) {
+        return executable_in(command_cwd, program).await;
     }
     let search_path = std::env::var_os("PATH")?;
     for directory in std::env::split_paths(&search_path) {
-        let candidate = directory.join(program);
-        if tokio::fs::symlink_metadata(&candidate).await.is_ok() {
+        if let Some(candidate) = executable_in(&directory, program).await {
             return Some(candidate);
         }
     }
     None
+}
+
+async fn executable_in(directory: &Path, program: &str) -> Option<PathBuf> {
+    let candidate = directory.join(program);
+    match tokio::fs::symlink_metadata(&candidate).await {
+        Ok(meta) if !cfg!(windows) || !meta.is_dir() => return Some(candidate),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
+    // A Windows shell can run cargo.exe as cargo. Try it before searching
+    // the next PATH entry, without replacing an explicit extension.
+    if !cfg!(windows)
+        || program.is_empty()
+        || program.ends_with(['/', '\\', '.'])
+        || candidate.extension().is_some()
+    {
+        return None;
+    }
+    let binary = candidate.with_extension("exe");
+    let metadata = tokio::fs::symlink_metadata(&binary).await.ok()?;
+    (!metadata.is_dir()).then_some(binary)
 }
 
 async fn fingerprint_path(path: &Path) -> String {
@@ -1703,6 +1714,37 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn verification_native_executable_suffix_is_only_a_fallback() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let tool = root.join("check suite");
+        let binary = root.join("check suite.exe");
+        std::fs::write(&binary, "executable").unwrap();
+
+        // Both explicit paths are local. Only Windows infers the extension.
+        for program in ["./check suite", tool.to_str().unwrap()] {
+            assert_eq!(
+                resolve_executable(root, program).await.as_deref(),
+                cfg!(windows).then_some(binary.as_path()),
+                "{program}"
+            );
+        }
+        assert_eq!(
+            resolve_executable(root, "./check suite.exe").await.as_ref(),
+            Some(&binary)
+        );
+        std::fs::write(&tool, "script").unwrap();
+        assert_eq!(
+            resolve_executable(root, "./check suite").await.as_ref(),
+            Some(&tool)
+        );
+        for name in ["check.cmd", "check.exe", "check.py"] {
+            std::fs::write(root.join(format!("{name}.exe")), "unrelated").unwrap();
+            assert_eq!(resolve_executable(root, &format!("./{name}")).await, None);
+        }
     }
 
     #[test]
