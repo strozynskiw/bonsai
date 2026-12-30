@@ -179,8 +179,8 @@ pub(crate) fn has_content(app: &AppState) -> bool {
     (!app.modes.screen_reader_mode
         && app.transcript.is_empty()
         && app.modal_ui.hidden_question.is_none())
-        || !app.todo.is_empty()
-        || !app.plan.phases.is_empty()
+        || !sidebar_todo_items(app).is_empty()
+        || (!app.plan.phases.is_empty() && !work_finished_earlier(app))
         || has_facts(app)
 }
 
@@ -192,7 +192,7 @@ pub(crate) fn next_item(tasks: &[TodoItem]) -> Option<usize> {
 }
 
 pub(crate) fn next_task(app: &AppState) -> Option<String> {
-    let tasks = viewed_todo_items(app);
+    let tasks = sidebar_todo_items(app);
     let task = &tasks[next_item(&tasks)?];
     Some(
         task.content
@@ -233,7 +233,7 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     }
     let focused = matches!(app.focus, Focus::Todo);
     let mut title = todo_panel_title(app);
-    let tasks = viewed_todo_items(app);
+    let tasks = sidebar_todo_items(app);
     if !tasks.is_empty() && app.plan.phases.len() <= 1 {
         let done = tasks
             .iter()
@@ -364,7 +364,7 @@ pub(crate) fn work_hit(app: &AppState, area: Rect, y: u16) -> Option<Link> {
         return None;
     }
     let facts = checklist_facts(app, area);
-    let top = if viewed_todo_items(app).is_empty() {
+    let top = if sidebar_todo_items(app).is_empty() {
         area.y + 1
     } else {
         area.bottom().saturating_sub(1 + facts.len() as u16)
@@ -441,7 +441,7 @@ pub(crate) fn task_scroll(app: &AppState, area: Rect) -> TaskScroll {
 fn measure_tasks(app: &AppState, area: Rect, facts: usize) -> TaskScroll {
     let track = task_track(area, facts as u16);
     let width = area.width.saturating_sub(4) as usize;
-    let items = viewed_todo_items(app);
+    let items = sidebar_todo_items(app);
     let next = next_item(&items);
     let mut rows = 0usize;
     let mut next_rows = None;
@@ -471,7 +471,7 @@ fn measure_tasks(app: &AppState, area: Rect, facts: usize) -> TaskScroll {
 /// Pin session facts below the scrolling checklist. Keep at least
 /// half the viewport for tasks, and prefer counts to paths on short screens.
 fn checklist_facts(app: &AppState, area: Rect) -> Vec<Fact> {
-    let limit = if viewed_todo_items(app).is_empty() {
+    let limit = if sidebar_todo_items(app).is_empty() {
         todo_viewport_height(area)
     } else {
         todo_viewport_height(area) / 2
@@ -492,8 +492,12 @@ fn todo_viewport_height(area: Rect) -> usize {
 /// flags that the card is off the live phase. Flat and single-phase plans just
 /// show `TODO`.
 fn todo_panel_title(app: &AppState) -> String {
-    let total = app.plan.phases.len();
-    if total <= 1 && has_facts(app) && viewed_todo_items(app).is_empty() {
+    let total = if work_finished_earlier(app) {
+        0
+    } else {
+        app.plan.phases.len()
+    };
+    if total <= 1 && has_facts(app) && sidebar_todo_items(app).is_empty() {
         return "This session".to_owned();
     }
     if total <= 1 {
@@ -523,8 +527,28 @@ pub(crate) fn viewed_todo_items(app: &AppState) -> Cow<'_, [TodoItem]> {
     }
 }
 
+/// What the sidebar lists. Tasks finished before the latest request would make
+/// that request look done, so they are left to the chat and `/work`.
+fn sidebar_todo_items(app: &AppState) -> Cow<'_, [TodoItem]> {
+    if work_finished_earlier(app) {
+        return Cow::Borrowed(&[]);
+    }
+    viewed_todo_items(app)
+}
+
+/// Whether everything listed, in every phase, was done before the latest
+/// request. A plan with open phases stays in view.
+fn work_finished_earlier(app: &AppState) -> bool {
+    app.plan_run.todo_finished_earlier
+        && crate::todo::all_finished(&viewed_todo_items(app))
+        && (0..app.plan.phases.len()).all(|phase| {
+            let items = app.plan.phase_todo_items(phase);
+            items.is_empty() || crate::todo::all_finished(&items)
+        })
+}
+
 fn todo_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
-    let items = viewed_todo_items(app);
+    let items = sidebar_todo_items(app);
     if items.is_empty() && has_facts(app) {
         return Vec::new();
     }
@@ -643,7 +667,7 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
     let check = reported_check(app);
     let offer_draft = !app.scroll.composer_hidden
         && !app.task_state.is_busy()
-        && next_item(&viewed_todo_items(app)).is_some();
+        && next_item(&sidebar_todo_items(app)).is_some();
     if changed.is_empty() && running == 0 && queued == 0 && check.is_none() && !offer_draft {
         return Vec::new();
     }
@@ -862,6 +886,54 @@ mod tests {
             text: "More work".into(),
         });
         assert!(reported_check(&app).is_none());
+    }
+
+    #[test]
+    fn finished_tasks_leave_the_sidebar_when_the_next_request_starts() {
+        use crate::tui::event::SubmissionSource::Queue;
+        let task = |content: &str, status| TodoItem {
+            content: content.into(),
+            status,
+        };
+        let mut app = AppState::new("codex", "test-model".into(), ".".into(), None);
+        app.record_submission(Queue, "first".into());
+        app.todo = vec![
+            task("Old task", TodoStatus::Completed),
+            task("Dropped task", TodoStatus::Cancelled),
+        ];
+        assert_eq!(sidebar_todo_items(&app).len(), 2, "still the current list");
+
+        app.record_submission(Queue, "second".into());
+        assert!(sidebar_todo_items(&app).is_empty());
+        assert!(!has_content(&app));
+        assert_eq!(viewed_todo_items(&app).len(), 2, "/work keeps the list");
+
+        app.todo.push(task("Open task", TodoStatus::Pending));
+        app.record_submission(Queue, "third".into());
+        assert_eq!(sidebar_todo_items(&app).len(), 3, "unfinished work stays");
+    }
+
+    #[test]
+    fn a_plan_with_open_phases_stays_after_its_current_list_is_done() {
+        use crate::plan::PlanTaskStatus;
+
+        let phase = |status| crate::plan::PlanPhase {
+            name: "Phase".into(),
+            tasks: vec![crate::plan::PlanTask {
+                text: "Task".into(),
+                status,
+                ..Default::default()
+            }],
+        };
+        let mut app = AppState::new("codex", "test-model".into(), ".".into(), None);
+        app.plan.phases = vec![phase(PlanTaskStatus::Done), phase(PlanTaskStatus::Todo)];
+        app.todo = app.plan.phase_todo_items(0);
+        app.record_submission(crate::tui::event::SubmissionSource::Queue, "go on".into());
+        assert!(!work_finished_earlier(&app));
+        assert!(has_content(&app));
+
+        app.plan.phases[1] = phase(PlanTaskStatus::Done);
+        assert!(work_finished_earlier(&app));
     }
 
     #[test]

@@ -103,6 +103,10 @@ pub(crate) struct PlanRunState {
     /// the phase that was last active so the user still sees where work stopped.
     /// Reset when a fresh phased run starts.
     pub(crate) resting_todo_phase: Option<usize>,
+    /// The task list was finished before the latest request, so the sidebar
+    /// leaves it out. It stays in the chat and `/work`. Reset when the model
+    /// rewrites the list.
+    pub(crate) todo_finished_earlier: bool,
 }
 
 /// A tab stores only its viewport, never a second copy of the tool output.

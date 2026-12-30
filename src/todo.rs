@@ -32,6 +32,14 @@ pub struct TodoItem {
     pub status: TodoStatus,
 }
 
+/// Whether a list has tasks and none of them is left to do.
+pub fn all_finished(todos: &[TodoItem]) -> bool {
+    !todos.is_empty()
+        && todos
+            .iter()
+            .all(|todo| matches!(todo.status, TodoStatus::Completed | TodoStatus::Cancelled))
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct TodoStore {
     todos: Vec<TodoItem>,

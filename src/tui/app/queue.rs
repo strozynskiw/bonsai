@@ -212,6 +212,7 @@ impl AppState {
         source: crate::tui::event::SubmissionSource,
         text: String,
     ) {
+        self.plan_run.todo_finished_earlier = crate::todo::all_finished(&self.todo);
         self.activity.rejected = None;
         self.activity.rejected_recovery = None;
         self.activity.submitted_recovery = None;

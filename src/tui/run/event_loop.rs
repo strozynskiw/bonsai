@@ -523,6 +523,7 @@ fn sync_todo_snapshot(app: &mut AppState, todo_store: &SharedTodoStore) -> bool 
     }
     app.todo = guard.todos().to_vec();
     app.activity.work_changed();
+    app.plan_run.todo_finished_earlier = false;
     // The model rewrote the list: stop browsing, follow the active phase again,
     // and bring its in-progress item into view at clamp time (resolved once the
     // sidebar size is known).
