@@ -28,7 +28,13 @@ pub(crate) async fn checks_label(
         .collect::<std::collections::BTreeMap<_, _>>();
     for run in runs {
         for check in &run.checks {
-            let Some(slot) = latest.get_mut(&command_key(&check.command)) else {
+            let mut key = command_key(&check.command);
+            if !latest.contains_key(&key)
+                && let Some(primary) = check.primary_test()
+            {
+                key = command_key(primary);
+            }
+            let Some(slot) = latest.get_mut(&key) else {
                 continue;
             };
             // Unattempted siblings have a delivery location but no launch binding.
@@ -125,6 +131,9 @@ async fn last_check_label(
         && check.terminal_reason_kind == Some(VerificationTerminalReason::UserSkipped)
     {
         return Some("last check skipped".into());
+    }
+    if let Some(detail) = run.unconfirmed_fallback() {
+        return Some(detail);
     }
     let preview = crate::agent::VerificationPreview::new(root, vec![&check.command]);
     let detail = match current_check(&preview, run, check).await {

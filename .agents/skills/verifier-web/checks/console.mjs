@@ -600,6 +600,17 @@ assert.deepEqual(labels(changed.all('button')), ['1 file changed', 'Review chang
   assert.ok(spans.includes('passed · exit 0'));
   assert.ok(labels(result.all('div')).includes('Verification · environment blocked'));
 }
+{
+  const result = render({kind:'completion', report:{
+    status:'failed', verification:{status:'failed', checks:[
+      {command:'pytest || true',status:'failed',exit_code:0},
+      {command:'cargo test',status:'failed',exit_code:101},
+    ]},
+  }});
+  const spans = labels(result.all('span'));
+  assert.ok(spans.includes('failed') && spans.includes('failed · exit 101'), spans.join(', '));
+  assert.ok(!spans.includes('failed · exit 0'));
+}
 for (const code of [0, 1]) {
   const result = render({kind:'completion', report:{
     status:'completed', verification:{status:'incomplete',checks:[

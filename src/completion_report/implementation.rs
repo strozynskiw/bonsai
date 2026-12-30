@@ -262,7 +262,11 @@ fn completion_verification_evidence(
             .terminal_reason_kind
             .as_ref()
             .map(|reason| reason.label().to_string())
-            .or_else(|| run.terminal_reason.clone()),
+            .or_else(|| run.terminal_reason.clone())
+            .or_else(|| {
+                run.unconfirmed_fallback()
+                    .map(|_| "The fallback can hide the test result.".into())
+            }),
     })
 }
 
@@ -534,6 +538,12 @@ impl CompletionReport {
                 "Checks · {0}/{0} passed · final files unverified",
                 run.checks.len()
             ));
+        } else if let Some(detail) = self
+            .verification
+            .as_ref()
+            .and_then(VerificationRunRecord::unconfirmed_fallback)
+        {
+            lines.push(detail);
         } else if let Some(run) = self.verification.as_ref() {
             let mut summary = format!(
                 "Checks · {} {} · {}/{} passed",

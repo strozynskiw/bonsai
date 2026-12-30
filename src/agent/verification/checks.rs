@@ -613,6 +613,9 @@ pub(super) fn is_pass_of(passed: &str, required: &str, workspace: DefaultMembers
     if command_key(passed) == command_key(required) {
         return true;
     }
+    if let Some(test) = TestAlternative::parse(passed) {
+        return test.attributable() && command_key(test.primary) == command_key(required);
+    }
     // Parsing drops assignments, and `RUSTFLAGS=…` makes another build.
     if passed.contains('=') || required.contains('=') {
         return false;
@@ -973,9 +976,155 @@ fn prove_summary(file: &str, stdout: &str, stderr: &str) -> VerificationCheckSta
     result.unwrap_or(Pending)
 }
 
+/// A shell alternative has one exit code for two possible executions. Keep the
+/// full command for workspace identity and permissions. Only its first test
+/// can supply positive evidence.
+struct TestAlternative<'a> {
+    primary: &'a str,
+    arguments: Vec<String>,
+    format: VerificationOutput,
+    fallback: Option<VerificationOutput>,
+    discarded: bool,
+    separate: bool,
+}
+
+impl<'a> TestAlternative<'a> {
+    fn parse(command: &'a str) -> Option<Self> {
+        fn test(command: &str) -> Option<(Vec<String>, VerificationOutput)> {
+            let segments = crate::tool::verification_shell_segments(command)?;
+            let [segment]: [crate::tool::VerificationShellSegment; 1] = segments.try_into().ok()?;
+            let (VerificationKind::Test, format) = classify_verification_check(&segment.arguments)?
+            else {
+                return None;
+            };
+            Some((segment.arguments, format))
+        }
+
+        if !command.contains("||") {
+            return None;
+        }
+        let command = command.trim();
+        let script = crate::tool::shell_script(command)?;
+        let [_, second] = script.commands.as_slice() else {
+            return None;
+        };
+        if second.link != ScriptLink::Or || script.text != command || command.contains('#') {
+            return None;
+        }
+        // Split at the parsed operator. A quoted argument can itself contain ||.
+        let (left, right) = command.split_at_checked(second.offset)?;
+        let left = left.strip_suffix("||")?.trim_end();
+        let right = right.trim_start();
+        let silenced = left.strip_suffix(" >/dev/null 2>&1");
+        let (arguments, format) = test(silenced.unwrap_or(left))?;
+        let fallback = match right {
+            "true" | ":" | "exit 0" => None,
+            _ => Some(test(right)?.1),
+        };
+        let primary = silenced
+            .or_else(|| left.strip_suffix(" 2>&1"))
+            .unwrap_or(left)
+            .trim_end();
+        Some(Self {
+            primary,
+            arguments,
+            format,
+            fallback,
+            discarded: silenced.is_some(),
+            separate: left.ends_with(" 2>&1") && !right.ends_with("2>&1"),
+        })
+    }
+
+    // A shell success alone cannot establish that the left side passed.
+    // Neither a mask nor an indistinguishable test can stand in for it.
+    fn attributable(&self) -> bool {
+        !self.discarded
+            && self.format.can_confirm_masked_status()
+            && self.fallback.is_some_and(|other| {
+                if self.format == other {
+                    self.format == VerificationOutput::Unittest && self.separate
+                } else {
+                    other.can_confirm_masked_status()
+                }
+            })
+    }
+
+    fn result(&self, stdout: &str, stderr: &str) -> VerificationCheckStatus {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        if self.discarded {
+            return Pending;
+        }
+        let summary = verification_output_summary(self.format, &self.arguments, stdout, stderr);
+        if summary == Some(Failed) {
+            return Failed;
+        }
+        if summary != Some(Passed) || !self.attributable() {
+            return Pending;
+        }
+        // unittest writes reports to stderr. Only the first invocation
+        // redirected that stream to stdout. Never accept a second report.
+        match self.fallback {
+            Some(other) if other == self.format && stderr.is_empty() => Passed,
+            Some(other)
+                if other != self.format
+                    && verification_output_summary(other, &[], stdout, stderr).is_none() =>
+            {
+                Passed
+            }
+            _ => Pending,
+        }
+    }
+}
+
+/// A discarded or masked command still deserves an explanation when it ran.
+/// Never use the mask itself to identify an effective test command.
+pub(super) fn masked_test_attempt(command: &str) -> bool {
+    TestAlternative::parse(command).is_some_and(|test| test.fallback.is_none())
+}
+
+impl VerificationCheckRecord {
+    /// Only the first command ran unconditionally. The complete invocation
+    /// stays on the record for freshness checks and links to the tool output.
+    pub(crate) fn primary_test(&self) -> Option<&str> {
+        TestAlternative::parse(&self.command)
+            // Even when a mask prevents positive credit, this attempt must
+            // supersede an earlier pass of the same check in Finish.
+            .filter(|test| self.status != VerificationCheckStatus::Passed || test.attributable())
+            .map(|test| test.primary)
+    }
+}
+
+impl VerificationRunRecord {
+    /// Explain an attempted test whose successful shell exit might belong to
+    /// another command. Skipped and denied attempts keep their own reasons.
+    pub(crate) fn unconfirmed_fallback(&self) -> Option<String> {
+        if self.status != VerificationRunStatus::Incomplete || self.terminal_reason_kind.is_some() {
+            return None;
+        }
+        let check = self.checks.iter().find(|check| {
+            check.status == VerificationCheckStatus::Pending && check.exit_code == Some(0)
+        })?;
+        let command = crate::util::ansi::strip_terminal_controls(
+            TestAlternative::parse(&check.command)?.primary,
+        );
+        let command = crate::verification::one_line(&crate::redact::redact(&command));
+        let mut label: String = command.chars().take(100).collect();
+        if label.len() < command.len() {
+            label.push('…');
+        }
+        Some(format!(
+            "Unconfirmed · {label} · the fallback can hide the test result."
+        ))
+    }
+}
+
 const MAKE_TEST: &str = "make test";
 
 pub(super) fn observed_verification_kind(command: &str) -> Option<VerificationKind> {
+    if TestAlternative::parse(command).is_some_and(|test| test.fallback.is_some()) {
+        return Some(VerificationKind::Test);
+    }
     // Match before shell normalization. Even an assignment such as
     // MAKEFLAGS=-n could turn the same goal into a dry run.
     if command == MAKE_TEST
@@ -1153,6 +1302,9 @@ pub(super) fn verification_check_outcome(
             exit_code,
             ..
         } => (failed_check_output(command, stdout, stderr), *exit_code),
+        _ if status.is_success() && TestAlternative::parse(command).is_some() => {
+            (VerificationCheckStatus::Pending, None)
+        }
         _ if status.is_success() => (VerificationCheckStatus::Passed, None),
         _ => (VerificationCheckStatus::Failed, None),
     }
@@ -1303,6 +1455,9 @@ pub(super) fn observed_check_output(
     }
 
     let Some(shell) = verification_segments(command) else {
+        if let Some(test) = TestAlternative::parse(command) {
+            return test.result(stdout, stderr);
+        }
         // A configured command can explicitly discard a runner's failed exit.
         // Never infer success from the fallback. Keep ordinary project scripts
         // and genuine alternative commands on their own exit-status contract.
@@ -1614,6 +1769,96 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DISCOVERY: &str = "python3 -m unittest discover -s tests -v";
+    const PARSER: &str = "python3 -m unittest tests.test_parser -v";
+    const THREE_PASSED: &str = "Ran 3 tests in 0.001s\n\nOK\n";
+
+    #[test]
+    fn fallback_tests_credit_only_the_primary_check() {
+        let command = format!("{DISCOVERY} 2>&1 || {PARSER}");
+        assert_eq!(
+            observed_verification_kind(&command),
+            Some(VerificationKind::Test)
+        );
+        assert_eq!(
+            observed_check_output(&command, THREE_PASSED, ""),
+            VerificationCheckStatus::Passed
+        );
+        assert!(is_pass_of(&command, DISCOVERY, DefaultMembers::Some));
+        assert!(!is_pass_of(&command, PARSER, DefaultMembers::Some));
+        assert!(!is_pass_of(
+            &command,
+            "python3 -m unittest discover",
+            DefaultMembers::Some
+        ));
+        assert_eq!(
+            observed_check_output("pytest -q || python -m unittest", "3 passed in 0.02s", ""),
+            VerificationCheckStatus::Passed
+        );
+    }
+
+    #[test]
+    fn fallback_tests_need_an_attributable_nonempty_summary() {
+        use VerificationCheckStatus::{Failed, Pending};
+
+        let command = format!("{DISCOVERY} 2>&1 || {PARSER}");
+        for (out, err) in [
+            ("", THREE_PASSED),
+            ("", ""),
+            ("Ran 0 tests in 0.001s\nOK", ""),
+            ("Ran 1 test in 0.001s\nOK (skipped=1)", ""),
+            (THREE_PASSED, THREE_PASSED),
+            ("python: unavailable", THREE_PASSED),
+        ] {
+            assert_eq!(
+                observed_check_output(&command, out, err),
+                Pending,
+                "{out} {err}"
+            );
+        }
+        for command in [
+            format!("{DISCOVERY} || {PARSER}"),
+            format!("{DISCOVERY} 2>&1 || true"),
+            format!("{DISCOVERY} >/dev/null 2>&1 || {PARSER}"),
+        ] {
+            assert!(
+                !is_pass_of(&command, DISCOVERY, DefaultMembers::Some),
+                "{command}"
+            );
+            assert_eq!(observed_check_output(&command, THREE_PASSED, ""), Pending);
+        }
+        let failure = "Ran 1 test in 0.001s\nFAILED (errors=1)";
+        assert_eq!(
+            observed_check_output(&command, failure, THREE_PASSED),
+            Failed
+        );
+        for command in [
+            format!("{DISCOVERY} || {PARSER}"),
+            format!("{DISCOVERY} 2>&1 || {PARSER} 2>&1"),
+            "pytest -q || pytest tests".into(),
+            "pytest -q || python -m unittest".into(),
+        ] {
+            assert_eq!(
+                observed_check_output(&command, THREE_PASSED, ""),
+                Pending,
+                "{command}"
+            );
+        }
+        assert_eq!(
+            observed_check_output("pytest -q || pytest tests", "3 passed in 0.02s", ""),
+            Pending
+        );
+        for command in [
+            format!("{DISCOVERY} 2>&1 || true"),
+            format!("{DISCOVERY} 2>&1 || {PARSER} && false"),
+            format!("{DISCOVERY} 2>&1 || {PARSER} # later"),
+            format!("{DISCOVERY} 2>&1 || echo '{PARSER}'"),
+            format!("{DISCOVERY} 2>&1 || {PARSER} | cat"),
+        ] {
+            assert_eq!(observed_verification_kind(&command), None, "{command}");
+        }
+    }
 
     #[test]
     fn a_success_fallback_cannot_confirm_a_runner() {

@@ -211,6 +211,11 @@ impl RunActivity {
     }
 }
 
+pub(super) enum CheckNotice {
+    Summary(crate::verification::VerificationRunStatus, &'static str),
+    Unconfirmed(String),
+}
+
 /// Timing and progress of the current (or last finished) agent run.
 #[derive(Default)]
 pub(crate) struct RunActivity {
@@ -223,7 +228,7 @@ pub(crate) struct RunActivity {
     pub(crate) work_revision: u64,
     pub(crate) checks: Vec<crate::tui::inspect::Check>,
     pub(crate) reported_check: Option<(Option<SessionId>, u64, &'static str)>,
-    pub(crate) check_summary: Option<(crate::verification::VerificationRunStatus, &'static str)>,
+    pub(super) check_summary: Option<CheckNotice>,
     pub(crate) started_at: Option<Instant>,
     pub(crate) completed_elapsed: Option<Duration>,
     /// Live reading of the run's timing ledger, shown beside the run timer.

@@ -1784,6 +1784,10 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
                 name: "chain".into(),
                 command: "sh check.sh".into(),
             },
+            VerificationCheck {
+                name: "masked".into(),
+                command: "pytest || true".into(),
+            },
         ],
     );
     run.checks[0].status = VerificationCheckStatus::Failed;
@@ -1791,6 +1795,7 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
     run.checks[0].attempt_count = 2;
     run.checks[2].record_attempt("suite", VerificationCheckStatus::Pending, Some(0), 1);
     run.checks[3].record_attempt("chain", VerificationCheckStatus::Pending, None, 2);
+    run.checks[4].record_attempt("masked", VerificationCheckStatus::Failed, Some(0), 3);
     let report = CompletionReport::from_evidence(
         CompletionStatus::Completed,
         CompletionEvidenceSnapshot {
@@ -1834,11 +1839,13 @@ fn report_detail_keeps_literal_rows_and_shows_check_evidence() {
         "$ cargo clippy",
         "unconfirmed · exit 0",
         "$ node --test",
+        "$ pytest || true",
         "$ sh check.sh",
     ] {
         assert!(text.contains(row), "{row} missing in {text}");
     }
     assert!(!text.contains('\u{1b}'));
+    assert!(!text.contains("failed · exit 0"), "{text}");
     assert_eq!(text.matches("unconfirmed").count(), 2, "{text}");
     assert_eq!(text.matches("not run").count(), 1, "{text}");
     assert_eq!(max_modal_scroll(&app, area), Some(0));

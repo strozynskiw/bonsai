@@ -270,6 +270,7 @@ impl Agent {
         arguments: &str,
     ) -> Option<VerificationKind> {
         self.verification_kind_for_command(command)
+            .or_else(|| checks::masked_test_attempt(command).then_some(VerificationKind::Test))
             .or_else(|| {
                 self.is_requested_shell_check(command, arguments)
                     .then_some(VerificationKind::Test)

@@ -1361,7 +1361,7 @@ export function reportVerification(report, items = [], index) {
         ? (exit_code != null || attempt_count && !check.terminal_reason_kind ? 'unconfirmed' : 'not run')
         : status?.replaceAll('_', ' ') || 'unknown';
       const result = [label,
-        exit_code != null && 'exit ' + exit_code, attempt_count > 1 && attempt_count + ' attempts',
+        exit_code != null && (exit_code || status !== 'failed') && 'exit ' + exit_code, attempt_count > 1 && attempt_count + ' attempts',
         status !== 'passed' && check.terminal_reason_kind?.replaceAll('_', ' ')].filter(Boolean).join(' · ');
       return { command: command || name, result, target, passed: status === 'passed' };
     }) };

@@ -70,7 +70,7 @@ pub(crate) fn project(run: &VerificationRunRecord) -> impl Iterator<Item = Check
             rows.push(format!("Directory · {}", identity.command_cwd));
         }
         if let Some(code) = check.exit_code {
-            rows.push(format!("Exit · {code}"));
+            rows.push(format!("Shell exit · {code}"));
         }
         if let Some(reason) = reason {
             rows.push(format!("Reason · {}", reason.label().replace('_', " ")));

@@ -157,7 +157,10 @@ fn append_check(
         Status::TimedOut => ("timed out", palette.error),
     };
     let mut result = vec![Span::styled(label, theme::label(color))];
-    if let Some(code) = check.exit_code {
+    // A shell fallback may exit successfully after the actual test failed.
+    if let Some(code) = check.exit_code
+        && (code != 0 || check.status != Status::Failed)
+    {
         result.push(Span::raw(format!(" · exit {code}")));
     }
     if check.attempt_count > 1 {

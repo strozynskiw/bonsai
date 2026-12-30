@@ -1,4 +1,5 @@
 //! Apply runtime notifications after the event loop handles external effects.
+use super::state_groups::CheckNotice;
 use super::*;
 use crate::agent::WaitReason;
 use crate::tui::event::UiError;
@@ -82,7 +83,12 @@ impl AppState {
                     .verification
                     .as_ref()
                     .zip(report.verification_evidence.as_ref())
-                    .map(|(run, evidence)| (run.status, check_summary(run, evidence.freshness)));
+                    .map(|(run, evidence)| match run.unconfirmed_fallback() {
+                        Some(detail) => CheckNotice::Unconfirmed(detail),
+                        None => {
+                            CheckNotice::Summary(run.status, check_summary(run, evidence.freshness))
+                        }
+                    });
             }
             RunEvent::Finished(result) => self.apply_agent_finish(result),
             RunEvent::ShellFinished(result) => self.apply_shell_finish(result),
@@ -401,7 +407,11 @@ impl AppState {
             None
         };
         self.activity.rejected_recovery = self.activity.rejected.as_ref().and(recovery);
-        let check_summary = self.activity.check_summary.take();
+        let (check_summary, fallback) = match self.activity.check_summary.take() {
+            Some(CheckNotice::Summary(status, text)) => (Some((status, text)), None),
+            Some(CheckNotice::Unconfirmed(detail)) => (None, Some(detail)),
+            None => (None, None),
+        };
         self.activity.incomplete = match &result {
             Ok(AgentRunOutcome::Incomplete(failure)) => Some(failure.outcome),
             _ => None,
@@ -428,6 +438,13 @@ impl AppState {
                         Some((crate::verification::VerificationRunStatus::Failed, summary)),
                     )
                     | (AgentRunOutcome::Completed, Some((_, summary))) => Some(summary.into()),
+                    (AgentRunOutcome::Completed, _) => fallback,
+                    (AgentRunOutcome::Incomplete(failure), _)
+                        if failure.outcome
+                            == crate::agent::CompletionFailureOutcome::Unverified =>
+                    {
+                        fallback.or_else(|| outcome.status_line())
+                    }
                     _ => outcome.status_line(),
                 };
                 if let Some(text) = line {
@@ -625,6 +642,57 @@ mod tests {
     };
 
     use crate::verification::test_utils::observed_check;
+
+    #[tokio::test]
+    async fn fallback_tests_never_revive_a_pass_after_a_masked_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let config = crate::config::VerificationConfig {
+            test: Some(vec!["pytest".into()]),
+            ..Default::default()
+        };
+        let pass = observed_check(root, root, "pytest", "passed").await;
+        let mut failure = observed_check(root, root, "pytest || true", "failed").await;
+        failure.checks[0].exit_code = Some(0);
+        assert_eq!(
+            checks_label(root, &config, &[pass, failure]).await,
+            "0/1 passed · failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_tests_keep_the_attempt_and_its_scope_in_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let primary = "python3 -m unittest discover -s tests -v";
+        let alternate = "python3 -m unittest tests.parser";
+        let command = format!("{primary} 2>&1 || {alternate}");
+        let mut run = observed_check(root, root, &command, "passed").await;
+        let mut config = crate::config::VerificationConfig {
+            test: Some(vec![primary.to_string()]),
+            ..Default::default()
+        };
+        let latest = std::slice::from_ref(&run);
+        assert_eq!(
+            checks_label(root, &config, latest).await,
+            "1/1 checks passed"
+        );
+        config.test = Some(vec![alternate.to_string()]);
+        assert_eq!(
+            checks_label(root, &config, latest).await,
+            "other checks only"
+        );
+        run.status = Status::Incomplete;
+        run.observed_final_workspace = None;
+        run.checks[0].status = VerificationCheckStatus::Pending;
+        run.checks[0].exit_code = Some(0);
+        config.test = None;
+        let label = checks_label(root, &config, &[run]).await;
+        assert!(
+            label.contains(primary) && label.contains("fallback"),
+            "{label}"
+        );
+    }
 
     #[tokio::test]
     async fn finish_unconfigured_shows_the_latest_check_even_after_a_pass() {
