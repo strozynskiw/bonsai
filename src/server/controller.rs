@@ -1806,6 +1806,12 @@ impl Controller {
             // Match the terminal's goal transcript and keep arbitrary task text
             // distinct from the review action prefixes checked on retry.
             TurnInput::QueuedGoal { objective } => sink.user_message(&format!("/goal {objective}")),
+            // The command list belongs to approvals and results. Keep the
+            // full prompt for request identity and the agent's history.
+            TurnInput::Checks(workflow) => sink.user_message(match workflow.kind {
+                crate::verification::VerificationKind::Test => "Run the tests",
+                crate::verification::VerificationKind::Build => "Run the build",
+            }),
             TurnInput::PlanComment { display, .. } | TurnInput::Review { display, .. } => {
                 sink.user_message(display)
             }

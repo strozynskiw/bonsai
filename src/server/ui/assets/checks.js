@@ -29,8 +29,8 @@ export function canRunChecks(session, { readOnly = false, offline = false, busy 
 
 /** An ordinary request: the chat already holds each command and its output. */
 export function fixMessage(failed) {
-  return 'Fix what makes these checks fail, then run them again:\n' + failed.map(check =>
-    `- \`${check.command || check.name}\` (${check.status === 'timed_out' ? 'timed out' :
+  return 'Fix and rerun these checks\n' + failed.map(check =>
+    `• ${check.command || check.name} (${check.status === 'timed_out' ? 'timed out' :
       check.exit_code == null ? 'failed' : 'exit code ' + check.exit_code})`).join('\n');
 }
 

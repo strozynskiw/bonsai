@@ -25,7 +25,9 @@ const failed = [{ command: 'make', status: 'failed', exit_code: 2 }, { command: 
 const offer = checkOffer({ ...run('failed', [{ command: 'lint', status: 'passed' }, ...failed]), changed_files: [] });
 assert.equal(offer.kind, 'build', 'run the same lane again');
 assert.deepEqual(offer.failed, failed);
-assert.equal(fixMessage(offer.failed), 'Fix what makes these checks fail, then run them again:\n- `make` (exit code 2)\n- `make e2e` (timed out)');
+assert.equal(fixMessage(offer.failed), 'Fix and rerun these checks\n• make (exit code 2)\n• make e2e (timed out)');
+const command = 'echo "`date`" && make <input>';
+assert.equal(fixMessage([{ command }]), 'Fix and rerun these checks\n• ' + command + ' (failed)');
 
 // Only the newest result has buttons, and only while nothing follows it.
 const old = { kind: 'completion' }, latest = { kind: 'completion' };

@@ -79,15 +79,17 @@ async fn checks_run_once_without_the_model_and_report_the_failure() {
             .filter(|item| item["type"] == kind)
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        of("user_message")[0]["data"]["text"],
-        "Run the tests: `true`, `false`"
-    );
+    // A check request is an action. Show it once and leave the actual
+    // commands in the verification report, without Markdown in the bubble.
+    assert_eq!(of("user_message").len(), 1);
+    assert_eq!(of("user_message")[0]["data"]["text"], "Run the tests");
     let reports = of("completion_report");
     assert_eq!(reports.len(), 1);
     let report = &reports[0]["data"];
     assert_eq!(report["status"], "failed", "{report}");
     assert_eq!(report["verification"]["status"], "failed", "{report}");
+    assert_eq!(report["verification"]["checks"][0]["command"], "true");
+    assert_eq!(report["verification"]["checks"][1]["command"], "false");
     assert_eq!(report["verification"]["checks"][0]["status"], "passed");
     assert_eq!(report["verification"]["checks"][1]["status"], "failed");
     assert!(of("error").is_empty(), "the run itself did not fail");
@@ -122,5 +124,31 @@ async fn checks_wait_for_an_idle_coding_agent() {
     .unwrap();
     let (_, body) = answer(h.post(&path, json!({"request_id":"plan-checks"}))).await;
     assert_eq!(body["error"]["code"], "checks_need_coding_agent");
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn checks_build_action_keeps_the_command_out_of_the_chat_label() {
+    let h = trusted().await;
+    configure(&h, "build = [\"true\"]");
+    h.f.factory
+        .runtime
+        .autonomy
+        .set_level(crate::tool::ApprovalLevel::Yolo);
+    h.resume().await;
+    let path = format!("/sessions/{}/checks", h.f.id);
+    let (status, _) = answer(h.post(&path, json!({"request_id":"build"}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_http_idle(&h).await;
+    let (_, snapshot) = answer(h.get(&format!("/sessions/{}", h.f.id))).await;
+    let messages: Vec<_> = snapshot["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "user_message")
+        .map(|item| &item["data"]["text"])
+        .collect();
+    assert_eq!(messages, ["Run the build"]);
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
