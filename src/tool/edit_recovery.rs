@@ -215,36 +215,57 @@ pub(crate) fn line_trimmed_reindented_apply(
     let start_line = hit?;
 
     let (span_start, _) = ranges[start_line];
-    let (_, span_end) = ranges[start_line + win - 1];
-    // Read renders CRLF as LF. If that is the only difference at this
-    // unique block, replace the exact span, including any final newline.
-    if !old_string.contains('\r') && content[span_start..span_end].contains("\r\n") {
-        let end = if old_string.ends_with('\n') && content[span_end..].starts_with("\r\n") {
-            span_end + 2
-        } else {
-            span_end
-        };
-        if content[span_start..end] == old_string.replace('\n', "\r\n") {
-            let replacement = new_string.replace("\r\n", "\n").replace('\n', "\r\n");
-            return Some(format!(
-                "{}{replacement}{}",
-                &content[..span_start],
-                &content[end..]
-            ));
-        }
-    }
+    let (_, mut span_end) = ranges[start_line + win - 1];
     // Re-anchor indentation: shift `new_string` from the model's base indent to
     // the file block's base indent, so a replacement typed at the wrong depth
     // still lands correctly.
     let file_base = leading_ws(file_lines[start_line]);
     let old_base = leading_ws(old_core[0]);
-    let reindented = reindent(new_string, old_base, file_base);
+    let mut reindented = reindent(new_string, old_base, file_base);
+
+    // Read can render CRLF as LF. Only consume a requested final newline
+    // when the entire block matches after shifting its base indentation.
+    let trailing = old_string.ends_with('\n');
+    let aligned = old_lines.len() == win
+        && old_lines
+            .iter()
+            .zip(&file_lines[start_line..])
+            .all(|(old, file)| match old.strip_prefix(old_base) {
+                Some(rest) if !old.trim().is_empty() => file.strip_prefix(file_base) == Some(rest),
+                _ => old == file,
+            });
+    if aligned
+        && uniform_newline(old_string).is_some()
+        && let Some(newline) = uniform_newline(&content[span_start..span_end])
+        && (!trailing || content[span_end..].starts_with(newline))
+    {
+        if trailing {
+            span_end += newline.len();
+        }
+        if reindented.contains("\r\n") {
+            reindented = reindented.replace("\r\n", "\n");
+        }
+        if newline == "\r\n" {
+            reindented = reindented.replace('\n', newline);
+        }
+    }
     Some(format!(
         "{}{}{}",
         &content[..span_start],
         reindented,
         &content[span_end..]
     ))
+}
+
+/// The delimiter of a multi-line block, excluding mixed endings and bare CR.
+fn uniform_newline(block: &str) -> Option<&'static str> {
+    if !block.contains('\r') {
+        return Some("\n");
+    }
+    block
+        .split("\r\n")
+        .all(|line| !line.contains(['\r', '\n']))
+        .then_some("\r\n")
 }
 
 /// Byte `(start, end)` of each line as `str::lines` yields it — `end` excludes
@@ -609,6 +630,49 @@ mod tests {
             apply("α\r\nb\r\n  tail\r\n", "α\nb\n ", "new").as_deref(),
             Some("new\r\n  tail\r\n")
         );
+    }
+
+    #[test]
+    fn reindented_apply_preserves_line_endings_when_restoring_outer_indentation() {
+        let apply = line_trimmed_reindented_apply;
+        for disk in ["\n", "\r\n"] {
+            let content = "class C:\n    def f(self):\n        return 1\n".replace('\n', disk);
+            let expected = content.replace("return 1", "return 2");
+            for supplied in ["\n", "\r\n"] {
+                let old = format!("def f(self):{supplied}    return 1{supplied}");
+                let new = old.replace("return 1", "return 2");
+                let without_final = new.trim_end();
+                assert_eq!(
+                    apply(&content, &old, &new).as_deref(),
+                    Some(expected.as_str())
+                );
+                assert_eq!(
+                    apply(&content, &old, without_final).as_deref(),
+                    Some(expected.trim_end())
+                );
+                assert_eq!(
+                    apply(&content, old.trim_end(), without_final).as_deref(),
+                    Some(expected.as_str())
+                );
+                assert_eq!(apply(&content, &old, ""), Some(format!("class C:{disk}")));
+            }
+        }
+    }
+
+    #[test]
+    fn reindented_apply_keeps_the_boundary_of_inexact_or_mixed_blocks() {
+        let apply = line_trimmed_reindented_apply;
+        for (content, old) in [
+            ("  a\r\n  b\r\n  tail\n", "\na\nb\n"),
+            ("  a\r\n  b\r\n  tail\n", "a\nb\n\n"),
+            ("  a\r\n  b\r\n  tail\n", "a\n b\n"),
+            ("  a\r\n  b\r\n  tail\n", "a\r\nb\n"),
+            ("  a\n  b\r\n  tail\n", "a\nb\n"),
+            ("  a\n  b\r\n  c\r\n  tail\n", "a\nb\nc\n"),
+        ] {
+            assert_eq!(apply(content, old, "x").as_deref(), Some("  x\r\n  tail\n"));
+        }
+        assert!(apply("  a\r\n  b\r\n    a\r\n    b\r\n", "a\nb\n", "x").is_none());
     }
 
     #[test]
