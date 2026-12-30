@@ -1228,6 +1228,19 @@ function reviewResults(node, batch) {
   };
 }
 
+// Keep the warning with its turn. The session's current combined
+// checkout may belong to a different run, so never infer a cause from it.
+function delegationNote({status, authorization}, verification, caveats) {
+  if (!verification.delegated || caveats?.[0] !== 'One tool call failed or was interrupted.') return '';
+  if (status === 'blocked' && caveats.length === 1) return 'Blocked · One failed or interrupted call';
+  if (status !== 'failed' || !verification.failedBatch) return '';
+  const denied = authorization?.denied;
+  if (!denied && caveats.length === 1) return 'Parallel run failed';
+  const warning = denied === 1 ? 'One request was denied.' : `${denied} requests were denied.`;
+  return Number.isSafeInteger(denied) && denied > 0 && caveats.length === 2 && caveats[1] === warning
+    ? 'Parallel run failed · ' + plural(denied, 'request') + ' denied' : '';
+}
+
 export function renderCompletion(result, verification, review = false) {
   const report = result.report ?? {};
   const { status = 'unknown', changed_files, authorization, review: audit } = report;
@@ -1245,18 +1258,14 @@ export function renderCompletion(result, verification, review = false) {
   const complete = status === 'completed';
   const simple = !review && !files && !report.verification && !report.verification_evidence;
   const brief = simple && !caveats?.length;
-  // The combined worktree notice belongs to the session. A delegated turn
-  // still needs its own warning, without guessing which check caused it.
-  const blocked = simple && status === 'blocked' && verification.delegated &&
-    caveats?.length === 1 && caveats[0] === 'One tool call failed or was interrupted.';
+  const note = simple && delegationNote(report, verification, caveats);
   node.hidden = complete && brief;
-  if (blocked || interrupted && brief) node.className += ' interruption-note';
+  if (note || interrupted && brief) node.className += ' interruption-note';
   node.dataset.status = status;
   // The agent finished; it is the project's own check that did not pass.
-  const heading = interrupted ? 'Interrupted. Partial work may remain.'
-    : blocked ? 'Blocked · One failed or interrupted call'
+  const heading = note || (interrupted ? 'Interrupted. Partial work may remain.'
     : complete ? 'Run complete'
-    : failed ? 'Checks failed' : `Run ${status}`;
+    : failed ? 'Checks failed' : `Run ${status}`);
   node.append(el('h3', !review && (files && complete || failed) ? 'visually-hidden' : '', heading));
   const count = files ? plural(files, 'file') + ' changed' : 'No edits recorded';
   if (review && files) {
@@ -1279,7 +1288,7 @@ export function renderCompletion(result, verification, review = false) {
   }
   // Without edits there was nothing to verify.
   if (!simple) node.append(verificationPanel(verification));
-  if (!blocked && caveats?.length) {
+  if (!note && caveats?.length) {
     const list = el('ul');
     for (const caveat of caveats) list.append(el('li', '', caveat));
     node.append(list);
@@ -1323,12 +1332,19 @@ export function reportVerification(report, items = [], index) {
   const summary = reportCheckSummary(report, checks);
   // Provider call IDs can repeat. Never link to another turn or guess by command.
   const tools = new Map();
-  let delegated = false;
+  let agent, calls = 0;
   for (const item of reportTools(report, items, index)) {
-    if (item.name === 'agent') delegated = true;
+    calls++;
+    if (item.name === 'agent') agent = item;
     if (checks.length && item.id) addUnique(tools, item.id, item);
   }
-  return { ...summary, delegated, reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
+  // Only a single failed multi-task call identifies the failure
+  // unambiguously, including after a reload without local answer rows.
+  const tasks = calls === 1 && agent?.status === 'failed' && report?.status === 'failed'
+    ? toolArgs(agent).tasks : null;
+  const failedBatch = Array.isArray(tasks) && tasks.length > 1 && tasks.every(t => typeof t?.id === 'string' && t.id);
+  return { ...summary, delegated: !!agent, failedBatch,
+    reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
     checks: checks.map(check => {
       const { name, command, status, exit_code, attempt_count, tool_call_id } = check;
       // Shared jobs may have run in a different process with the same call ID.

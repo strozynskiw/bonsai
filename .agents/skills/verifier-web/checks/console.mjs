@@ -488,6 +488,47 @@ for (const extra of [
     assert.deepEqual(labels(show(report, [agent, {kind}]).all('li')), [other]);
   }
 }
+// A failed batch has one call, even when some tasks left files for
+// review. Keep a visible turn boundary and any denial count after reload.
+{
+  const { renderCompletion, reportVerification } = await import(`${dir}/view.js`);
+  const failed = 'One tool call failed or was interrupted.';
+  const report = { status:'failed', changed_files:[], caveats:[failed] };
+  const batch = { kind:'tool', name:'agent', status:'failed', args:'{"tasks":[{"id":"parse"},{"id":"report"}]}' };
+  const show = (data, items = [batch], review = false) =>
+    renderCompletion({report:data}, reportVerification(data, items, items.length), review);
+  for (const [denied, message, heading] of [
+    [0, null, 'Parallel run failed'],
+    [1, 'One request was denied.', 'Parallel run failed · 1 request denied'],
+    [2, '2 requests were denied.', 'Parallel run failed · 2 requests denied'],
+  ]) {
+    const caveats = message ? [failed, message] : [failed];
+    const data = {...report, caveats, authorization:{denied}};
+    for (const items of [[batch, {kind:'answered'}, {kind:'assistant'}], [batch, {kind:'assistant'}]]) {
+      const note = show(data, items);
+      assert.ok(!note.hidden && note.className.includes('interruption-note'));
+      assert.equal(note.dataset.status, 'failed');
+      assert.deepEqual(labels(note.all('h3')), [heading]);
+      assert.notEqual(note.all('h3')[0].className, 'visually-hidden');
+      assert.deepEqual(labels(note.all('li')), []);
+    }
+    assert.deepEqual(labels(show(data, [batch], true).all('li')), caveats);
+  }
+  for (const extra of [
+    { changed_files:[{path:'app.js'}] }, { verification:{status:'failed'} },
+    { verification_evidence:{reason:'blocked'} }, { status:'completed' },
+    { caveats:[failed, 'A separate check failed.'] }, { caveats:[failed + ' See logs.'] },
+    { caveats:[failed, 'One request was denied.'], authorization:{denied:2} },
+  ]) {
+    const data = {...report, ...extra};
+    assert.deepEqual(labels(show(data).all('li')).slice(-data.caveats.length), data.caveats);
+  }
+  for (const items of [
+    [batch, {kind:'user'}], [batch, {kind:'retried'}], [batch, {kind:'completion'}],
+    [{...batch, status:'succeeded'}], [{...batch, args:'{"tasks":'}], [{...batch, args:'{"tasks":[{}]}'}],
+    [{...batch, args:'{"tasks":[{},{}]}'}], [batch, {kind:'tool', name:'bash', status:'failed'}],
+  ]) assert.deepEqual(labels(show(report, items).all('li')), [failed]);
+}
 // A stopped turn has one warning. An edit, a check or an extra caveat
 // must survive even when the ordinary interruption notice is condensed.
 {
