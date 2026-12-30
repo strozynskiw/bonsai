@@ -62,6 +62,13 @@ session ID. For tool output in the current chat, use `/find` instead.
 Check that `/lsp` shows server status and that Esc closes the report
 without adding a chat message. Your search results should still be there.
 
+## Review a file across edits
+
+Open `/changes` in the terminal. If Bonsai created a two-line file and then
+revised each line, **Overall** should show the two final additions (`+2 -0`).
+Press `e` to see the last edit, `[` to step back and `e` to return. Try
+`←` and `→` on a narrow terminal to read a long line.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

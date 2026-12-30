@@ -10,10 +10,10 @@ use std::hash::BuildHasher;
 
 use DiffLineKind::{Added, Context, Removed};
 
-#[derive(Debug)]
-enum Row {
+#[derive(Debug, Clone, Copy)]
+enum Row<T = u64> {
     Gap(usize),
-    Line(DiffLineKind, u64),
+    Line(DiffLineKind, T),
 }
 
 /// One path's chronological recorded history. Store only line fingerprints
@@ -67,7 +67,7 @@ impl NetChange {
         self.rows = self
             .rows
             .take()
-            .and_then(|rows| compose(rows, file, &self.hash));
+            .and_then(|rows| compose(rows, file, |line| self.hash.hash_one(line)));
         // A single edit has full counts even when its preview is incomplete.
         if last.is_some() {
             self.stats = self.rows.as_ref().and_then(count);
@@ -82,11 +82,11 @@ impl NetChange {
 // Rows represent the original -> current diff. Consume its current side
 // against the next edit's old side. Deleting a prior addition cancels it.
 // Context newly exposed by a later edit belongs to the original file.
-fn compose(
-    mut previous: VecDeque<Row>,
-    file: &FileDiff,
-    hash: &RandomState,
-) -> Option<VecDeque<Row>> {
+fn compose<'a, T: Eq>(
+    mut previous: VecDeque<Row<T>>,
+    file: &'a FileDiff,
+    key: impl Fn(&'a str) -> T,
+) -> Option<VecDeque<Row<T>>> {
     if file.truncated {
         return None;
     }
@@ -119,7 +119,7 @@ fn compose(
             }
             out.push_back(row);
         }
-        let text = hash.hash_one(&line.content);
+        let text = key(&line.content);
         if line.kind == Added {
             added += 1;
             new += 1;
@@ -158,11 +158,44 @@ fn compose(
         .then_some(out)
 }
 
+/// Reconstruct only the spans supported by retained text. The caller supplies
+/// the verified net counts, which can survive even a truncated creation.
+pub(crate) fn overall_hunks(files: &[&FileDiff], stats: DiffStats) -> Option<Vec<super::DiffHunk>> {
+    let rows = files.iter().try_fold(VecDeque::new(), |rows, file| {
+        compose(rows, file, |line| line)
+    })?;
+    let mut budget = DIFF_LCS_MAX_CELLS;
+    let mut out = Vec::new();
+    changed_spans(&rows, |old, new, before, after| {
+        let mut hunks = super::HunkBuilder::default();
+        super::emit_diff(old, new, before, after, &mut budget, &mut hunks);
+        out.extend(hunks.finish());
+        Some(())
+    })?;
+    (super::diff_stats(&out) == stats).then_some(out)
+}
+
 fn count(rows: &VecDeque<Row>) -> Option<DiffStats> {
     let mut stats = DiffStats::default();
     let mut budget = DIFF_LCS_MAX_CELLS;
+    changed_spans(rows, |old, new, _, _| {
+        let common = common_lines(old, new, &mut budget)?;
+        stats.added += new.len() - common;
+        stats.removed += old.len() - common;
+        Some(())
+    })?;
+    Some(stats)
+}
+
+// A missing span separates hunks. Never manufacture context for it or
+// match a line from one side with the other.
+fn changed_spans<T: Eq + Copy>(
+    rows: &VecDeque<Row<T>>,
+    mut visit: impl FnMut(&[T], &[T], usize, usize) -> Option<()>,
+) -> Option<()> {
     let (mut old, mut new) = (Vec::new(), Vec::new());
-    for row in rows.iter().chain([&Row::Gap(0)]) {
+    let (mut before, mut after) = (0, 0);
+    for row in rows.iter().copied().chain([Row::Gap(0)]) {
         match row {
             Row::Line(Added, text) => new.push(text),
             Row::Line(Removed, text) => old.push(text),
@@ -170,23 +203,23 @@ fn count(rows: &VecDeque<Row>) -> Option<DiffStats> {
                 old.push(text);
                 new.push(text);
             }
-            Row::Gap(_) => {
+            Row::Gap(gap) => {
                 if old != new {
-                    let common = common_lines(&old, &new, &mut budget)?;
-                    stats.added += new.len() - common;
-                    stats.removed += old.len() - common;
+                    visit(&old, &new, before, after)?;
                 }
+                before += old.len() + gap;
+                after += new.len() + gap;
                 old.clear();
                 new.clear();
             }
         }
     }
-    Some(stats)
+    Some(())
 }
 
 // Only the length matters. Trim equal edges and retain one row of the
 // dynamic program, even for a complete rewrite of a large file.
-fn common_lines(old: &[&u64], new: &[&u64], budget: &mut usize) -> Option<usize> {
+fn common_lines(old: &[u64], new: &[u64], budget: &mut usize) -> Option<usize> {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let (old, new) = (&old[head..], &new[head..]);
     let tail = old
@@ -262,5 +295,39 @@ mod tests {
         assert_eq!(change.stats(), Some(partial.own_stats()));
         change.push(&edit(&text, "existing"));
         assert_eq!(change.stats(), None);
+    }
+
+    #[test]
+    fn overall_uses_final_text_and_preserves_line_numbers_across_missing_context() {
+        let old = (0..60).map(|i| format!("line {i}\n")).collect::<String>();
+        let mid = old.replace("line 4\n", "first\nextra\n");
+        let end = mid.replace("line 53\n", "last\n");
+        let expected = edit(&old, &end);
+        let files = [&edit(&old, &mid), &edit(&mid, &end)];
+        let actual = overall_hunks(&files, expected.own_stats()).unwrap();
+        assert_eq!(actual, expected.hunks);
+        let undo = [&edit(&old, &mid), &edit(&mid, &old)];
+        assert!(
+            overall_hunks(&undo, DiffStats::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn overall_refuses_incomplete_redacted_or_contradictory_history() {
+        let start = build_file_diff("a".into(), None, "one\ntwo\n");
+        let end = edit("one\ntwo\n", "first\nsecond\n");
+        let stats = start.own_stats();
+        let actual = overall_hunks(&[&start, &end], stats).unwrap();
+        assert_eq!(
+            actual,
+            build_file_diff("a".into(), None, "first\nsecond\n").hunks
+        );
+        assert!(overall_hunks(&[&start, &edit("x\ny\n", "a\nb\n")], stats).is_none());
+        assert!(overall_hunks(&[&start, &edit("one\ntwo\n", "[REDACTED]\nb\n")], stats).is_none());
+        let mut partial = start;
+        partial.truncated = true;
+        assert!(overall_hunks(&[&partial, &end], stats).is_none());
     }
 }

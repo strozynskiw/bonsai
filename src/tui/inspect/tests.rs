@@ -65,11 +65,11 @@ fn work_counts_accepted_operations_only_and_lists_each_file_once() {
     app.transcript.push(TranscriptItem::ToolActivity(last));
     let mut state = Inspection::new(&app, Start::Changes, None);
     assert_eq!(state.data.files.len(), 2);
-    assert_eq!(state.data.files["src/parser.rs"].len(), 2);
+    assert_eq!(state.data.files["src/parser.rs"].len(), 3);
     assert_eq!(state.data.work.len(), 3);
     assert_eq!(state.current().unwrap().title, "src/parser.rs");
     state.update(Action::Files);
-    assert_eq!(state.len(), 3);
+    assert_eq!(state.len(), 4);
     state.update(Action::Filter(filter::Edit::Insert('T')));
     assert_eq!(state.len(), 1);
     state.update(Action::Enter);
@@ -96,8 +96,13 @@ fn changes_include_what_a_command_did_even_when_it_failed() {
 
     let catalog = Catalog::from_session(&app, None, false);
     assert_eq!(catalog.totals[&catalog.work[0]], "2 edits · +1 -1");
-    let state = Inspection::new(&app, Start::Changes, None);
-    assert_eq!(state.data.files["src/parser.rs"].len(), 2);
+    let mut state = Inspection::new(&app, Start::Changes, None);
+    assert_eq!(state.data.files["src/parser.rs"].len(), 3);
+    assert_eq!(
+        state.current().unwrap().summary,
+        "Overall · 2 edits · +1 -1"
+    );
+    state.update(Action::ToggleEdits);
     assert_eq!(
         state.current().unwrap().summary,
         "Edit 2 of 2 · modified by a command +1 -1"
@@ -120,8 +125,9 @@ fn work_lists_net_changes_and_keeps_each_original_receipt() {
     let catalog = Catalog::from_session(&app, None, false);
     let parser = &catalog.files["src/parser.rs"];
     let new = &catalog.files["new.txt"];
-    assert_eq!(catalog.totals[&parser[1]], "2 edits · +0 -0");
-    assert_eq!(catalog.totals[&new[2]], "3 edits · +2 -0");
+    assert_eq!(catalog.totals[&parser[2]], "2 edits · +0 -0");
+    assert_eq!(catalog.totals[&new[3]], "3 edits · +2 -0");
+    assert_eq!(catalog.docs[parser[2]].rows[0].text, "No net line changes.");
     assert!(
         catalog.docs[new[2]]
             .summary
@@ -138,7 +144,8 @@ fn change_keys_walk_through_every_edit_of_a_file() {
         "edit-2",
         "src/parser.rs",
     )));
-    let mut state = Inspection::new(&app, Start::Changes, None);
+    let mut state = Inspection::new(&app, Start::File(1), None);
+    state.update(Action::ToggleEdits);
     let shown = |state: &Inspection| state.current().unwrap().summary.clone();
     assert_eq!(shown(&state), "Edit 2 of 2 · modified +1 -1");
 
@@ -457,7 +464,8 @@ fn returning_to_a_file_restores_the_original_line_and_column() {
     app.reduce(Action::Back.into());
     app.invalidate_pending_commands();
     app.reduce(Action::Open(Start::Changes).into());
-    assert_eq!(inspection(&app).current().unwrap().title, "test.rs");
+    assert_eq!(inspection(&app).current().unwrap().title, "src/parser.rs");
+    assert_eq!(inspection(&app).page.cursor, 0);
 }
 
 #[test]
@@ -471,7 +479,8 @@ fn repeated_call_ids_in_different_turns_are_distinct_operations() {
         "src/parser.rs",
     )));
     let data = Catalog::from_session(&app, None, false);
-    assert_eq!(data.files["src/parser.rs"].len(), 2);
+    assert_eq!(data.files["src/parser.rs"].len(), 3);
+    assert!(data.docs[data.work[0]].rows[0].text.contains("unavailable"));
     assert_eq!(data.work.len(), 1);
     assert_eq!(data.totals[&data.work[0]], "2 edits · net unavailable");
 }
@@ -1290,7 +1299,7 @@ fn compact_reader_keeps_the_filename_counts_and_contiguous_pages() {
     let body = (0..36).map(|n| format!("row {n}\n")).collect::<String>();
     tool.diff = Some(Box::new(build_file_diff(path.into(), None, &body)));
     app.transcript.push(TranscriptItem::ToolActivity(tool));
-    app.reduce(Action::Open(Start::Changes).into());
+    app.reduce(Action::Open(Start::File(1)).into());
     for width in [40, 45, 64, 80, 103, 104, 130] {
         let text = screen(&app, width, 10);
         assert!(text.contains("解析.rs"), "{text}");
@@ -1325,7 +1334,7 @@ fn question_excerpt_includes_the_reviewed_line_and_column_of_a_long_hunk() {
     tool.diff = Some(Box::new(build_file_diff("wide.rs".into(), None, &body)));
     app.transcript.push(TranscriptItem::ToolActivity(tool));
     for action in [
-        Action::Open(Start::Changes),
+        Action::Open(Start::File(1)),
         Action::Move(26),
         Action::Pan(184),
         Action::Why,
@@ -1514,10 +1523,10 @@ fn draft_navigation_follows_picker_order_across_files_revisions_and_split_sides(
     };
     jump(&mut app, false, "later", 0);
     for (index, line, text) in [
-        (0, 1, "first"),
-        (0, 2, "second"),
-        (1, 2, "older"),
-        (2, 1, "tests"),
+        (1, 1, "first"),
+        (1, 2, "second"),
+        (2, 2, "older"),
+        (3, 1, "tests"),
     ] {
         key(&mut app, KeyCode::Char('f'));
         app.reduce(
@@ -1560,7 +1569,7 @@ fn a_draft_jump_from_find_returns_to_the_same_search_hit() {
     let mut app = session();
     app.transcript
         .push(TranscriptItem::ToolActivity(edit("test", "tests.rs")));
-    app.reduce(Action::Open(Start::Changes).into());
+    app.reduce(Action::Open(Start::File(1)).into());
     key(&mut app, KeyCode::Enter);
     type_filter(&mut app, "test coverage");
     key(&mut app, KeyCode::Esc);
@@ -1781,4 +1790,79 @@ fn compact_find_keeps_approval_and_sandbox_status_readable() {
         wide.contains("auto-accept · Bash → balanced · sandbox none"),
         "{wide}"
     );
+}
+
+#[test]
+fn changes_start_on_the_first_file_and_keep_original_edits_one_key_away() {
+    let mut app = session();
+    for (id, path, old, new) in [
+        ("create", "a.txt", None, "one\ntwo\n"),
+        ("first", "a.txt", Some("one\ntwo\n"), "first\ntwo\n"),
+        ("second", "a.txt", Some("first\ntwo\n"), "first\nsecond\n"),
+        ("other", "z.txt", None, "other\n"),
+    ] {
+        let mut tool = edit(id, path);
+        tool.diff = Some(Box::new(build_file_diff(path.into(), old, new)));
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+    }
+    app.reduce(Action::Open(Start::Changes).into());
+    let doc = inspection(&app).current().unwrap();
+    assert_eq!(doc.title, "a.txt");
+    assert!(doc.summary.contains("Overall") && doc.summary.contains("+2 -0"));
+    assert_eq!(doc.rows.len(), 3);
+    assert_eq!(doc.rows[1].text, "first");
+    assert_eq!(doc.rows[2].text, "second");
+    assert!(doc.rows[1..].iter().all(|row| row.old.is_none()));
+    key(&mut app, KeyCode::Enter);
+    type_filter(&mut app, "overall only");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('e'));
+    assert!(
+        inspection(&app)
+            .current()
+            .unwrap()
+            .summary
+            .contains("Edit 3 of 3")
+    );
+    key(&mut app, KeyCode::Enter);
+    assert!(inspection(&app).page.filter.text.is_empty());
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('['));
+    assert!(
+        inspection(&app)
+            .current()
+            .unwrap()
+            .summary
+            .contains("Edit 2 of 3")
+    );
+    key(&mut app, KeyCode::Char('e'));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(inspection(&app).page.filter.text, "overall only");
+    let other = Inspection::new(&app, Start::File(2), None);
+    assert_eq!(other.current().unwrap().title, "z.txt");
+}
+
+#[test]
+fn changes_use_full_width_without_a_note_and_pan_from_the_hunk_header() {
+    let mut app = session();
+    let mut tool = edit("wide", "a.txt");
+    tool.arguments = "{}".into();
+    let text = format!("{}tail\n", "界".repeat(90));
+    tool.diff = Some(Box::new(build_file_diff("a.txt".into(), None, &text)));
+    app.transcript.push(TranscriptItem::ToolActivity(tool));
+    app.reduce(Action::Open(Start::File(0)).into());
+    for width in [40, 80, 104, 160] {
+        let view = screen(&app, width, 22);
+        assert!(
+            !view.contains("Why this change?") && !view.contains("No saved explanation"),
+            "{view}"
+        );
+        assert!(view.contains("←→ pan"), "{view}");
+    }
+    for _ in 0..22 {
+        key(&mut app, KeyCode::Right);
+    }
+    assert!(screen(&app, 40, 22).contains("tail"));
+    key(&mut app, KeyCode::Char('v'));
+    assert!(screen(&app, 120, 22).contains("After"));
 }

@@ -13,7 +13,7 @@ const MAX_STATUS_BYTES: u64 = 512 * 1024;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 enum Record {
-    Git(Document),
+    Git(Box<Document>),
     Comparison(String),
 }
 
@@ -90,7 +90,9 @@ pub(crate) fn poll(app: &mut AppState) -> bool {
                     preflight(&root, true).await?;
                     scope.compare(&root).await.map(Record::Comparison)
                 } else {
-                    read(&root).await.map(Record::Git)
+                    read(&root)
+                        .await
+                        .map(|document| Record::Git(Box::new(document)))
                 }
             };
             let value = tokio::time::timeout(std::time::Duration::from_secs(8), read_record)
@@ -106,7 +108,7 @@ pub(crate) fn poll(app: &mut AppState) -> bool {
     let data = Arc::make_mut(&mut state.data);
     if data.workspace == Some(doc) {
         data.docs[doc] = match value {
-            Ok(Record::Git(value)) => value,
+            Ok(Record::Git(value)) => *value,
             Err(reason) => snapshot(reason, "Unavailable"),
             _ => return false,
         };

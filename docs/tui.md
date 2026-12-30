@@ -108,9 +108,13 @@ show up to two changed lines in the transcript.
 - `/config`, `/hooks`, `/goal` and `/lsp` show temporary reports. Press Esc to
   return to the conversation. Empty states such as `/questions` with no
   pending questions disappear automatically.
-- `/changes` reopens **Code first** at the last inspected line in this
-  session, or the latest recorded edit on the first visit. Switching files
-  preserves each position during the visit. With no patch it opens Work.
+- `/changes` opens **Code first** on the first file in path order, or resumes
+  your last inspected line. For files edited repeatedly, **Overall** compares
+  the first recorded version with the final result. Press `e` to see the last
+  individual edit and again to return. Press `f` to choose a file or revision.
+  If recorded patches are incomplete, review the individual edits instead.
+  Switching files preserves each position during the visit. With no patch it
+  opens Work.
   Click `/changes · Code first` in the sidebar or press `d` on a selected
   transcript edit to open a patch. Files that a shell command changed are
   included, except binary, credential and very large ones. Use `[` and `]` to move between changes,

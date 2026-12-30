@@ -1,6 +1,6 @@
 //! Build a read-only index of retained evidence. Never resolve a recorded
 //! path against the live filesystem or attribute a shell write to an edit.
-use crate::diff::{DiffLineKind, FileDiff};
+use crate::diff::{DiffHunk, DiffLineKind, DiffStats, FileDiff};
 use crate::tui::app::{AppState, ToolActivity, ToolStatus, TranscriptItem};
 use crate::tui::transcript::FileRead;
 use crate::tui::widgets::{sidebar, text::FileLabels};
@@ -110,6 +110,8 @@ pub(super) struct Document {
     /// changes this projection, never the source line used by copy or Ask.
     pub pairs: Vec<[Option<usize>; 2]>,
     pub pair_for_line: Vec<usize>,
+    pub patch_width: usize,
+    pub alternate: Option<usize>,
     pub request: Option<usize>,
     pub note: Option<String>,
 }
@@ -139,6 +141,8 @@ impl Document {
             hunks: Vec::new(),
             pairs: Vec::new(),
             pair_for_line: Vec::new(),
+            patch_width: 0,
+            alternate: None,
             request: None,
             note: None,
         }
@@ -151,9 +155,61 @@ impl Document {
         tool: &ToolActivity,
         edit: usize,
     ) -> Self {
+        let title = crate::tui::widgets::text::project_path(&diff.path, root);
+        let mut doc = Self::patch_rows(
+            title,
+            &diff.hunks,
+            diff.truncated,
+            "No text hunk retained for this edit.",
+        );
+        doc.request = request;
+        doc.note = change_note(tool);
+        doc.compact = Some(format!(
+            "#{edit} +{} -{}{}",
+            diff.added_lines,
+            diff.removed_lines,
+            if diff.truncated { " partial" } else { "" }
+        ));
+        doc.summary = format!(
+            "Edit {edit} · {}{} +{} -{}{}",
+            match diff.status {
+                crate::diff::DiffStatus::Created => "created",
+                crate::diff::DiffStatus::Modified => "modified",
+                crate::diff::DiffStatus::Deleted => "deleted",
+            },
+            if tool.diff.is_none() {
+                " by a command"
+            } else {
+                ""
+            },
+            diff.added_lines,
+            diff.removed_lines,
+            if diff.truncated { " · partial" } else { "" }
+        );
+        doc
+    }
+
+    fn overall(title: &str, files: &[&FileDiff], stats: Option<DiffStats>) -> Self {
+        let patch = stats.and_then(|total| crate::diff::overall_hunks(files, total));
+        let empty = if patch.is_none() {
+            "Overall patch unavailable. Press e to review individual edits."
+        } else {
+            "No net line changes."
+        };
+        let mut doc = Self::patch_rows(title, patch.as_deref().unwrap_or_default(), false, empty);
+        let counts = match stats {
+            Some(stats) => format!("+{} -{}", stats.added, stats.removed),
+            None => "unavailable".into(),
+        };
+        doc.summary = format!("Overall · {} edits · {counts}", files.len());
+        doc.compact = Some(format!("Overall {counts}"));
+        doc
+    }
+
+    fn patch_rows(title: &str, patch: &[DiffHunk], truncated: bool, empty: &str) -> Self {
         let mut rows = Vec::new();
         let mut hunks = Vec::new();
-        for hunk in &diff.hunks {
+        for hunk in patch {
             hunks.push(rows.len());
             rows.push(Row::plain(&format!(
                 "@@ -{} +{} @@",
@@ -171,9 +227,9 @@ impl Document {
             }));
         }
         if rows.is_empty() {
-            rows.push(Row::plain("No text hunk retained for this edit."));
+            rows.push(Row::plain(empty));
         }
-        if diff.truncated {
+        if truncated {
             rows.push(Row::plain("… Patch truncated at capture."));
         }
         let pairs = aligned_rows(&rows);
@@ -186,34 +242,20 @@ impl Document {
         Self {
             pairs,
             pair_for_line,
-            kind: Kind::Patch,
-            title: single_line(crate::tui::widgets::text::project_path(&diff.path, root)),
-            compact: Some(format!(
-                "#{edit} +{} -{}{}",
-                diff.added_lines,
-                diff.removed_lines,
-                if diff.truncated { " partial" } else { "" }
-            )),
-            summary: format!(
-                "Edit {edit} · {}{} +{} -{}{}",
-                match diff.status {
-                    crate::diff::DiffStatus::Created => "created",
-                    crate::diff::DiffStatus::Modified => "modified",
-                    crate::diff::DiffStatus::Deleted => "deleted",
-                },
-                if tool.diff.is_none() {
-                    " by a command"
-                } else {
-                    ""
-                },
-                diff.added_lines,
-                diff.removed_lines,
-                if diff.truncated { " · partial" } else { "" }
-            ),
+            alternate: None,
+            patch_width: rows
+                .iter()
+                .map(|row| super::display_width(&row.text))
+                .max()
+                .unwrap_or(0),
             rows,
             hunks,
-            request,
-            note: change_note(tool),
+            kind: Kind::Patch,
+            title: single_line(title),
+            compact: None,
+            summary: String::new(),
+            request: None,
+            note: None,
         }
     }
 }
@@ -309,10 +351,10 @@ pub(super) enum Origin {
 pub(super) struct Catalog {
     pub origins: BTreeMap<usize, Origin>,
     pub docs: Vec<Document>,
+    /// Individual receipts in chronological order, then the overall view for multi-edit files.
     pub files: BTreeMap<String, Vec<usize>>,
     pub labels: FileLabels,
     pub work: Vec<usize>,
-    pub latest: Option<usize>,
     pub selected: Option<usize>,
     pub sections: Vec<(Section, usize)>,
     pub totals: BTreeMap<usize, String>,
@@ -344,6 +386,7 @@ impl Catalog {
         let mut results = Vec::new();
         let mut checks = Vec::new();
         let mut commands = BTreeMap::new();
+        let mut history: BTreeMap<&str, Vec<&FileDiff>> = BTreeMap::new();
         let mut edit = 0;
         let mut seen = std::collections::HashSet::new();
         for item in app.transcript.as_slice() {
@@ -402,18 +445,19 @@ impl Catalog {
                     && (tool.id.is_empty() || seen.insert(tool.id.as_str()))
                 {
                     let index = catalog.docs.len();
-                    catalog.latest = Some(index);
                     if selected.is_some_and(|t| std::ptr::eq(t, tool)) {
                         catalog.selected = Some(index);
                     }
                     edit += 1;
                     for (file_index, file) in diff.files().enumerate() {
+                        history.entry(&file.path).or_default().push(file);
                         catalog.edits.insert(
                             catalog.docs.len(),
                             super::EditId {
                                 tool: tool.id.clone(),
                                 started: tool.started_at,
                                 file_index,
+                                overall: false,
                             },
                         );
                         catalog
@@ -528,7 +572,7 @@ impl Catalog {
                 .filter(|doc| doc.kind.has_path())
                 .map(|doc| doc.title.as_str()),
         );
-        for (path, edits) in &catalog.files {
+        for (path, edits) in &mut catalog.files {
             if edits.len() > 1 {
                 for (at, &doc) in edits.iter().enumerate() {
                     let summary = &mut catalog.docs[doc].summary;
@@ -537,21 +581,40 @@ impl Catalog {
                     }
                 }
             }
-            if let Some(&doc) = edits.last() {
-                catalog.work.push(doc);
-                if let Some(stats) = app.transcript.changed_files().get(path) {
-                    let count = if edits.len() > 1 {
-                        format!("{} edits · ", edits.len())
-                    } else {
-                        String::new()
-                    };
-                    let total = match stats {
-                        Some(stats) => format!("+{} -{}", stats.added, stats.removed),
-                        None => "net unavailable".into(),
-                    };
-                    catalog.totals.insert(doc, format!("{count}{total}"));
+            let Some(&last) = edits.last() else { continue };
+            let stats = app.transcript.changed_files().get(path).copied().flatten();
+            let total = match stats {
+                Some(stats) => format!("+{} -{}", stats.added, stats.removed),
+                None => "net unavailable".into(),
+            };
+            let (doc, label) = if edits.len() > 1 {
+                // Overall first in the picker. A derived view has its own draft
+                // identity and becomes obsolete when another edit arrives.
+                let doc = catalog.docs.len();
+                let label = format!("{} edits · {total}", edits.len());
+                catalog.docs.push(Document::overall(
+                    &catalog.docs[last].title,
+                    &history[path.as_str()],
+                    stats,
+                ));
+                catalog.edits.insert(
+                    doc,
+                    super::EditId {
+                        overall: true,
+                        ..catalog.edits[&last].clone()
+                    },
+                );
+                for &id in edits.iter() {
+                    catalog.docs[id].alternate = Some(doc);
                 }
-            }
+                catalog.docs[doc].alternate = Some(last);
+                edits.push(doc);
+                (doc, label)
+            } else {
+                (last, total)
+            };
+            catalog.work.push(doc);
+            catalog.totals.insert(doc, label);
         }
         // TUI runs retain the typed ledger separately from chat. Other
         // transcript sources can carry a report inline instead.

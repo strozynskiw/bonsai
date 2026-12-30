@@ -57,6 +57,7 @@ pub(crate) enum Action {
     Workspace,
     Compare,
     Hunk(isize),
+    ToggleEdits,
     Split,
     Why,
     Source,
@@ -201,6 +202,9 @@ impl Page {
             }
         } else if !needle.is_empty() {
             for (doc, entry) in data.docs.iter().enumerate() {
+                if data.edits.get(&doc).is_some_and(|id| id.overall) {
+                    continue; // Find only the original receipts, once each.
+                }
                 for (line, row) in entry.rows.iter().enumerate() {
                     let title = line == 0 && entry.matches_title(&needle);
                     // Region headers repeat the path. Prefer a single, full
@@ -228,6 +232,7 @@ struct EditId {
     tool: String,
     started: std::time::Instant,
     file_index: usize,
+    overall: bool,
 }
 
 // A recorded patch is immutable. Use its invocation and file index, never
@@ -325,6 +330,11 @@ pub(crate) struct Inspection {
     pending: Option<(u64, usize)>,
 }
 
+fn display_width(text: &str) -> usize {
+    text.graphemes(true)
+        .fold(0, |col, g| col + render::glyph_width(g, col))
+}
+
 impl Inspection {
     pub(crate) fn new(app: &AppState, start: Start, selected: Option<&ToolActivity>) -> Self {
         let data = Catalog::from_session(app, selected, start == Start::Find);
@@ -367,7 +377,11 @@ impl Inspection {
                         .min(data.docs[id].rows.len().saturating_sub(1));
                     Some(id)
                 } else {
-                    data.latest
+                    data.files
+                        .values()
+                        .next()
+                        .and_then(|ids| ids.last())
+                        .copied()
                 };
                 target.map_or(View::Work, View::Read)
             }
@@ -586,6 +600,9 @@ impl Inspection {
         else {
             return;
         };
+        if self.data.edits[&doc].overall {
+            return;
+        }
         let next = if backwards {
             at.checked_sub(1)
         } else {
@@ -594,6 +611,9 @@ impl Inspection {
         let Some(&next) = next.and_then(|at| edits.get(at)) else {
             return;
         };
+        if self.data.edits[&next].overall {
+            return;
+        }
         let hunks = &self.data.docs[next].hunks;
         let line = if backwards {
             hunks.last()
@@ -708,10 +728,6 @@ impl Inspection {
             }
             Pan(n) => {
                 self.page.auto_pan = None;
-                let display_width = |text: &str| {
-                    text.graphemes(true)
-                        .fold(0, |col, g| col + render::glyph_width(g, col))
-                };
                 let width = if matches!(self.page.view, View::Ask(_)) {
                     display_width(
                         self.page
@@ -720,6 +736,8 @@ impl Inspection {
                             .nth(self.page.cursor)
                             .unwrap_or_default(),
                     )
+                } else if let Some(doc) = self.current().filter(|doc| doc.kind == Kind::Patch) {
+                    doc.patch_width
                 } else {
                     self.current()
                         .and_then(|d| d.rows.get(self.page.cursor))
@@ -881,6 +899,17 @@ impl Inspection {
                 }
             }
             Split if self.patch() => self.split = !self.split,
+            ToggleEdits if self.patch() => {
+                if let Some(next) = self.current().and_then(|doc| doc.alternate) {
+                    let position = self
+                        .positions
+                        .get(&self.data.edits[&next])
+                        .copied()
+                        .unwrap_or_default();
+                    self.open_edit(next, position.line);
+                    self.page.column = position.column;
+                }
+            }
             Hunk(n) if self.patch() => {
                 if let Some(doc) = self.current() {
                     let i = doc
@@ -977,6 +1006,7 @@ impl Inspection {
                 'b' => A::Compare,
                 'o' => A::Output,
                 'v' => A::Split,
+                'e' if self.patch() => A::ToggleEdits,
                 'a' if self.can_comment() => A::Comment(ReviewIntent::Ask),
                 'r' if self.can_comment() => A::Comment(ReviewIntent::Fix),
                 'w' => A::Why,

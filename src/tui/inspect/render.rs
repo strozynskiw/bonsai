@@ -30,13 +30,15 @@ struct Geometry {
 
 fn geometry(state: &Inspection, area: Rect, app: &AppState) -> Geometry {
     let patch = state.patch();
+    let has_note = patch && state.current().is_some_and(|doc| doc.note.is_some());
     let preview = patch && area.height >= 20 && !app.input().is_empty();
     let side = area.width >= 104
         && !app.modes.screen_reader_mode
         && state.current().is_some()
         && match state.page.view {
             View::Read(id) => {
-                patch
+                (patch && state.split)
+                    || has_note
                     || state.data.workspace == Some(id)
                     || state.data.check_outputs.contains_key(&id)
             }
@@ -53,7 +55,7 @@ fn geometry(state: &Inspection, area: Rect, app: &AppState) -> Geometry {
     } else {
         area.width
     };
-    let reason = patch && (80..104).contains(&area.width) && area.height >= 18;
+    let reason = has_note && (80..104).contains(&area.width) && area.height >= 18;
     let body = Rect::new(
         area.x,
         area.y + 1,
@@ -722,6 +724,17 @@ fn main_panel(
             "d next draft  D previous",
             theme::label(theme::palette().todo),
         )
+    } else if let Some(id) = state.patch_edit()
+        && state.current().is_some_and(|doc| doc.alternate.is_some())
+    {
+        Line::styled(
+            if id.overall {
+                "e individual edits"
+            } else {
+                "e overall change"
+            },
+            theme::muted(),
+        )
     } else {
         Line::default()
     };
@@ -1009,7 +1022,7 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
         }
     }
     if state.patch() && !state.can_comment() {
-        return "Esc back  f files  w why";
+        return "Esc back  f files  ←→ pan";
     }
     if width < 68 {
         return match state.page.view {
@@ -1024,11 +1037,9 @@ fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
             }
             View::Why(_) => "Esc patch  q question  s request",
             View::Read(_) if state.patch() && width < 56 => {
-                "a Ask  r Fix  w why  f files  Esc back"
+                "a Ask  r Fix  ←→ pan  f files  Esc back"
             }
-            View::Read(_) if state.patch() => {
-                "a Ask  r Fix  w why  [] change  f files  c copy  Esc back"
-            }
+            View::Read(_) if state.patch() => "a Ask  r Fix  ←→ pan  [] change  f files  Esc back",
             View::Read(_) => "Esc back  ↑↓ line  ←→ pan  c copy",
         };
     }
@@ -1088,9 +1099,8 @@ pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspecti
         }
     }
     if let Some(reason) = geo.reason
-        && let Some(doc) = state.current()
+        && let Some(note) = state.current().and_then(|doc| doc.note.as_deref())
     {
-        let note = doc.note.as_deref().unwrap_or("No saved explanation");
         let p = theme::palette();
         f.render_widget(
             Paragraph::new(Line::from(vec![

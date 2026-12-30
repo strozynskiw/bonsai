@@ -1,5 +1,5 @@
 mod net;
-pub(crate) use net::NetChange;
+pub(crate) use net::{NetChange, overall_hunks};
 
 use std::collections::HashMap;
 
