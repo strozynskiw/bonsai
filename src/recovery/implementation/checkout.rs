@@ -860,8 +860,11 @@ mod tests {
         let mut combination = Combination::begin(&combined);
         let one = bench.open("one", &[], SetupState::None).await;
         let two = bench.open("two", &[], SetupState::None).await;
+        let other = bench.open("other", &[], SetupState::None).await;
         write(&one, "tracked.txt", "one\n");
         write(&two, "tracked.txt", "two\n");
+        write(&other, "other.txt", "three\n");
+        let other = done(other).await;
         let (one, two) = (done(one).await, done(two).await);
 
         // A straight acceptance needs no intermediate checkout.
@@ -878,12 +881,20 @@ mod tests {
         // A repair sees the markers, but only once it really needs the files.
         let added = combination.add(&combined, &two.result).await.unwrap();
         assert_eq!(added.conflicts, ["tracked.txt"]);
+        assert!(!added.unchanged);
         assert_eq!(read(&combined, "tracked.txt"), "one\n");
         combination.tidy(&combined).await.unwrap();
         let conflict = read(&combined, "tracked.txt");
         assert!(conflict.contains("<<<<<<<") && conflict.contains(">>>>>>>"));
         combination.step_back(&combined).await.unwrap();
         assert_eq!(read(&combined, "tracked.txt"), "one\n");
+
+        // A clean merge can still include files the incoming worker never
+        // checked. Its own verification cannot cover that candidate.
+        let added = combination.add(&combined, &other.result).await.unwrap();
+        assert!(added.conflicts.is_empty());
+        assert!(!added.unchanged);
+        assert!(!combined.root().join("other.txt").exists());
         assert_eq!(bench.project_files(), before);
     }
 

@@ -70,8 +70,7 @@ impl Combination {
         let repository = checkout.repository();
         let (candidate, conflicts) =
             merge_results(repository, &self.accepted, result.commit()).await?;
-        let unchanged =
-            tree_of(repository, &candidate).await? == tree_of(repository, result.commit()).await?;
+        let unchanged = same_tree(repository, &candidate, result.commit()).await?;
         self.candidate = Some(Candidate {
             latest: candidate.clone(),
             merged: candidate,
@@ -254,6 +253,26 @@ impl Combination {
 
     fn index(&self, checkout: &Checkout) -> PathBuf {
         managed_index_path(checkout.home_dir(), checkout.id(), "combine")
+    }
+}
+
+// Resolve both commits in one process. A replacement ref can make Git
+// check out a different tree than the one printed by merge-tree.
+async fn same_tree(repository: &Path, candidate: &str, incoming: &str) -> Result<bool> {
+    let ids = run_git_stdout(
+        repository,
+        &[
+            "rev-parse",
+            &format!("{candidate}^{{tree}}"),
+            &format!("{incoming}^{{tree}}"),
+        ],
+    )
+    .await?;
+    let valid = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut lines = ids.lines();
+    match (lines.next(), lines.next(), lines.next()) {
+        (Some(a), Some(b), None) if valid(a) && valid(b) => Ok(a == b),
+        _ => anyhow::bail!("Expected two Git tree IDs when combining batch results"),
     }
 }
 
