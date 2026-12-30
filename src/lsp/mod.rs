@@ -433,6 +433,38 @@ impl LspHub {
         }
     }
 
+    /// Snapshot known servers without starting one or waiting for a restart.
+    pub(crate) async fn status(&self) -> String {
+        let clients = self.clients.lock().await;
+        if clients.is_empty() {
+            return "No language servers started. Bonsai starts them on demand.".into();
+        }
+        let mut rows = Vec::with_capacity(clients.len());
+        for (key, slot) in clients.iter() {
+            let root = relative_path(&self.project_root, &key.root);
+            let root = if root.is_empty() { "." } else { &root };
+            let (name, status) = match slot.state.try_lock() {
+                Ok(state) => {
+                    let status = match &state.client {
+                        Some(client) => client.status(),
+                        None if state
+                            .cooldown_until
+                            .is_some_and(|until| until > Instant::now()) =>
+                        {
+                            "cooling down"
+                        }
+                        None => "not connected",
+                    };
+                    (state.spec.display_name.clone(), status)
+                }
+                Err(_) => (key.spec_id.clone(), "busy"),
+            };
+            rows.push(format!("{name} · {status} · {root}"));
+        }
+        rows.sort();
+        rows.join("\n")
+    }
+
     pub(crate) async fn restart_for_path(&self, raw_path: &str) -> Result<String, LspError> {
         let path = self.resolve_existing_path(raw_path, "restart language server", true)?;
         let file = self.file_for_spec_resolution(&path)?;
@@ -933,6 +965,7 @@ mod recovery_tests {
             .unwrap_err();
 
         assert!(first.to_string().contains("fake spawner exhausted"));
+        assert!(hub.status().await.contains("cooling down"));
         assert!(second.to_string().contains("cooling down"));
     }
 
@@ -952,12 +985,14 @@ mod recovery_tests {
             spawner,
         );
 
+        assert!(hub.status().await.contains("No language servers started"));
         let message = hub.restart_for_path(file.to_str().unwrap()).await.unwrap();
         let outcome = hub
             .workspace_symbol_with_recheck(file.to_str().unwrap(), "", false)
             .await
             .unwrap();
 
+        assert!(hub.status().await.contains("Rust · running"));
         assert!(message.contains("Restarted Rust"));
         assert!(outcome.is_empty());
     }

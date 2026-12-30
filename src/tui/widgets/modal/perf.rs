@@ -12,7 +12,7 @@ pub(super) fn render_perf_report(
     render_text_report(f, area, app, title, perf_report_lines(lines));
 }
 
-fn plain_text_lines(lines: &[String]) -> Vec<Line<'static>> {
+pub(super) fn plain_text_lines(lines: &[String]) -> Vec<Line<'static>> {
     lines.iter().cloned().map(Line::from).collect()
 }
 

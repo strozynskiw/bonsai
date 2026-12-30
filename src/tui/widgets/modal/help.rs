@@ -158,6 +158,24 @@ pub(super) fn command_help_max_scroll(app: &AppState, area: Rect) -> u16 {
     u16::try_from(tallest.saturating_sub(usize::from(body.height))).unwrap_or(u16::MAX)
 }
 
+pub(super) fn render_saved_search(f: &mut Frame, area: Rect, query: &crate::tui::filter::Filter) {
+    f.render_widget(
+        theme::frame("Search saved messages", true).style(theme::panel()),
+        area,
+    );
+    let inner = area.inner(Margin {
+        horizontal: 2,
+        vertical: 1,
+    });
+    let field = crate::tui::widgets::text::filter_field(query.parts(), usize::from(inner.width));
+    let lines = vec![
+        Line::styled(field, theme::body(theme::palette().text)),
+        Line::raw(""),
+        footer_hint_line(hints::SAVED_SEARCH),
+    ];
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
     let rows = display_rows(app);
     f.render_widget(theme::frame("Commands", true).style(theme::panel()), area);

@@ -282,6 +282,20 @@ pub(super) async fn dispatch(
         AppAction::Picker(PickerAction::SessionDeleteConfirmSubmit) => {
             submit_session_delete_confirm(app, deps, *state.current_session_id).await;
         }
+        AppAction::Effect(EffectAction::SubmitSavedSearch) => {
+            if let Some(ModalKind::Detail(crate::tui::event::DetailModal::SavedSearch(query))) =
+                &app.modal
+                && !query.text.trim().is_empty()
+            {
+                let query = query.text.trim().to_owned();
+                app.reduce(AppAction::Modal(ModalAction::CloseModal));
+                if let Err(error) =
+                    crate::tui::run::search_session_messages(&query, app, &deps.storage).await
+                {
+                    push_command_message(app, CommandOutputKind::Error, &format!("{error:#}"));
+                }
+            }
+        }
         AppAction::Effect(EffectAction::PlanDiscardConfirmSubmit) => {
             submit_plan_discard_confirm(app, deps.clone()).await;
         }

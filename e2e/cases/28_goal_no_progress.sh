@@ -26,6 +26,7 @@ expect "stalled goal is paused" "goal paused ·"
 tui_keys "/goal status" Enter
 expect "stop reason identifies stalled progress" "without new progress; resume"
 expect "stop reason explains how to continue" "the goal to continue"
+tui_keys Escape
 
 if python3 - "$requests" "$E2E_BONSAI_HOME/bonsai.db" <<'PY'
 import json, sqlite3, sys

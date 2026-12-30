@@ -237,6 +237,7 @@ pub enum DetailModal {
         releases: Vec<crate::whats_new::ReleaseNotes>,
     },
     Help,
+    SavedSearch(crate::tui::filter::Filter),
     CommandHelp,
     ToolDetail {
         tool_id: String,
@@ -462,6 +463,13 @@ impl ModalKind {
                     ..
                 }))
         )
+    }
+
+    pub(crate) fn plain_text(title: &'static str, text: &str) -> Self {
+        Self::Detail(DetailModal::PlainText {
+            title,
+            lines: text.lines().map(str::to_owned).collect(),
+        })
     }
 
     pub(crate) fn perf_report(title: impl Into<String>, text: &str) -> Self {
@@ -1685,6 +1693,7 @@ pub enum ContextAction {
 /// Actions handled by the modal reducer.
 #[derive(Debug, Clone)]
 pub enum ModalAction {
+    EditSavedSearch(crate::tui::filter::Edit),
     FilterHelp(crate::tui::filter::Edit),
     MoveHelp(i16),
     InsertHelpCommand,
@@ -1794,6 +1803,7 @@ pub enum EffectAction {
     /// Open the model picker to override the selected `/subagents` agent's model.
     SubtaskOverrideModel,
     OnboardingSkip,
+    SubmitSavedSearch,
     PlanDiscardConfirmSubmit,
     Finish(crate::tui::finish::FinishInput),
     #[cfg(unix)]

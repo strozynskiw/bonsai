@@ -168,6 +168,16 @@ pub(in crate::commands) fn lsp<'a>(context: SharedCommandContext<'a>) -> Command
         let ParsedCommand { arg, .. } = parsed;
         let mut outcome = CommandOutcome::default();
         let args = arg.unwrap_or_default().trim();
+        if args.is_empty() {
+            let summary = match agent.lsp_hub() {
+                Some(hub) => hub.status().await,
+                None => "Language servers are unavailable in this session.".into(),
+            };
+            outcome.messages.push(status(format!(
+                "{summary}\n\nRestart a server with /lsp restart <path>."
+            )));
+            return Ok(outcome);
+        }
         let path = args.strip_prefix("restart ").map(str::trim);
         match path {
             Some(path) if !path.is_empty() => match agent.lsp_hub() {

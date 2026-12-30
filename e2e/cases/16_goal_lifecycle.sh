@@ -30,6 +30,7 @@ expect_meta "goal has a busy run" "Enter queue"
 tui_keys "/goal status" Enter
 expect "busy status preserves objective" "Hold the original objective"
 expect "busy status includes limits" "Limits:"
+tui_keys Escape
 tui_keys "/goal pause" Enter
 expect "pause remains responsive" "Goal paused."
 expect "foreground interruption settles" "Run interrupted."
@@ -43,6 +44,7 @@ expect_meta "Esc steering starts the replacement turn" "Enter queue"
 tui_keys "/goal status" Enter
 expect "Esc steering preserves the active objective" "Hold the original objective"
 expect "steered goal remains active" "· active"
+tui_keys Escape
 tui_keys "Keep the regression test" Enter
 tui_keys "/goal pause" Enter
 expect_meta "pause holds queued steering" "● Coding"
@@ -66,6 +68,7 @@ tui_start 150 45 || e2e_done
 tui_keys "/goal status" Enter
 expect "objective survives restart" "Hold the replacement objective"
 expect "restored goal stays paused" "· paused"
+tui_keys Escape
 expect "restored goal timer remains visible" "goal paused ·"
 expect_meta "restore does not start work" "● Coding"
 tui_keys "/questions" Enter

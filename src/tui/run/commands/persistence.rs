@@ -178,12 +178,23 @@ async fn show_session_diagnostics(
     Ok(())
 }
 
-async fn search_session_messages(query: &str, app: &mut AppState, storage: &Storage) -> Result<()> {
+pub(in crate::tui) async fn search_session_messages(
+    query: &str,
+    app: &mut AppState,
+    storage: &Storage,
+) -> Result<()> {
     if query.trim().is_empty() {
-        anyhow::bail!("Usage: /search <query>");
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
+            crate::tui::event::DetailModal::SavedSearch(Default::default()),
+        ))));
+        return Ok(());
     }
     let hits = storage.search_messages(query, 20).await?;
-    push_command_message(app, CommandOutputKind::Status, &format_search_hits(&hits));
+    if hits.is_empty() {
+        push_transient_notice(app, "No matching messages.");
+    } else {
+        push_command_message(app, CommandOutputKind::Status, &format_search_hits(&hits));
+    }
     Ok(())
 }
 
@@ -264,9 +275,6 @@ fn parse_session_id(value: &str, usage: &str) -> Result<SessionId> {
 }
 
 fn format_search_hits(hits: &[crate::storage::SearchHit]) -> String {
-    if hits.is_empty() {
-        return "No matching messages.".to_string();
-    }
     let mut text = String::from("Search results:\n");
     for hit in hits {
         text.push_str(&format!(
@@ -280,6 +288,48 @@ fn format_search_hits(hits: &[crate::storage::SearchHit]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn command_notices_search_opens_a_prompt_and_empty_results_leave_no_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open_at(temp.path().join("bonsai.db"))
+            .await
+            .unwrap();
+        let mut app = AppState::new("codex", "test".into(), ".".into(), None);
+        search_session_messages("  ", &mut app, &storage)
+            .await
+            .unwrap();
+        assert!(app.modal.is_some());
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
+        search_session_messages("absent", &mut app, &storage)
+            .await
+            .unwrap();
+        assert!(app.transcript.is_empty());
+        assert_eq!(
+            app.notices.session_toast.as_ref().unwrap().text,
+            "No matching messages."
+        );
+
+        let id = storage
+            .start_session(temp.path(), "codex", "test", Default::default())
+            .await
+            .unwrap();
+        storage
+            .replace_transcript_snapshot(
+                id,
+                &[crate::protocol::TranscriptItem::UserMessage {
+                    text: "Check parser behavior".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        search_session_messages("parser", &mut app, &storage)
+            .await
+            .unwrap();
+        assert!(
+            matches!(app.transcript.last(), Some(TranscriptItem::CommandOutput {kind: CommandOutputKind::Status, text}) if text.contains("Search results:") && text.contains("parser"))
+        );
+    }
 
     #[test]
     fn session_ids_are_read_as_listed_and_explained_when_wrong() {

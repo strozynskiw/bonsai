@@ -9,6 +9,8 @@
 use super::*;
 use crate::tui::event::{DetailModal, ManagerModal, PickerModal};
 
+pub(super) const SAVED_SEARCH: &[(&str, &str)] = &[("Enter", "search"), ("Esc", "cancel")];
+
 /// Yes/no popups: the confirm pair every one of them draws.
 pub(super) const YES_NO: &[(&str, &str)] = &[("Enter/Y", "confirm"), ("Esc/N", "cancel")];
 
@@ -661,6 +663,7 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
         | DetailModal::PerfReport { .. }
         | DetailModal::WhatsNew { .. } => SCROLL_CLOSE,
         DetailModal::ToolDetail { tool_id } => tool_hints(app.tool_activity(tool_id)),
+        DetailModal::SavedSearch(_) => SAVED_SEARCH,
         DetailModal::Inspect(_) => &[("Esc", "back")],
         DetailModal::BlockDetail { .. } | DetailModal::DiffPreview { .. } => SCROLL_COPY,
         DetailModal::PlanFindingDetail { .. } => {

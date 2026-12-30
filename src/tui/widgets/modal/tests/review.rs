@@ -52,6 +52,7 @@ fn surface_name(kind: &ModalKind) -> &'static str {
         ModalKind::Detail(DetailModal::PlainText { .. }) => "PlainText",
         ModalKind::Detail(DetailModal::WhatsNew { .. }) => "WhatsNew",
         ModalKind::Detail(DetailModal::Help) => "Help",
+        ModalKind::Detail(DetailModal::SavedSearch(_)) => "SavedSearch",
         ModalKind::Detail(DetailModal::CommandHelp) => "CommandHelp",
         ModalKind::Detail(DetailModal::ToolDetail { .. }) => "ToolDetail",
         ModalKind::Detail(DetailModal::BlockDetail { .. }) => "BlockDetail",
@@ -421,6 +422,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
                 lines: vec!["Parser tests passed.".into()],
             },
         ),
+        ("SavedSearch", D::SavedSearch(Default::default())),
         ("PlanFindingDetail", D::PlanFindingDetail { index: 0 }),
         (
             "BusyCommand",
@@ -556,7 +558,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
     surfaces.extend(["BlockDetail", "ToolDetail", "DiffPreview"]);
     assert_eq!(
         surfaces.len(),
-        59 + 2 * usize::from(cfg!(unix)),
+        60 + 2 * usize::from(cfg!(unix)),
         "{surfaces:?}"
     );
     let mut missing = Vec::new();

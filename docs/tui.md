@@ -102,6 +102,12 @@ show up to two changed lines in the transcript.
   match on each line and shows up to 500 results.
   Press Enter to read the match, then `n` for the next result or `N` for
   the previous one. Both wrap around. `Esc` returns to the selected result.
+- `/search` opens a search box for saved messages across all projects.
+  Type a phrase and press Enter, or use `/search parser` directly. Matches
+  stay in the chat with the project and session ID. Esc cancels the search.
+- `/config`, `/hooks`, `/goal` and `/lsp` show temporary reports. Press Esc to
+  return to the conversation. Empty states such as `/questions` with no
+  pending questions disappear automatically.
 - `/changes` reopens **Code first** at the last inspected line in this
   session, or the latest recorded edit on the first visit. Switching files
   preserves each position during the visit. With no patch it opens Work.

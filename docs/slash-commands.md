@@ -45,7 +45,7 @@ session, so it only explains what to use instead. See
 | `/fork` | — | continue from before a prompt in a new session with its own worktree, on macOS and Linux ([details](sessions.md#fork-a-session)) | no |
 | `/sessions` | `[all]` | list task sessions; `all` shows diagnostic identities | no |
 | `/forget` | `<id>` | delete a saved session | no |
-| `/search` | `<query>` | full-text search across saved messages | no |
+| `/search` | `[query]` | search messages across saved chats in all projects. Omit the query to open the search box | no |
 | `/retry` | `[shortcut]` | retry the latest user turn, optionally on a shortcut model | no |
 | `/goal` | `[status\|pause\|resume\|clear\|<objective>]` | manage a persistent session objective and foreground work | no |
 | `/questions` | — | reopen a pending question, preserving its deadline | no |
@@ -164,7 +164,7 @@ their explicit approval requirements.
 | `/memory` | `[<name> \| forget <name>]` | [memory](memory.md) manager | yes |
 | `/remember` | `[project] <fact>` | pin a memory | yes |
 | `/init` | — | generate a starter `AGENTS.md` (won't overwrite) | no |
-| `/lsp` | `restart <path>` | restart the language server that owns `<path>` ([Language intelligence](language-intelligence.md)) | no |
+| `/lsp` | `[restart <path>]` | show language server status or restart the server that owns `<path>` ([Language intelligence](language-intelligence.md)) | no |
 
 ## Custom commands
 

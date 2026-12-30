@@ -73,7 +73,7 @@ use setup::{TerminalSession, TuiSink, git_branch};
 pub(super) use commands::{
     PersistenceCommandDeps, PersistenceCommandState, ReviewCanvasPreflightDeps, clear_canvas_plan,
     delete_saved_plan_from_picker, open_saved_plan, protect_canvas_before_new_plan,
-    protect_canvas_before_review,
+    protect_canvas_before_review, search_session_messages,
 };
 pub(super) use commands::{
     apply_context_control_action, apply_non_idle_read_only_command, implement_plan,

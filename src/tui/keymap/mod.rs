@@ -251,6 +251,23 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             DetailModal::ToolDetail { .. } => crate::tui::tool_find::key(key, app)
                 .unwrap_or_else(|| map_generic_modal_key(key, app)),
             DetailModal::Inspect(state) => state.key(key, app.modal_ui.modal_body_rect.get()),
+            DetailModal::SavedSearch(query) => {
+                let action = match key.code {
+                    KeyCode::Esc => AppAction::Modal(ModalAction::CloseModal),
+                    KeyCode::Enter
+                        if key.kind == KeyEventKind::Press
+                            && key.modifiers.is_empty()
+                            && !query.text.trim().is_empty() =>
+                    {
+                        AppAction::Effect(crate::tui::event::EffectAction::SubmitSavedSearch)
+                    }
+                    _ => match crate::tui::filter::Edit::from_key(key) {
+                        Some(edit) => AppAction::Modal(ModalAction::EditSavedSearch(edit)),
+                        None => return KeyIntent::Noop,
+                    },
+                };
+                KeyIntent::Action(action)
+            }
             DetailModal::CommandHelp => {
                 let action = match key.code {
                     KeyCode::Esc => ModalAction::CloseModal,
@@ -3144,6 +3161,40 @@ mod tests {
         assert!(!picker.editing());
         assert_eq!(picker.query.text, "release");
         assert_eq!(picker.selected().unwrap().id.as_i64(), 2);
+    }
+
+    #[test]
+    fn command_notices_saved_search_treats_q_as_text_and_never_submits_a_pasted_command() {
+        let mut app = app();
+        app.modal = Some(ModalKind::Detail(DetailModal::SavedSearch(
+            Default::default(),
+        )));
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(matches!(
+            map_key(key(KeyCode::Enter), &app),
+            KeyIntent::Noop
+        ));
+        let KeyIntent::Action(action) = map_key(key(KeyCode::Char('q')), &app) else {
+            panic!("expected query edit");
+        };
+        app.reduce(action);
+        app.reduce(AppAction::Modal(ModalAction::EditSavedSearch(
+            crate::tui::filter::Edit::Paste("uery\n/quit".into()),
+        )));
+        assert!(
+            matches!(&app.modal, Some(ModalKind::Detail(DetailModal::SavedSearch(query))) if query.text == "query")
+        );
+        assert!(app.input().is_empty());
+        assert!(matches!(
+            map_key(key(KeyCode::Enter), &app),
+            KeyIntent::Action(AppAction::Effect(
+                crate::tui::event::EffectAction::SubmitSavedSearch
+            ))
+        ));
+        assert!(matches!(
+            map_key(key(KeyCode::Esc), &app),
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]

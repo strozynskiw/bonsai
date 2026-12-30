@@ -143,6 +143,14 @@ impl std::fmt::Debug for LspClient {
 }
 
 impl LspClient {
+    pub(super) fn status(&self) -> &'static str {
+        match self.connection.try_lock() {
+            Ok(connection) if connection.state.terminal_failure().is_some() => "disconnected",
+            Ok(_) => "running",
+            Err(_) => "busy",
+        }
+    }
+
     pub(crate) async fn spawn(
         spec: LanguageServerSpec,
         root: PathBuf,

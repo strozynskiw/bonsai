@@ -53,6 +53,15 @@ Headless mode cannot ask for approval. Use the terminal app to approve
 individual steps, or choose `--autonomy balanced` for routine edits and
 checks that the policy permits.
 
+## Search saved chats in the terminal (next release)
+
+Open `/search`, type a phrase from an earlier chat and press Enter. Try
+`/search parser` to skip the prompt. Matches include the project and
+session ID. For tool output in the current chat, use `/find` instead.
+
+Check that `/lsp` shows server status and that Esc closes the report
+without adding a chat message. Your search results should still be there.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

@@ -88,8 +88,13 @@ pub(super) async fn handle_goal_command(
 ) -> Result<()> {
     match command {
         GoalCommand::Status => {
-            let text = goal_status(app, goal).await;
-            push_command_message(app, CommandOutputKind::Status, &text);
+            if let Some(text) = goal_status(app, goal).await {
+                app.reduce(AppAction::Modal(crate::tui::event::ModalAction::OpenModal(
+                    ModalKind::plain_text("Session goal", &text),
+                )));
+            } else {
+                push_transient_notice(app, "No session goal. Use /goal <objective>.");
+            }
         }
         GoalCommand::Set(objective) => {
             let record = goal.set(objective).await?;
@@ -156,48 +161,43 @@ pub(super) async fn handle_goal_command(
     app.session_goal = record;
     Ok(())
 }
-async fn goal_status(app: &AppState, goal: &GoalService) -> String {
-    match goal.snapshot().await {
-        None => "No session goal. Use /goal <objective>.".to_string(),
-        Some(record) => {
-            let progress = app.latest_context_report.as_ref().map(|report| format!(
+async fn goal_status(app: &AppState, goal: &GoalService) -> Option<String> {
+    let record = goal.snapshot().await?;
+    let progress = app.latest_context_report.as_ref().map(|report| format!(
                         "\nSession usage: {} input + {} output tokens; cost {}.\nProgress: {} pending todo item(s). See /ctx, /cost and /tasks for evidence and limits.",
                         report.session_prompt_tokens, report.session_completion_tokens,
                         crate::tui::widgets::sidebar::optional_cost_micros(report.session_cost_micros),
                         app.todo.iter().filter(|item| !matches!(item.status, crate::todo::TodoStatus::Completed | crate::todo::TodoStatus::Cancelled)).count(),
                     )).unwrap_or_default();
-            let budget = app.run_budget;
-            let limit = |value: Option<u64>| {
-                value.map_or_else(|| "none".to_string(), |value| value.to_string())
-            };
-            let limits = format!(
-                "\nLimits: run turns {}; run time {}s; session turns {}; tokens {}; time {}s; cost {} µUSD.",
-                budget
-                    .max_turns
-                    .map_or_else(|| "default".into(), |value| value.to_string()),
-                limit(budget.max_run_seconds),
-                limit(budget.max_session_turns.map(|value| value as u64)),
-                limit(budget.max_session_billed_tokens),
-                limit(budget.max_session_active_seconds),
-                limit(budget.max_session_cost_micros)
-            );
-            format!(
-                "Goal {} · {}\n{}{}{}{}\nPursuing: {}\nQuestion timeout: {}s; /questions reopens pending questions.",
-                record.id,
-                record.state.label(),
-                record.objective,
-                record
-                    .reason
-                    .as_ref()
-                    .map(|reason| format!("\nStop reason: {reason}"))
-                    .unwrap_or_default(),
-                progress,
-                limits,
-                AppState::format_elapsed_label(app.activity.goal_elapsed),
-                record.question_timeout_seconds,
-            )
-        }
-    }
+    let budget = app.run_budget;
+    let limit =
+        |value: Option<u64>| value.map_or_else(|| "none".to_string(), |value| value.to_string());
+    let limits = format!(
+        "\nLimits: run turns {}; run time {}s; session turns {}; tokens {}; time {}s; cost {} µUSD.",
+        budget
+            .max_turns
+            .map_or_else(|| "default".into(), |value| value.to_string()),
+        limit(budget.max_run_seconds),
+        limit(budget.max_session_turns.map(|value| value as u64)),
+        limit(budget.max_session_billed_tokens),
+        limit(budget.max_session_active_seconds),
+        limit(budget.max_session_cost_micros)
+    );
+    Some(format!(
+        "Goal {} · {}\n{}{}{}{}\nPursuing: {}\nQuestion timeout: {}s; /questions reopens pending questions.",
+        record.id,
+        record.state.label(),
+        record.objective,
+        record
+            .reason
+            .as_ref()
+            .map(|reason| format!("\nStop reason: {reason}"))
+            .unwrap_or_default(),
+        progress,
+        limits,
+        AppState::format_elapsed_label(app.activity.goal_elapsed),
+        record.question_timeout_seconds,
+    ))
 }
 
 fn retire_queued_goal_input(app: &mut AppState, tasks: &TaskController) {

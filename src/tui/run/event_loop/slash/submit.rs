@@ -85,7 +85,7 @@ fn questions<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a>
         )));
         let pending = deps.interaction.pending_questions().await;
         if pending.is_empty() {
-            push_command_message(app, CommandOutputKind::Status, "No pending questions.");
+            push_transient_notice(app, "No pending questions.");
         } else {
             let (tx, mut rx) = mpsc::unbounded_channel();
             for question in pending {

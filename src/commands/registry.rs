@@ -293,7 +293,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/find",
-        description: "Find text in this session",
+        description: "Find text in this chat",
         usage_hint: None,
         surface: tui_only_no_args("Use /find in the bonsai TUI."),
         submit: Some(SubmitRoute {
@@ -555,7 +555,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/search",
         description: "Search saved messages",
-        usage_hint: Some("<query>"),
+        usage_hint: Some("[query]"),
         surface: tui_only("Session persistence commands are a TUI feature."),
         submit: None,
         idle: &[IdleRoute {
@@ -1695,8 +1695,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/lsp",
-        description: "Control language-server processes",
-        usage_hint: Some("restart <path>"),
+        description: "Show or restart servers",
+        usage_hint: Some("[restart <path>]"),
         surface: tui_only(
             "Language servers belong to a running session. Use /lsp inside the bonsai TUI.",
         ),

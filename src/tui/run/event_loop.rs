@@ -751,6 +751,9 @@ fn handle_paste_event(
             {
                 app.reduce(crate::tui::tool_find::Action::Edit(Edit::Paste(text)).into());
             }
+            ModalKind::Detail(DetailModal::SavedSearch(query)) => {
+                query.edit(Edit::Paste(text));
+            }
             ModalKind::Detail(DetailModal::CommandHelp) => {
                 app.reduce(AppAction::Modal(ModalAction::FilterHelp(Edit::Paste(text))));
             }

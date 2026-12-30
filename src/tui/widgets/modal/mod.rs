@@ -304,6 +304,7 @@ fn render_detail_prompt(item: &DetailModal, f: &mut Frame, modal: Rect, app: &Ap
 fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState) {
     match item {
         DetailModal::Help => render_help(f, modal, app),
+        DetailModal::SavedSearch(query) => render_saved_search(f, modal, query),
         DetailModal::CommandHelp => render_command_help(f, modal, app),
         DetailModal::Context(view) => {
             let report = &view.report;

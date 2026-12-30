@@ -15,7 +15,7 @@ pub(in crate::tui::run) use persistence::open_saved_plan_clean;
 pub(in crate::tui) use persistence::{
     PersistenceCommandDeps, PersistenceCommandState, ReviewCanvasPreflightDeps, clear_canvas_plan,
     delete_saved_plan_from_picker, open_saved_plan, protect_canvas_before_new_plan,
-    protect_canvas_before_review,
+    protect_canvas_before_review, search_session_messages,
 };
 pub(in crate::tui::run) use persistence::{apply_persistence_command, persistence_command};
 

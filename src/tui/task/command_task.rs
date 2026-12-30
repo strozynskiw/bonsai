@@ -215,13 +215,30 @@ impl CommandJob {
                 .find(|message| matches!(message.kind, CommandMessageKind::Status))
                 .map(|message| ModalKind::perf_report(title, &message.text))
         });
+        // Only a bare, successful lookup is temporary. Keep explicit results
+        // and diagnostics even if the command also produced a status.
+        let local_report = match outcome.messages.as_slice() {
+            [
+                CommandMessage {
+                    kind: CommandMessageKind::Status,
+                    text,
+                },
+            ] => match self.input.trim() {
+                "/config" => Some(ModalKind::plain_text("Configuration", text)),
+                "/hooks" => Some(ModalKind::plain_text("Hooks", text)),
+                "/lsp" => Some(ModalKind::plain_text("Language servers", text)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let local_report_open = local_report.is_some();
         let opens_api_key_prompt = matches!(
             &outcome.modal,
             Some(CommandModalRequest::ApiKeyPrompt { .. })
         );
         let opens_episodes = matches!(&outcome.modal, Some(CommandModalRequest::Episodes(_)));
         let memory_modal_open = memory_modal.is_some();
-        let open_modal = memory_modal.or(perf_report).or_else(|| {
+        let open_modal = memory_modal.or(perf_report).or(local_report).or_else(|| {
             outcome
                 .modal
                 .map(|request| self.project_modal(request, &session))
@@ -230,6 +247,7 @@ impl CommandJob {
             || opens_api_key_prompt
             || opens_episodes
             || memory_modal_open
+            || local_report_open
         {
             Vec::new()
         } else {
@@ -700,6 +718,65 @@ mod tests {
         assert!(
             matches!(open_modal, Some(ModalKind::Detail(DetailModal::PerfReport { title, .. })) if title == "Usage")
         );
+    }
+
+    #[tokio::test]
+    async fn command_notices_show_reports_without_hiding_results_or_errors() {
+        for input in ["/config", "/hooks", "/lsp"] {
+            let job = job(input);
+            let executed = job.execute(&mpsc::unbounded_channel().0).await.unwrap();
+            let RuntimeEvent::Command(CommandEvent::Finished(event)) = job.project(executed).event
+            else {
+                panic!("expected {input} report");
+            };
+            let CommandOutcomeEvent::Applied {
+                messages,
+                open_modal,
+                ..
+            } = *event;
+            assert!(messages.is_empty(), "{input}");
+            let Some(ModalKind::Detail(DetailModal::PlainText { lines, .. })) = open_modal else {
+                panic!("expected scrollable {input} report");
+            };
+            assert!(!lines.is_empty());
+            if input == "/lsp" {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.contains("/lsp restart <path>"))
+                );
+            }
+        }
+
+        for (input, message) in [
+            ("/config validate", status("Validated")),
+            ("/lsp restart src/main.rs", status("Restarted")),
+            (
+                "/lsp",
+                CommandMessage {
+                    kind: CommandMessageKind::Error,
+                    text: "Server error".into(),
+                },
+            ),
+        ] {
+            let job = job(input);
+            let outcome = CommandOutcome {
+                messages: vec![message],
+                ..Default::default()
+            };
+            let result = execution_result(&job, outcome, None).await;
+            let RuntimeEvent::Command(CommandEvent::Finished(event)) = job.project(result).event
+            else {
+                panic!("expected {input} result");
+            };
+            let CommandOutcomeEvent::Applied {
+                messages,
+                open_modal,
+                ..
+            } = *event;
+            assert!(open_modal.is_none());
+            assert_eq!(messages.len(), 1);
+        }
     }
 
     #[tokio::test]

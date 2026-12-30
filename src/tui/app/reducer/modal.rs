@@ -30,6 +30,13 @@ fn replace_keeping_selection<T, Id: PartialEq + Clone>(
 
 pub(super) fn handle(app: &mut AppState, action: ModalAction) {
     match action {
+        ModalAction::EditSavedSearch(edit) => {
+            if let Some(ModalKind::Detail(crate::tui::event::DetailModal::SavedSearch(query))) =
+                &mut app.modal
+            {
+                query.edit(edit);
+            }
+        }
         ModalAction::FilterHelp(edit) => {
             if app.modal_ui.help_filter.edit(edit) {
                 app.modal_ui.help_cursor = Some(0);

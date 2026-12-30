@@ -224,9 +224,18 @@ fn detail_area(item: &DetailModal, area: Rect) -> Rect {
         | DetailModal::DiffPreview { .. }
         | DetailModal::Context(_)
         | DetailModal::Episodes { .. } => ModalFootprint::Wide.area(area, None),
-        DetailModal::PlainText { .. } | DetailModal::PerfReport { .. } => {
-            ModalFootprint::Wide.area(area, None)
+        DetailModal::PlainText { lines, .. } => {
+            let width = ModalFootprint::Wide
+                .width(area)
+                .saturating_sub(MODAL_FRAME_COLUMNS);
+            let body = wrapped_lines_height(
+                &super::perf::plain_text_lines(lines),
+                usize::from(width.max(1)),
+            );
+            ModalFootprint::Wide.area(area, Some(shell_modal_rows(0, saturating_u16(body), 1)))
         }
+        DetailModal::PerfReport { .. } => ModalFootprint::Wide.area(area, None),
+        DetailModal::SavedSearch(_) => ModalFootprint::Prompt.area(area, Some(6)),
         DetailModal::WhatsNew { releases } => whats_new_area(area, releases),
         DetailModal::CommandHelp => ModalFootprint::Wide.area(area, None),
         DetailModal::BusyCommand { input, rows, .. } => {
@@ -495,7 +504,7 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::Context(_) => {
             context_modal_metrics(app, area).map(|metrics| metrics.max_scroll)
         }
-        DetailModal::Inspect(_) => None,
+        DetailModal::Inspect(_) | DetailModal::SavedSearch(_) => None,
         DetailModal::Episodes { rows, cursor } => {
             Some(max_episode_detail_scroll(modal, rows, *cursor))
         }
