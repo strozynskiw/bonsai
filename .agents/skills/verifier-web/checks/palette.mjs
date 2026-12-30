@@ -137,6 +137,14 @@ console.log('palette checks passed');
   assert.equal(open().length, idle.length + 2, 'a recent command is not listed twice');
   assert.deepEqual(ids(filterCommands(open(), 'go to mission')), ['home'], 'its own group still matches');
 
+  // Repeating a search opens the same settings page as the first time.
+  const general = { id: 'settings', group: 'Go to', label: 'Settings', keywords: 'agents', run() {} };
+  const settings = () => filterCommands(arrangeCommands([general, page], storage), 'settings agents');
+  for (let i = 0; i < 2; i++) {
+    assert.equal(settings()[0].id, 'settings-Agents');
+    settings()[0].run();
+  }
+
   // One stray Enter must not stop, remove or approve anything.
   const before = saved.get('bonsai.recentCommands');
   for (const id of ['goal-clear', 'autonomy-yolo', 'session-1', 'project-other', 'compact', 'rewind']) run(id);

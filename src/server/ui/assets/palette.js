@@ -5,7 +5,7 @@
 import { TRUST_HINT, el, plural } from './dom.js';
 
 /**
- * @typedef {{ id: string, group: string, label: string, sessionId?: number, detail?: string, keywords?: string, run: () => void }} Command
+ * @typedef {{ id: string, group: string, label: string, home?: string, sessionId?: number, detail?: string, keywords?: string, run: () => void }} Command
  */
 
 const PAGE_SIZE = 12;
@@ -181,7 +181,7 @@ export function arrangeCommands(commands, storage = globalThis.localStorage) {
   const recent = used.map(id => items.find(item => item.id === id && REPEATABLE.test(id))).filter(Boolean).slice(0, 3);
   const rank = item => LATER.indexOf(item.group);
   return [
-    ...recent.map(item => ({ ...item, group: 'Recent', keywords: item.group + ' ' + item.keywords })),
+    ...recent.map(item => ({ ...item, group: 'Recent', home: item.group })),
     ...items.filter(item => !recent.includes(item)).sort((a, b) => rank(a) - rank(b)),
   ];
 }
@@ -208,7 +208,8 @@ export function filterCommands(commands, query, grouped = false) {
   for (const command of commands) {
     if (number && command.id !== 'session-' + number.slice(1) && String(command.sessionId) !== number.slice(1)) continue;
     const label = command.label.toLowerCase();
-    const group = command.group.toLowerCase();
+    // A recent command still answers to the group it came from.
+    const group = (command.home ?? command.group).toLowerCase();
     const haystack = `${label} ${group} ${(command.keywords ?? '').toLowerCase()}`;
     if (!words.every(word => word === number || haystack.includes(word))) continue;
     const rank = grouped || label === exact || group + ' ' + label === exact ? 0
