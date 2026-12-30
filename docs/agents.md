@@ -384,7 +384,11 @@ If a check changes a source file, Bonsai restores the proposed change
 and marks the check as stale. A newly generated Cargo.lock is discarded.
 Changes to an existing lockfile also invalidate the check. Separate results,
 including those from different repositories, report package checks as
-pending. Run the full suite separately before shipping.
+pending. For a plan spanning multiple repositories, a file-only worker
+gets its own repository's targeted test command when Bonsai can narrow
+it. The command is a reference for the report. The worker cannot run
+shell commands or Git. A custom test profile stays with its repository.
+Run the full suite separately before shipping.
 
 Bonsai stops before starting package worktrees for an unreadable workspace,
 a package nested in another selected package, a selected root package,

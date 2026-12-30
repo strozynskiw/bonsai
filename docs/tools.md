@@ -127,13 +127,19 @@ tool set, ordinary coding keeps its individual reads.
 Use one call with two to eight distinct relative paths, for example
 `{"paths":["src/list.rs","tests/list.rs"]}`. Each becomes a separate
 `read_region` in that agent's checkout. For two to four files it requests
-the first 100 lines of each. For five to eight it previews up to 50 lines
-of each small file (12 KiB maximum). Only the initial parallel planner
-gets up to 100 lines for the first path in a group of five to seven.
-The 12 KiB cap still applies. Oversized files or results, denied
-reads, missing files and non-text inputs give no read credit. A file
-that cannot be read as text does not block the rest of the group.
-Results stay in order.
+the first 100 lines of each. For five to eight paths, each file gets
+up to 50 lines and files over 12 KiB need a separate read.
+
+During the initial split and in built-in batch writers, put the shared
+requirements first. The first file gets up to 200 lines in a group of
+five, 150 in a group of six, or 100 in a group of seven. The 12 KiB cap
+still applies. For example, to inspect a 120-line spec and 13 short
+files, read the spec with five files, then the remaining eight.
+Two groups of seven would miss the last 20 lines of the spec.
+
+Oversized files or results, denied reads, missing files and non-text
+inputs give no read credit. A file that cannot be read as text does
+not block the rest of the group. Results stay in order.
 Use `read` for the whole file before replacing a longer one.
 
 ### `read_symbol`

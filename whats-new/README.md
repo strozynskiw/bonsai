@@ -11,6 +11,26 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Review package checks in two repositories (unreleased)
+
+Start in a Cargo workspace with a second trusted workspace at `../api`.
+Add it with `/add-dir ../api`, then try
+
+```text
+/batch Update the parse library here and the report library in ../api
+```
+
+Check each task's repository and files before approving the plan.
+If this project's test command is `cargo test --workspace --offline`
+and only `view` depends on `parse`, the first worker can report
+`cargo test --offline -p parse -p view` as a pending check. A custom
+test script in the second repository stays separate. Neither file-only
+worker can run the commands. Review each diff and run the pending checks
+in the corresponding repository before shipping.
+
+Run `scripts/quick-test.sh package_batch_isolates_each_trusted_workspace`
+to check the two assignments and recovery boundaries.
+
 ## Review how a batch groups tests (unreleased)
 
 In a project with independent Python and JavaScript clients, try
@@ -505,15 +525,17 @@ The planner and built-in workers can inspect two to eight text files in
 one request. Try `/batch add JSON output to list and export and test each`.
 Review the split before starting. When a worker uses `read_files`, look
 for separate reads of its source and test files in its own worktree.
-Each keeps its own permission checks. Up to four files get 100 lines
-each. Try five files including one over 12 KiB. The smaller files should
-show up to 50 lines each and the oversized file should need a separate read.
+Each keeps its own permission checks. For up to four files, each preview
+shows up to 100 lines. Larger groups preview 50 lines per file and skip
+files over 12 KiB. Try five files including one over that limit. Check
+that the smaller files appear and the oversized one needs a separate read.
 
-For an initial split with five to seven paths, the first file can now
-show 100 lines within the same 12 KiB limit. Try asking the planner to
-inspect an 80-line spec first alongside six small files in one call.
-Check the last requirement is visible without a follow-up read. With
-eight paths, each preview still stops at 50 lines.
+During the initial split and in built-in batch writers, the first file
+can show up to 200 lines in a group of five, 150 in a group of six or
+100 in a group of seven. With eight paths, each preview still stops at
+50 lines. Try asking the planner to inspect a 120-line spec under 12 KiB
+first alongside five small files. Check that the last requirement is
+visible without a follow-up read.
 
 To try the scheduler, set **parallel agents** to two in a session without
 shared token or cost limits. Put two independent docs tasks before a chain of
