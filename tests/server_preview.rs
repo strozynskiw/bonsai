@@ -696,12 +696,14 @@ fn tool(name: &str, args: Value, id: usize) -> String {
 }
 const DONE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"fixture complete\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
-async fn settle(server: &Server, session: i64, approvals: bool) -> Result<Value> {
+async fn settle(server: &Server, session: i64, approve_run: Option<&str>) -> Result<Value> {
     tokio::time::timeout(Duration::from_secs(40), async {
+        let mut approved = false;
         loop {
             let s = server.get(&format!("/sessions/{session}")).await?;
             for pending in s["pending"].as_array().into_iter().flatten() {
-                anyhow::ensure!(approvals, "unexpected prompt: {pending}");
+                let run = approve_run.with_context(|| format!("unexpected prompt: {pending}"))?;
+                anyhow::ensure!(s["run_id"] == run, "prompt belongs to another run");
                 anyhow::ensure!(
                     matches!(pending["kind"].as_str(), Some("sandbox" | "permission")),
                     "unexpected approval type"
@@ -713,13 +715,14 @@ async fn settle(server: &Server, session: i64, approvals: bool) -> Result<Value>
                 };
                 let session_arg = session.to_string();
                 let request_arg = pending["request_id"].to_string();
-                let run = s["run_id"].as_str().context("run ID")?;
                 let answer = json!({"kind":kind,"decision":"allow_once"}).to_string();
                 server
                     .python(&["answer", &session_arg, run, &request_arg, &answer])
                     .await?;
+                approved = true;
             }
             if s["state"] != "running" {
+                anyhow::ensure!(approve_run.is_none() || approved, "no approval requested");
                 return Ok::<_, anyhow::Error>(s);
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
@@ -727,6 +730,36 @@ async fn settle(server: &Server, session: i64, approvals: bool) -> Result<Value>
     })
     .await
     .context("run settlement timeout")?
+}
+
+fn has_user_approval(snapshot: &Value) -> bool {
+    let Some(items) = snapshot["transcript"].as_array() else {
+        return false;
+    };
+    items
+        .iter()
+        .rfind(|item| item["type"] == "completion_report")
+        .and_then(|item| item["data"]["authorization"]["user_approved"].as_u64())
+        .is_some_and(|count| count > 0)
+}
+
+#[test]
+fn preview_requires_positive_user_approval_in_latest_report() {
+    let report = |count: Value| {
+        json!({
+            "type": "completion_report",
+            "data": {"authorization": {"user_approved": count}}
+        })
+    };
+    let approved = report(json!(1));
+    assert!(has_user_approval(&json!({"transcript":[approved]})));
+    for count in [json!(0), json!("1"), Value::Null] {
+        let current = report(count);
+        assert!(!has_user_approval(&json!({"transcript":[current]})));
+        assert!(!has_user_approval(
+            &json!({"transcript":[approved, current]})
+        ));
+    }
 }
 
 fn assert_saved_edit(snapshot: &Value, saved: &str) -> Result<()> {
@@ -925,7 +958,7 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
         )
         .await?;
     let first_run = admitted["run_id"].as_str().context("first run")?;
-    let snapshot = settle(&server, id, true).await?;
+    let snapshot = settle(&server, id, Some(first_run)).await?;
     let saved_line = tokio::fs::read_to_string(workspace.path().join("report.txt"))
         .await
         .with_context(|| format!("fixture output missing; snapshot: {snapshot}"))?;
@@ -933,7 +966,7 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
     let serialized = serde_json::to_string(&snapshot)?;
     assert!(serialized.contains("fixture complete"), "{serialized}");
     assert_saved_edit(&snapshot, &saved_line)?;
-    assert!(snapshot["transcript"].to_string().contains("user_approved"));
+    assert!(has_user_approval(&snapshot));
     assert_eq!(count.load(Ordering::SeqCst), 4);
     let requests = mock.received_requests().await.context("mock requests")?;
     assert!(
@@ -1036,7 +1069,7 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
         .python(&["interrupt", &session_arg, "--run-id", slow_run])
         .await?;
     assert_eq!(stop["state"], "cancellation_requested");
-    let interrupted = settle(&server, id, false).await?;
+    let interrupted = settle(&server, id, None).await?;
     assert!(
         interrupted["transcript"]
             .as_array()
