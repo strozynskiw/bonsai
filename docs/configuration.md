@@ -262,13 +262,14 @@ a run that wasn’t skipped and at least one assertion. For Perl, check that
 default summary can hide skipped assertions. A file check covers that
 command alone. Set `[verification]` to choose the suite for `/test`.
 
-For a Python project with a small, flat `tests/` directory, Bonsai can
-recognize `unittest.TestCase` modules and select
-`python3 -m unittest discover -s tests -v` (on Windows, `python -m unittest
-discover -s tests -v`). Detection reads project files without importing
-modules or invoking Python. Pytest settings, mixed suites and layouts too
-large or ambiguous to classify keep the existing `python -m pytest`
-fallback. Set `[verification].test` explicitly to choose a different
+For a small, flat Python `tests/` directory, Bonsai can recognize
+`unittest.TestCase` modules and select `python3 -B -m unittest discover -s tests -v`.
+On Windows it uses `python` instead of `python3`. The `-B` flag prevents
+Python from writing bytecode that would show up as new files during
+verification. Detection reads project files without importing modules or
+invoking Python. Pytest settings, mixed suites and layouts too large or
+ambiguous to classify keep the existing `python -m pytest` fallback.
+Set `[verification].test` explicitly to choose a different
 interpreter, runner or test directory. An empty list disables test
 discovery. Bonsai does not install a test runner.
 

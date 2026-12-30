@@ -49,10 +49,12 @@ pub(super) fn detect(root: &Path, detect_tests: bool) -> Option<PythonProject> {
             .is_none_or(|text| !text.to_ascii_lowercase().contains("pytest"))
         && unittest_suite(root)
     {
+        // Writing an unignored .pyc during the check changes the inputs
+        // used to confirm that the result still describes this checkout.
         Some(if cfg!(windows) {
-            "python -m unittest discover -s tests -v"
+            "python -B -m unittest discover -s tests -v"
         } else {
-            "python3 -m unittest discover -s tests -v"
+            "python3 -B -m unittest discover -s tests -v"
         })
     } else {
         Some("python -m pytest")
@@ -331,9 +333,9 @@ mod tests {
     use crate::verification::{VerificationConfig, VerificationProfile};
 
     const DISCOVER: &str = if cfg!(windows) {
-        "python -m unittest discover -s tests -v"
+        "python -B -m unittest discover -s tests -v"
     } else {
-        "python3 -m unittest discover -s tests -v"
+        "python3 -B -m unittest discover -s tests -v"
     };
     const UNIT: &str =
         "from unittest import TestCase\nclass Case(TestCase):\n    def test_one(self): pass\n";
@@ -356,6 +358,21 @@ mod tests {
             .into_iter()
             .map(|test| test.command)
             .collect()
+    }
+
+    #[test]
+    fn python_runner_avoids_bytecode_writes_only_for_inferred_commands() {
+        let root = python_fixture();
+        let detected = python_tests(root.path());
+        assert_eq!(detected.len(), 1);
+        assert!(detected[0].split_whitespace().any(|arg| arg == "-B"));
+        let command = "python -m unittest discover -s tests -v";
+        let config = VerificationConfig {
+            test: Some(vec![command.into()]),
+            ..Default::default()
+        };
+        let explicit = VerificationProfile::resolve(root.path(), &config);
+        assert_eq!(explicit.tests[0].command, command);
     }
 
     #[test]
