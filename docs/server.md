@@ -563,6 +563,20 @@ an empty `options` list asks for text: answer `{"kind":"question","text":"main"}
 at most 512 bytes. There is no
 HTTP approve-all. Unknown/stale/wrong-run/wrong-type answers cannot grant authority.
 
+Several workers can have pending prompts at once. For a permission request
+in an `interaction` event or the snapshot’s `pending` list, show `origin`
+when present as plain text alongside the full `command`, including any diff.
+The origin labels the sender and can be null. It neither identifies the
+prompt nor limits a saved permission to that worker.
+
+In the [preview fixtures](server-contract.json), the worker asks to create
+`report.txt`. To deny that request in session 12, send `requests.answer` to
+`POST /sessions/12/interactions/8/responses`. The numeric prompt `request_id`
+(`8`) goes in the URL. The body carries the active `run_id` (`run-1`)
+and a client-chosen idempotency key (`request_id` of `request-3`).
+Do not echo `origin` in the answer. When `interaction_resolved` arrives,
+remove only the prompt with the matching numeric `request_id`.
+
 A permission prompt can include `scope`. For `command_family`, display the
 `family` description alongside the command and offer `allow_similar` only
 when advertised. It covers the named variations in this directory and

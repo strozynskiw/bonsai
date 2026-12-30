@@ -564,6 +564,23 @@ pub(crate) mod tests {
                 .outcome()
                 .is_err()
         );
+        let prompt_id = 8;
+        let diff = crate::diff::build_file_diff("report.txt".into(), None, "report-ready\n");
+        let worker_prompt = R::Permission {
+            scope: crate::interaction::ApprovalScope::Files,
+            request_id: prompt_id,
+            command: format!(
+                "write: \"report.txt\" [workspace-write]\n\n[Diff preview] +1 -0\n{}",
+                diff.render_for_hook()
+            ),
+            origin: Some("task 'report', subagent batch (sub-2)".into()),
+        };
+        let mut reply = fixture["requests"]["answer"]["answer"].clone();
+        let answer: Answer = serde_json::from_value(reply.clone()).unwrap();
+        assert!(matches!(answer.outcome().unwrap(), O::Permission(P::Deny)));
+        reply["origin"] = interaction(&worker_prompt)["origin"].clone();
+        assert!(serde_json::from_value::<Answer>(reply).is_err());
+
         let events = [
             SessionEvent::UserMessage("Hello".into()),
             SessionEvent::FollowUpMessage(followup(crate::protocol::FollowUpState::Queued)),
@@ -574,6 +591,8 @@ pub(crate) mod tests {
                 run_id: Some("run-1".into()),
                 state: "running".into(),
             },
+            SessionEvent::Interaction(worker_prompt),
+            SessionEvent::InteractionResolved(prompt_id),
             SessionEvent::Error("private diagnostic must not cross wire".into()),
             SessionEvent::Notice("Verification skipped: no checks configured.".into()),
             SessionEvent::ResyncRequired,

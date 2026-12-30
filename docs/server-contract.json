@@ -102,6 +102,18 @@
     {"kind": "assistant_delta", "text": "Hi"},
     {"kind": "assistant_done"},
     {"kind": "lifecycle", "run_id": "run-1", "state": "running"},
+    {
+      "kind": "interaction",
+      "request": {
+        "kind": "permission",
+        "request_id": 8,
+        "origin": "task 'report', subagent batch (sub-2)",
+        "scope": "files",
+        "command": "write: \"report.txt\" [workspace-write]\n\n[Diff preview] +1 -0\ndiff --bonsai created report.txt\n--- /dev/null\n+++ report.txt\n@@ -0 +1 @@\n+report-ready\n",
+        "decisions": ["allow_once", "allow_matching", "allow_for_project", "deny_for_project", "deny"]
+      }
+    },
+    {"kind": "interaction_resolved", "request_id": 8},
     {"kind": "error", "code": "execution_failed", "message": "Execution failed; inspect local diagnostics"},
     {"kind": "notice", "text": "Verification skipped: no checks configured."},
     {"kind": "reset", "resync_required": true},
