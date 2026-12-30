@@ -252,6 +252,13 @@ the filter selected no tests. A filename alone leaves the result
 unconfirmed. Other package scripts may use a different runner and still
 rely on its exit status.
 
+If you search for leftover references after testing, separate the output
+with a literal marker. For example, in
+`python3 -m unittest 2>&1 | tail -5; echo "--- leftovers"; grep -rn old src || true`,
+Bonsai reads the test summary before the marker. The `|| true`
+fallback applies only to the search. Putting it on the test itself cannot
+confirm a pass.
+
 For `go test`, keep the package results visible. A cached pass counts.
 Packages with no test files can accompany a passing package. If no
 package ran tests, a listing or a compile-only run cannot confirm a fix.

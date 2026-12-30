@@ -490,7 +490,34 @@ fn leaves_the_shell_alone(command: &crate::tool::ScriptCommand) -> bool {
         && (INSPECTION.contains(&program.as_str()) || EDITORS.contains(&program.as_str()))
 }
 
+/// A final search may ignore "no matches". Only drop its fallback when
+/// separate statements print a literal boundary and run the search. Keep
+/// both statements so the check still needs evidence before that boundary.
+fn before_search_mask(command: &str) -> Option<&str> {
+    if !command.contains("||") {
+        return None;
+    }
+    let command = command.trim();
+    let script = crate::tool::shell_script(command)?;
+    let [_, filters @ .., marker, search, mask] = script.commands.as_slice() else {
+        return None;
+    };
+    if script.text != command
+        || !only_output_filters(filters)
+        || marker.link != ScriptLink::Statement
+        || verification_output_marker(&marker.words).is_none()
+        || search.link != ScriptLink::Statement
+        || !matches!(search.words.first()?.as_str(), "grep" | "egrep" | "rg")
+        || mask.link != ScriptLink::Or
+        || mask.words != ["true"]
+    {
+        return None;
+    }
+    command.get(..mask.offset)?.strip_suffix("||")
+}
+
 fn verification_segments(command: &str) -> Option<VerificationShell> {
+    let command = before_search_mask(command).unwrap_or(command);
     let mut segments = crate::tool::verification_shell_segments(command)?;
     let joined = drop_leading_inspection(&mut segments);
     let mut masked_check = false;
@@ -552,10 +579,20 @@ fn verification_output_marker(arguments: &[String]) -> Option<&str> {
     let [echo, line] = arguments else {
         return None;
     };
+    let (bar, label) = line.split_once(' ').unwrap_or((line, ""));
     (echo == "echo"
-        && line.len() >= 3
-        && line.bytes().all(|byte| matches!(byte, b'-' | b'=' | b'_')))
+        && bar.len() >= 3
+        && bar.bytes().all(|byte| matches!(byte, b'-' | b'=' | b'_'))
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" :-_".contains(&byte)))
     .then_some(line)
+}
+
+fn only_output_filters(commands: &[crate::tool::ScriptCommand]) -> bool {
+    commands.iter().all(|command| {
+        command.link == ScriptLink::Pipe && verification_output_filter(&command.words)
+    })
 }
 
 fn verification_output_filter(arguments: &[String]) -> bool {
@@ -1463,13 +1500,20 @@ pub(super) fn observed_check_output(
         // and genuine alternative commands on their own exit-status contract.
         if command.contains("||")
             && let Some(script) = crate::tool::shell_script(command)
-            && let [check, fallback] = script.commands.as_slice()
-            && fallback.link == ScriptLink::Or
-            && (fallback.words == ["true"]
-                || fallback.words == [":"]
-                || fallback.words == ["exit", "0"])
+            && let Some((check, rest)) = script.commands.split_first()
             && let Some(format) = verification_check_format(&check.words)
+            && let Some(mask) = rest.iter().position(|fallback| {
+                fallback.link == ScriptLink::Or
+                    && (fallback.words == ["true"]
+                        || fallback.words == [":"]
+                        || fallback.words == ["exit", "0"])
+            })
         {
+            // With other commands the output cannot be attributed to the
+            // runner. A configured check still needs evidence of success.
+            if mask + 1 != rest.len() || !only_output_filters(&rest[..mask]) {
+                return Pending;
+            }
             return match verification_output_summary(format, &check.words, stdout, stderr) {
                 Some(Failed) => Failed,
                 _ => Pending,
@@ -1479,6 +1523,10 @@ pub(super) fn observed_check_output(
     };
     let (stdout, stderr) = if let Some(marker) = &shell.output_end {
         let boundary = format!("\n{marker}\n");
+        // A second copy could put an apparent pass before the real verdict.
+        if stdout.lines().filter(|line| *line == marker).count() != 1 {
+            return Pending;
+        }
         let Some((before, _)) = stdout.split_once(&boundary) else {
             return Pending;
         };
@@ -1773,6 +1821,80 @@ mod tests {
     const DISCOVERY: &str = "python3 -m unittest discover -s tests -v";
     const PARSER: &str = "python3 -m unittest tests.test_parser -v";
     const THREE_PASSED: &str = "Ran 3 tests in 0.001s\n\nOK\n";
+
+    #[test]
+    fn search_after_tests_uses_only_the_report_before_the_marker() {
+        use VerificationCheckStatus::{Failed, Passed, Pending};
+
+        let command = r#"python3 -m unittest discover -s tests -v 2>&1 | tail -5; echo "--- leftover:"; grep -rn "format_money" . --exclude-dir=.git || true"#;
+        assert_eq!(
+            observed_verification_kind(command),
+            Some(VerificationKind::Test)
+        );
+        let passed = "Ran 34 tests in 0.003s\n\nOK\n";
+        let failed = "Ran 34 tests in 0.003s\n\nFAILED (failures=1)\n";
+        for (report, search, expected) in [
+            (passed, "", Passed),
+            (passed, failed, Passed),
+            (failed, passed, Failed),
+            ("", passed, Pending),
+            ("OK\n", passed, Pending),
+            ("Ran 0 tests in 0.000s\nNO TESTS RAN\n", "", Pending),
+            ("Ran 1 test in 0.1s\nOK\n--- leftover:\n", passed, Pending),
+            ("Ran 0 tests in 0.000s\nOK\n", "", Pending),
+        ] {
+            let output = format!("{report}--- leftover:\n{search}");
+            assert_eq!(observed_check_output(command, &output, ""), expected);
+        }
+        assert_eq!(observed_check_output(command, passed, ""), Pending);
+    }
+
+    #[test]
+    fn search_after_tests_cannot_hide_a_runner_mask() {
+        use VerificationCheckStatus::{Failed, Pending};
+
+        let pipeline = format!("{DISCOVERY} 2>&1 | tail -5");
+        for command in [
+            format!("{pipeline} || true"),
+            format!("{pipeline} || true; echo ---; grep -rn old . || true"),
+            format!("{pipeline} && grep -rn old . || true"),
+            format!("{pipeline}; grep -rn old . || true"),
+            format!("{pipeline}; echo ---; {PARSER} || true"),
+            format!("echo OK; {pipeline}; echo ---; grep -rn old . || true"),
+            format!("{pipeline}; echo \"--- $label\"; grep -rn old . || true"),
+        ] {
+            assert_eq!(observed_verification_kind(&command), None, "{command}");
+        }
+        let masked = format!("{pipeline} || true");
+        assert_eq!(observed_check_output(&masked, THREE_PASSED, ""), Pending);
+        assert_eq!(
+            observed_check_output(&masked, "Ran 1 test in 0.1s\nFAILED (errors=1)", ""),
+            Failed
+        );
+    }
+
+    #[test]
+    fn search_after_tests_configured_commands_must_not_hide_the_runner() {
+        use VerificationCheckStatus::Pending;
+
+        let pipeline = format!("{DISCOVERY} 2>&1 | tail -5");
+        for command in [
+            format!("{pipeline} || true; echo ---; grep -rn old . || true"),
+            format!("{DISCOVERY} || true; echo ---; grep -rn old . || true"),
+            format!("{pipeline} && grep -rn old . || true"),
+            format!("{pipeline}; grep -rn old . || true"),
+            format!("{pipeline}; echo ---; {PARSER} || true"),
+        ] {
+            assert_eq!(observed_verification_kind(&command), None, "{command}");
+            for output in ["", THREE_PASSED] {
+                assert_eq!(
+                    observed_check_output(&command, output, ""),
+                    Pending,
+                    "{command}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn fallback_tests_credit_only_the_primary_check() {
