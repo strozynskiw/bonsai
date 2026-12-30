@@ -58,7 +58,7 @@ pub(super) fn render_settings(
                 Some(SettingsRow::Section { expanded, .. }) => {
                     format!("Enter to {}", if *expanded { "collapse" } else { "expand" })
                 }
-                _ => "←→ cycles the selected value".into(),
+                _ => "Left/Right cycles the selected value".into(),
             }
         };
         // Keep the selected setting's explanation intact on narrow screens.
@@ -69,12 +69,7 @@ pub(super) fn render_settings(
             } else {
                 hint
             }),
-            footer_hint_line(&[
-                ("↑↓", "move"),
-                ("←→", "cycle"),
-                ("Enter", "change"),
-                ("Esc", "close"),
-            ]),
+            footer_hint_line(SETTINGS_HINTS),
         ]
     } else {
         settings_footer(restart)

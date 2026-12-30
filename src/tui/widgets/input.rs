@@ -11,6 +11,7 @@ use crate::tui::event::Focus;
 use crate::tui::text_bounds;
 use crate::tui::theme;
 use crate::tui::view;
+use crate::tui::widgets::key_hints;
 
 pub(crate) const PROMPT_WIDTH: u16 = 3;
 const PROMPT: &str = " > ";
@@ -107,18 +108,23 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
         let popover =
             render_completion_popover(app, popover_area.width as usize, popover_area.height);
         f.render_widget(Clear, popover_area);
+        let hints = key_hints::text(
+            if crate::tui::completion::is_command_menu(app.input()) {
+                &[
+                    ("Enter", "run"),
+                    ("Up/Down", "move"),
+                    ("Type", "to search all commands"),
+                    ("Esc", "close"),
+                ]
+            } else {
+                &[("Up/Down", "move"), ("Esc", "close")]
+            },
+            usize::from(popover_area.width.saturating_sub(4)),
+        );
         let widget = Paragraph::new(popover)
             .block(
-                theme::frame(completion_popover_title(app, popover_area), false).title_bottom(
-                    Line::from(Span::styled(
-                        if crate::tui::completion::is_command_menu(app.input()) {
-                            " Type to search all commands  ↑↓ choose  Esc dismiss "
-                        } else {
-                            " ↑↓ choose  Esc dismiss "
-                        },
-                        theme::dim(),
-                    )),
-                ),
+                theme::frame(completion_popover_title(app, popover_area), false)
+                    .title_bottom(Line::styled(format!(" {hints} "), theme::dim())),
             )
             .style(theme::panel())
             .wrap(Wrap { trim: false });
@@ -594,7 +600,7 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
 
     let mut left = persona_spans(app);
     append_model_meta(&mut left, app);
-    let mut right = meta_hints(app);
+    let mut right = meta_hints(app, width);
     let idle = app.modal.is_none()
         && !app.task_state.is_busy()
         && app.modal_ui.hidden_question.is_none()
@@ -839,7 +845,8 @@ fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState, policy_width:
         ));
     }
 }
-fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
+fn meta_hints(app: &AppState, width: usize) -> Vec<Span<'static>> {
+    use crate::tui::keymap::bindings::KeyAction;
     // The modal owns Enter and Esc while it is open.
     if app.modal.is_some() {
         return Vec::new();
@@ -847,7 +854,8 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
     // Right: contextual key hints. Kept terse — the full list is `/keys`. The
     // Tab/Shift+Tab hints live on the main screen, so the default state here just
     // shows the running build; only the transient copy/completion states add keys.
-    let steer;
+    let keys = &app.resources.keys;
+    let (preview, edit, model, steer);
     // In Vim's insert mode the first Esc only leaves that mode.
     let esc = if app.focus == Focus::Input
         && app.composer.vim_mode() == Some(crate::tui::app::VimMode::Insert)
@@ -860,46 +868,52 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
     // A `!` draft waits for the current work; it is never queued.
     let queues = app.focus == Focus::Input && !shell_draft;
     let hints: Vec<(&str, &str)> = if app.has_copyable_selection() {
-        vec![("/copy", " row  "), ("Esc", " clear")]
+        vec![("/copy", "row"), ("Esc", "clear")]
     } else if matches!(app.task_state, crate::tui::event::TaskState::Running) {
         // Ctrl+C was the one way to stop a run with no on-screen hint.
-        let mut hints = vec![("Ctrl+C", " stop  ")];
+        let mut hints = vec![("Ctrl+C", "stop")];
         if queues {
-            hints.push(("Enter", " queue  "));
+            hints.push(("Enter", "queue"));
         }
         if app.focus == Focus::Input && !app.composer.chips.is_empty() {
-            hints.push(("F2", " preview  "));
+            preview = keys.label(KeyAction::PreviewPaste);
+            hints.push((&preview, "preview"));
         }
         if app.focus == Focus::Plan {
-            hints.push(("Esc", " input"));
+            hints.push(("Esc", "input"));
         }
         if matches!(app.focus, Focus::Input | Focus::Transcript)
             && app.last_queued_input().is_some()
         {
-            steer = format!(
-                " steer {} · interrupt & send",
-                app.queue.queued_inputs.len()
-            );
+            let count = app.queue.queued_inputs.len();
+            steer = if width >= 68 {
+                format!("steer {count} · interrupt & send")
+            } else {
+                format!("steer {count}")
+            };
             hints.push((esc, &steer));
         }
         hints
     } else if matches!(app.task_state, crate::tui::event::TaskState::Shell) {
         let mut hints = Vec::new();
         if matches!(app.focus, Focus::Input | Focus::Transcript) {
-            hints.push((esc, " stop command  "));
+            hints.push((esc, "stop command"));
         } else {
-            hints.push(("Ctrl+C", " stop command  "));
+            hints.push(("Ctrl+C", "stop command"));
         }
         if queues {
-            hints.push(("Enter", " queue"));
+            hints.push(("Enter", "queue"));
         }
         hints
     } else if shell_draft {
-        vec![("Enter", " run in shell")]
+        vec![("Enter", "run in shell")]
     } else if !app.composer.chips.is_empty() {
-        vec![("F2", " preview")]
+        preview = keys.label(KeyAction::PreviewPaste);
+        vec![(&preview, "preview")]
     } else if app.activity.rejected.is_some() {
-        vec![("F4", " edit & retry  "), ("F5", " model")]
+        edit = keys.label(KeyAction::EditRejected);
+        model = keys.label(KeyAction::ChooseModel);
+        vec![(&edit, "edit & retry"), (&model, "model")]
     } else if app.active_provider_needs_authorization() {
         // Leave the warning readable on short lines. Prefer an already
         // connected provider when one can be selected immediately.
@@ -919,18 +933,15 @@ fn meta_hints(app: &AppState) -> Vec<Span<'static>> {
         let Some(update) = app.notices.update.as_deref() else {
             return Vec::new();
         };
-        vec![("", update)]
+        return vec![Span::styled(update.to_owned(), theme::composer_meta())];
     };
-    let mut right = Vec::with_capacity(hints.len() * 2);
-    for (key, label) in hints {
-        right.push(Span::styled(
-            key.to_string(),
-            theme::composer_meta().add_modifier(Modifier::BOLD),
-        ));
-        right.push(Span::styled(label.to_string(), theme::composer_meta()));
-    }
-
-    right
+    key_hints::line(
+        &hints,
+        width,
+        theme::composer_meta().add_modifier(Modifier::BOLD),
+        theme::composer_meta(),
+    )
+    .spans
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -1188,6 +1199,36 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    #[test]
+    fn key_hints_keep_the_slash_menu_actions_whole_and_show_the_bound_preview_key() {
+        let mut app = crate::tui::test_utils::input_app_with_text("/");
+        app.recompute_completion();
+        for width in [40, 49, 140] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal
+                .draw(|frame| render(frame, Rect::new(0, 20, width, 4), Rect::default(), &app))
+                .unwrap();
+            let popup = (0..width)
+                .map(|x| terminal.backend().buffer()[(x, 19)].symbol())
+                .collect::<String>();
+            for hint in ["Enter run", "Up/Down move", "Esc close"] {
+                assert!(popup.contains(hint), "missing {hint} in {popup}");
+            }
+        }
+        app.composer.clear_content();
+        assert!(app.composer.insert_text_chip("large block"));
+        let (bindings, errors) = crate::tui::keymap::bindings::KeyBindings::from_config(
+            &"preview_paste = 'f11'".parse().unwrap(),
+        );
+        assert!(errors.is_empty());
+        app.resources.keys = bindings;
+        let text = line_text(&meta_line(&app, 40));
+        assert!(
+            text.contains("F11 preview") && !text.contains("F2 preview"),
+            "{text}"
+        );
     }
 
     #[test]

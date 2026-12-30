@@ -855,7 +855,7 @@ fn draft_review_pages_through_the_whole_draft_after_resize() {
         loop {
             let screen = buffer_text(&render_app_to_buffer(area, &app));
             assert!(
-                screen.contains("↑↓ scroll") && screen.contains("PgUp/PgDn"),
+                screen.contains("Up/Down scroll") && screen.contains("PgUp/PgDn"),
                 "{screen}"
             );
             assert!(

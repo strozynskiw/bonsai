@@ -170,6 +170,7 @@ mod tests {
             content_width,
             TranscriptRenderOptions {
                 project_root: std::path::Path::new(""),
+                restore_key: None,
                 selected: ItemSelection::None,
                 focused: false,
                 active_group_tool_selection: None,
@@ -326,6 +327,7 @@ mod tests {
             content_width,
             TranscriptRenderOptions {
                 project_root: std::path::Path::new(""),
+                restore_key: None,
                 selected: ItemSelection::None,
                 focused: false,
                 active_group_tool_selection: None,

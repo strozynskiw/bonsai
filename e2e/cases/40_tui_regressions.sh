@@ -59,7 +59,7 @@ tui_keys End
 expect "moving the selection reveals the choice" "> Sandbox and autonomy"
 resize_terminal 80 15
 expect "two-column setup keeps the final choice visible" "> Sandbox and autonomy"
-if wait_for "let roots take hold +Up/Down" 2; then
+if wait_for "let roots take hold +Enter continue +Up/Down move" 2; then
   _pass "tree caption stays clear of key hints"
 else
   _fail "tree caption collides with key hints"

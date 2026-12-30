@@ -2012,7 +2012,7 @@ fn changes_use_full_width_without_a_note_and_pan_from_the_hunk_header() {
             !view.contains("Why this change?") && !view.contains("No saved explanation"),
             "{view}"
         );
-        assert!(view.contains("←→ pan"), "{view}");
+        assert!(view.contains("Left/Right pan"), "{view}");
     }
     for _ in 0..22 {
         key(&mut app, KeyCode::Right);
@@ -2020,4 +2020,36 @@ fn changes_use_full_width_without_a_note_and_pan_from_the_hunk_header() {
     assert!(screen(&app, 40, 22).contains("tail"));
     key(&mut app, KeyCode::Char('v'));
     assert!(screen(&app, 120, 22).contains("After"));
+}
+
+#[test]
+fn key_hints_keep_the_pan_binding_and_click_targets_on_short_patch_rows() {
+    for reader in [false, true] {
+        let mut app = session();
+        app.modes.screen_reader_mode = reader;
+        app.reduce(Action::Open(Start::Changes).into());
+        for width in [40, 49, 80, 104, 140] {
+            let view = screen(&app, width, 22);
+            let line = view.lines().find(|line| line.contains("a Ask")).unwrap();
+            assert!(line.starts_with(" a Ask  r Fix  "), "{line:?}");
+            assert!(line.contains("Left/Right pan"), "{line}");
+            assert!(line.trim_end().ends_with("Esc back"), "{line}");
+        }
+    }
+}
+
+#[test]
+fn key_hints_keep_work_navigation_and_refresh_together() {
+    let mut app = session();
+    app.reduce(Action::Open(Start::Work).into());
+    for width in [80, 140] {
+        let view = screen(&app, width, 22);
+        let line = view
+            .lines()
+            .find(|line| line.contains("Tab section"))
+            .unwrap();
+        assert!(line.trim_start().starts_with("Enter open"), "{line}");
+        assert!(line.contains("F5 refresh"), "{line}");
+        assert!(line.trim_end().ends_with("Esc chat"), "{line}");
+    }
 }

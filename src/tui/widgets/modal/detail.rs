@@ -89,12 +89,19 @@ fn tool_detail_footer(
         format!("{}/{}", hits.current, hits.count)
     };
     use unicode_width::UnicodeWidthStr;
-    let hints = match width {
-        86.. => "  ↑↓ move  Enter next  Shift+Enter prev  Esc done",
-        54.. => "  ↑↓ move  Enter next  Esc done",
-        40.. => "  ↑↓ move  Esc done",
-        _ => "  Esc",
-    };
+    // Reserve room for the query, its caret and the hit count before adding keys.
+    let hints = crate::tui::widgets::key_hints::text(
+        &[
+            ("Enter", "next"),
+            ("Up/Down", "move"),
+            ("Shift+Enter", "prev"),
+            ("Esc", "done"),
+        ],
+        width.saturating_sub(
+            9 + count.width() + (find.filter.text.width() + 1).max(8).min(width / 2),
+        ),
+    );
+    let hints = format!("  {hints}");
     let field = crate::tui::widgets::text::filter_field(
         find.filter.parts(),
         width.saturating_sub(7 + count.len() + hints.width()),
@@ -1737,5 +1744,50 @@ pub(super) fn tool_status_color(status: ToolStatus) -> ratatui::style::Color {
         ToolStatus::Running => theme::palette().todo,
         ToolStatus::Succeeded => theme::palette().success,
         ToolStatus::Failed | ToolStatus::Interrupted => theme::palette().error,
+    }
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn tool_find_keeps_a_short_query_visible_before_optional_key_hints() {
+        let now = std::time::Instant::now();
+        let activity = ToolActivity {
+            id: "find-footer".into(),
+            name: "bash".into(),
+            arguments: r#"{"command":"sh check.sh"}"#.into(),
+            delegated_model: None,
+            tool_result: None,
+            status: ToolStatus::Succeeded,
+            result: Some("done".into()),
+            diff: None,
+            started_at: now,
+            finished_at: Some(now),
+            timing: Default::default(),
+        };
+        let mut app = AppState::new("codex", "test".into(), ".".into(), None);
+        let mut find = crate::tui::tool_find::ToolFind::default();
+        find.filter.insert("check.sh");
+        app.modal_ui.tool_find = Some(find);
+        for width in [40, 70, 114] {
+            let footer = tool_detail_footer(
+                &app,
+                &activity,
+                width,
+                &Matches {
+                    count: 1,
+                    current: 1,
+                    hit: None,
+                },
+            )
+            .to_string();
+            assert!(footer.contains("Find check.sh"), "{width}: {footer}");
+            assert!(footer.contains("1/1"), "{width}: {footer}");
+            assert!(footer.contains("Esc done"), "{width}: {footer}");
+            assert!(footer.width() <= width, "{width}: {footer}");
+        }
     }
 }

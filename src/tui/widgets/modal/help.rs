@@ -232,16 +232,13 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
         );
     }
 
-    let mut keys = footer_hint_line(COMMAND_HELP_HINTS);
-    if keys.width() > usize::from(footer.width) {
-        keys = footer_hint_line(&[("↑↓", "move"), ("Enter", "insert"), ("Esc", "close")]);
-    }
+    let keys = fit_footer_hint_line(COMMAND_HELP_HINTS, usize::from(footer.width));
     let mut tip = "Type to filter · Enter inserts into composer · /keys for shortcuts";
     if tip.chars().count() > usize::from(footer.width) {
         tip = "Type to filter · /keys shortcuts";
     }
     if !query.text.is_empty() {
-        tip = "←→ edit · Ctrl+U clear";
+        tip = "Left/Right edit · Ctrl+U clear";
     }
     f.render_widget(Paragraph::new(vec![keys, modal_subtitle(tip)]), footer);
 }
@@ -392,13 +389,13 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
                 Pair(A::DeleteToStart, A::DeleteToEnd),
                 "delete to the start / end of the line",
             ),
-            (Fixed("Shift+←/→"), "extend selection"),
+            (Fixed("Shift+Left/Right"), "extend selection"),
         ],
     ),
     (
         "Navigation",
         &[
-            (Fixed("↑ / ↓"), "move or scroll where available"),
+            (Fixed("Up/Down"), "move or scroll where available"),
             (
                 Fixed("Enter in sidebar"),
                 "open a link or return to an offscreen task",

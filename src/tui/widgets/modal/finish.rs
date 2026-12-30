@@ -58,7 +58,7 @@ const COMBINED_VERSIONS_HINTS: &[(&str, &str)] =
     &[("p", "project"), ("a", "agents"), ("Esc", "cancel")];
 const COMBINED_SETTLED_HINTS: &[(&str, &str)] = &[
     ("Enter", "apply to the combined result"),
-    ("↑↓", "change"),
+    ("Up/Down", "change"),
     ("Esc", "cancel"),
 ];
 const VERSIONS_HINTS: &[(&str, &str)] = &[
@@ -69,7 +69,7 @@ const VERSIONS_HINTS: &[(&str, &str)] = &[
 ];
 const SETTLED_HINTS: &[(&str, &str)] = &[
     ("Enter", "apply to this session's files"),
-    ("↑↓", "change"),
+    ("Up/Down", "change"),
     ("Esc", "cancel"),
 ];
 const PUBLISH_HINTS: &[(&str, &str)] = &[

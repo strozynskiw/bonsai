@@ -3318,6 +3318,11 @@ fn ctrl_c_pending_steer_preserves_work_added_after_escape() {
     let (sender, _rx) = mpsc::unbounded_channel();
     let mut tasks = TaskController::new(sender);
     let mut app = app();
+    let (keys, problems) = crate::tui::keymap::bindings::KeyBindings::from_config(
+        &"restore_message = 'f11'".parse().unwrap(),
+    );
+    assert!(problems.is_empty());
+    app.resources.keys = keys;
     let registry = ProviderRegistry::default_registry();
     let subagents = crate::subagent::SubagentRegistry::new();
     subagents.register("explore", "inspect", true);
@@ -3348,6 +3353,8 @@ fn ctrl_c_pending_steer_preserves_work_added_after_escape() {
         app.queue.queued_inputs.as_slice(),
         [QueuedInput { text, .. }] if text == "later"
     ));
+    let hint = &app.notices.session_toast.as_ref().unwrap().text;
+    assert!(hint.contains("F11") && !hint.contains("F3"), "{hint}");
 }
 
 #[tokio::test]

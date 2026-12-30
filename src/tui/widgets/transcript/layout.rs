@@ -46,6 +46,7 @@ use std::collections::HashMap;
 use super::markdown::rendered_line_width;
 use super::message::wrap_card_line;
 use super::*;
+use crate::tui::keymap::bindings::KeyAction;
 use crate::tui::transcript::ItemStamp;
 
 /// Interior-mutable cache handle stored on [`AppState`]. Interior mutability
@@ -83,6 +84,7 @@ struct Fingerprint {
     reduced_motion: bool,
     linear_output: bool,
     theme_generation: u64,
+    restore_key: Option<Shortcut>,
 }
 
 /// Per-item render inputs. Change-detection only — when a mismatch triggers a
@@ -483,6 +485,7 @@ fn ensure(state: &mut LayoutState, app: &AppState, width: usize) {
         reduced_motion: app.modes.reduced_motion,
         linear_output: app.modes.screen_reader_mode,
         theme_generation: theme::generation(),
+        restore_key: app.resources.keys.primary(KeyAction::RestoreMessage),
     };
     if state.fingerprint != Some(fingerprint) {
         state.fingerprint = Some(fingerprint);
@@ -640,6 +643,11 @@ fn render_item(
             width,
             TranscriptRenderOptions {
                 project_root: &app.workspace.project_root,
+                restore_key: if matches!(item, TranscriptItem::FollowUpMessage(_)) {
+                    app.resources.keys.primary(KeyAction::RestoreMessage)
+                } else {
+                    None
+                },
                 selected: item_selection_state(app, index, width),
                 focused: app.selection.transcript_focus == Some(index),
                 active_group_tool_selection: app.selection.group_tool.as_ref(),

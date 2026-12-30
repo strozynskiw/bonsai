@@ -247,33 +247,34 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     if let Some((button, text)) = task_jump(app, area) {
         let mut footer = vec![Span::styled(text, theme::label(theme::palette().todo))];
         if focused {
-            let links = if facts.is_empty() {
-                ""
-            } else if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max {
-                " End ↓ links "
-            } else {
-                " ↓ links "
-            };
-            let room = usize::from(area.width.saturating_sub(2 + button.width));
-            if links.width() <= room {
-                footer.push(Span::styled(links, theme::muted()));
+            let mut hints = Vec::new();
+            if !facts.is_empty() {
+                let key = if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max {
+                    "End then Down"
+                } else {
+                    "Down"
+                };
+                hints.push((key, "links"));
             }
-            let back = " Esc input ";
-            if links.width() + back.width() <= room {
-                footer.push(Span::styled(back, theme::muted()));
-            }
+            hints.push(("Esc", "input"));
+            let room = usize::from(area.width.saturating_sub(4 + button.width));
+            let hint = super::key_hints::text(&hints, room);
+            footer.push(Span::styled(format!(" {hint} "), theme::muted()));
         }
         frame = frame.title_bottom(Line::from(footer));
     } else if focused && !facts.is_empty() {
-        let hint = match selected.map(|i| facts[i].1) {
-            Some(Link::DraftNextStep) => " ↑↓ select  Enter draft  Esc input ",
-            Some(_) => " ↑↓ select  Enter open  Esc input ",
-            None if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max => {
-                " End then ↓ links  Esc input "
+        let hints: &[(&str, &str)] = match selected.map(|i| facts[i].1) {
+            Some(Link::DraftNextStep) => {
+                &[("Enter", "draft"), ("Up/Down", "move"), ("Esc", "input")]
             }
-            None => " ↓ links  Esc input ",
+            Some(_) => &[("Enter", "open"), ("Up/Down", "move"), ("Esc", "input")],
+            None if app.scroll.sidebar_scroll < app.scroll.sidebar_nav.max => {
+                &[("End then Down", "links"), ("Esc", "input")]
+            }
+            None => &[("Down", "links"), ("Esc", "input")],
         };
-        frame = frame.title_bottom(Line::styled(hint, theme::muted()));
+        let hint = super::key_hints::text(hints, usize::from(area.width.saturating_sub(4)));
+        frame = frame.title_bottom(Line::styled(format!(" {hint} "), theme::muted()));
     }
     let inner = frame.inner(area);
     let style = if focused {

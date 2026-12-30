@@ -4,6 +4,45 @@ use crate::tui::widgets::transcript::diff_card::diff_line;
 use crate::tui::widgets::transcript::tool_card::arg_summary_lines;
 
 #[test]
+fn key_hints_refresh_the_entire_restore_binding_in_both_transcript_views() {
+    use crate::protocol::{FollowUpMessage, FollowUpRecovery, FollowUpState};
+    use crate::tui::keymap::bindings::KeyBindings;
+
+    for linear in [false, true] {
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        app.modes.screen_reader_mode = linear;
+        app.transcript
+            .push(TranscriptItem::FollowUpMessage(FollowUpMessage {
+                run_id: "run".into(),
+                request_id: "request".into(),
+                text: "Follow up".into(),
+                images: vec![],
+                state: FollowUpState::Interrupted,
+                recovery: Some(FollowUpRecovery::Text),
+            }));
+        let draw = |app: &AppState, width| rendered_text(transcript_lines(app, width)).join("\n");
+        assert!(draw(&app, 120).contains("F3 restore latest"));
+        let (bindings, errors) =
+            KeyBindings::from_config(&"restore_message = 'f11'".parse().unwrap());
+        assert!(errors.is_empty());
+        app.resources.keys = bindings;
+        let wide = draw(&app, 120);
+        assert!(
+            wide.contains("F11 restore latest") && !wide.contains("F3 restore"),
+            "{wide}"
+        );
+        for width in [36, 45] {
+            let narrow = draw(&app, width);
+            assert!(narrow.contains("Not delivered"), "{narrow}");
+            assert!(
+                !narrow.contains("F11") || narrow.contains("F11 restore latest"),
+                "{narrow}"
+            );
+        }
+    }
+}
+
+#[test]
 fn completed_run_with_unconfirmed_files_keeps_evidence_on_separate_lines() {
     use crate::completion_report::{
         CompletionEvidenceSnapshot, CompletionFileChange, CompletionReport,

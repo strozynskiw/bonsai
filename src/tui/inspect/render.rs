@@ -5,7 +5,7 @@ use crate::tui::{
     app::AppState,
     theme, view,
     widgets::{
-        command, input,
+        command, input, key_hints,
         text::{path_suffix, wrap_text},
     },
 };
@@ -777,7 +777,7 @@ fn main_panel(
                 "Type to search messages, patches and tool output."
             }
             View::Files if state.data.files.is_empty() => "No recorded edits in this session.",
-            _ if state.page.column > 0 => "Use ← to return to the start.",
+            _ if state.page.column > 0 => "Use Left to return to the start.",
             _ => "No matches. Ctrl+U to clear.",
         };
         lines.extend(wrap_text(hint, width).into_iter().map(Line::from));
@@ -1011,78 +1011,142 @@ pub(super) fn task_hint(state: &Inspection, app: &AppState) -> Option<&'static s
     })
 }
 
-fn hints(state: &Inspection, width: u16, app: &AppState) -> &'static str {
-    if state.page.intent.is_some() {
-        return if !super::can_insert(app) {
-            "Esc back  ^Y copy  Draft protected"
+fn hints(state: &Inspection, width: u16, app: &AppState) -> String {
+    // Match the fixed hit targets for task drafts and patch comments in mouse().
+    let task = task_hint(state, app);
+    let mut prefix = match task {
+        Some(label) => format!(" {label}  "),
+        None if state.patch() && state.can_comment() && state.page.intent.is_none() => {
+            " a Ask  r Fix  ".into()
+        }
+        None => " ".into(),
+    };
+    let room = usize::from(width).saturating_sub(prefix.len());
+    let pairs: &[(&str, &str)] = if state.page.intent.is_some() {
+        if !super::can_insert(app) {
+            &[("Ctrl+Y", "copy"), ("Draft", "protected"), ("Esc", "back")]
         } else if width < 68 {
-            "Enter draft  Tab Ask/Fix  Esc back"
+            &[("Enter", "draft"), ("Tab", "Ask/Fix"), ("Esc", "back")]
         } else {
-            "Enter draft in chat  Tab switch Ask/Fix  Ctrl+Y copy  Esc back"
-        };
-    }
-    if let View::Read(doc) = state.page.view {
-        if state.data.docs[doc].kind == Kind::Job {
-            return "Esc back  Home details  End latest";
+            &[
+                ("Enter", "draft in chat"),
+                ("Tab", "switch Ask/Fix"),
+                ("Ctrl+Y", "copy"),
+                ("Esc", "back"),
+            ]
         }
-        if state.data.workspace == Some(doc) {
-            return "Esc work  g refresh  ↑↓ move  ←→ pan";
-        }
-        if state.data.comparisons.contains_key(&doc) {
-            return if state.data.check_outputs.contains_key(&doc) {
-                "Esc back  b compare inputs  o output"
-            } else {
-                "Esc back  b compare inputs  ←→ pan"
-            };
-        }
-        if state.data.check_outputs.contains_key(&doc) {
-            return "Esc back  o output  ↑↓ move  ←→ pan";
-        }
-    }
-    if state.patch() && !state.can_comment() {
-        return "Esc back  f files  ←→ pan";
-    }
-    if width < 68 {
-        return match state.page.view {
-            View::Find if width >= 48 => "Esc  ←→ edit  Enter open  F5 refresh  ^U clear",
-            View::Find => "Esc  ←→ edit  Enter open  F5 refresh",
-            View::Files => "Esc  ←→ edit  Enter open  ^U clear",
-            View::Work => "Esc  Tab  Enter  f files  g Git  F5 ↻",
-            View::Ask(_) if super::can_insert(app) => "Esc back  i insert draft  c copy",
-            View::Ask(_) => "Esc back  c copy  Draft protected",
+    } else {
+        match state.page.view {
+            View::Find => &[
+                ("Enter", "open"),
+                ("Up/Down", "move"),
+                ("Left/Right", "edit"),
+                ("Ctrl+U", "clear"),
+                ("F5", "refresh"),
+                ("Esc", "back"),
+            ],
+            View::Files => &[
+                ("Enter", "open"),
+                ("Up/Down", "move"),
+                ("Left/Right", "edit"),
+                ("Ctrl+U", "clear"),
+                ("Esc", "back"),
+            ],
+            View::Work => &[
+                ("Enter", "open"),
+                ("Tab", "section"),
+                ("f", "files"),
+                ("g", "Git"),
+                ("F5", "refresh"),
+                ("Esc", "chat"),
+            ],
+            View::Ask(_) if super::can_insert(app) => &[
+                ("i", "insert draft"),
+                ("c", "copy"),
+                ("Left/Right", "pan"),
+                ("Esc", "back"),
+            ],
+            View::Ask(_) if width >= 56 => &[
+                ("c", "copy"),
+                ("Left/Right", "pan"),
+                ("Draft", "protected"),
+                ("Esc", "back"),
+            ],
+            View::Ask(_) => &[("c", "copy"), ("Draft", "protected"), ("Esc", "back")],
             View::Why(_) if state.current().is_some_and(|doc| doc.hunks.is_empty()) => {
-                "Esc patch  ↑↓ scroll"
+                &[("Up/Down", "scroll"), ("Esc", "patch")]
             }
-            View::Why(_) => "Esc patch  q question  s request",
-            View::Read(_) if state.patch() && width < 56 => {
-                "a Ask  r Fix  ←→ pan  f files  Esc back"
+            View::Why(_) => &[
+                ("q", "question"),
+                ("s", "request"),
+                ("Up/Down", "scroll"),
+                ("Esc", "patch"),
+            ],
+            View::Read(_) if task.is_some() => {
+                &[("c", "copy"), ("Left/Right", "pan"), ("Esc", "back")]
             }
-            View::Read(_) if state.patch() => "a Ask  r Fix  ←→ pan  [] change  f files  Esc back",
-            View::Read(_) => "Esc back  ↑↓ line  ←→ pan  c copy",
-        };
-    }
-    match state.page.view {
-        View::Find => "Esc back  ↑↓ select  ←→ edit  Enter open  Ctrl+U clear  F5 refresh",
-        View::Files => "Esc back  ↑↓ select  ←→ edit  Enter open  Ctrl+U clear",
-        View::Work => "Esc chat  Tab section  Enter open  f files  g Git  F5 refresh",
-        View::Ask(_) if super::can_insert(app) => "Esc back   i insert draft   c copy   ←→ pan",
-        View::Ask(_) => "Esc back   c copy   ←→ pan   Draft protected",
-        View::Why(_) if state.current().is_some_and(|doc| doc.hunks.is_empty()) => {
-            "Esc patch   ↑↓ scroll"
-        }
-        View::Why(_) => "Esc patch   q prepare question   s request   ↑↓ scroll",
-        View::Read(_) if state.patch() && width >= 104 && !app.modes.screen_reader_mode => {
-            if state.split {
-                "a Ask  r Fix  Enter comment  v unified  Tab side  w why  [] change  f files  ←→ pan  c copy  Esc back"
-            } else {
-                "a Ask  r Fix  Enter comment  v split  w why  [] change  f files  ↑↓ line  ←→ pan  c copy  Esc back"
+            View::Read(doc) if state.data.docs[doc].kind == Kind::Job => {
+                &[("Home", "details"), ("End", "latest"), ("Esc", "back")]
             }
+            View::Read(doc) if state.data.workspace == Some(doc) => &[
+                ("g", "refresh"),
+                ("Up/Down", "move"),
+                ("Left/Right", "pan"),
+                ("Esc", "work"),
+            ],
+            View::Read(doc) if state.data.comparisons.contains_key(&doc) => {
+                if state.data.check_outputs.contains_key(&doc) {
+                    &[("b", "compare inputs"), ("o", "output"), ("Esc", "back")]
+                } else {
+                    &[
+                        ("b", "compare inputs"),
+                        ("Left/Right", "pan"),
+                        ("Esc", "back"),
+                    ]
+                }
+            }
+            View::Read(doc) if state.data.check_outputs.contains_key(&doc) => &[
+                ("o", "output"),
+                ("Up/Down", "move"),
+                ("Left/Right", "pan"),
+                ("Esc", "back"),
+            ],
+            View::Read(_) if state.patch() && !state.can_comment() => {
+                &[("f", "files"), ("Left/Right", "pan"), ("Esc", "back")]
+            }
+            View::Read(_) if state.patch() && width >= 104 && !app.modes.screen_reader_mode => &[
+                ("Enter", "comment"),
+                if state.split {
+                    ("Tab", "side")
+                } else {
+                    ("Up/Down", "move")
+                },
+                ("Left/Right", "pan"),
+                ("v", if state.split { "unified" } else { "split" }),
+                ("w", "why"),
+                ("[]", "change"),
+                ("f", "files"),
+                ("c", "copy"),
+                ("Esc", "back"),
+            ],
+            View::Read(_) if state.patch() => &[
+                ("Left/Right", "pan"),
+                ("[]", "change"),
+                ("f", "files"),
+                ("w", "why"),
+                ("c", "copy"),
+                ("Esc", "back"),
+            ],
+            View::Read(_) => &[
+                ("Up/Down", "move"),
+                ("Left/Right", "pan"),
+                ("c", "copy"),
+                ("Esc", "back"),
+            ],
         }
-        View::Read(_) if state.patch() => {
-            "a Ask  r Fix  w why  [] change  f files  ←→ pan  c copy  Esc back"
-        }
-        View::Read(_) => "Esc back   ↑↓ line   ←→ pan   c copy",
-    }
+    };
+    prefix.push_str(&key_hints::text(pairs, room));
+    prefix
 }
 
 pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspection) {
@@ -1146,16 +1210,7 @@ pub(crate) fn render(f: &mut Frame, area: Rect, app: &AppState, state: &Inspecti
         );
     }
     let hints = Line::styled(
-        if let Some(label) = task_hint(state, app) {
-            let rest = match state.page.view {
-                View::Work if area.width >= 76 => hints(state, area.width, app),
-                View::Work => "Esc  Tab  Enter  f  g  F5",
-                _ => "Esc back  c copy  ←→ pan",
-            };
-            format!(" {label}  {rest}")
-        } else {
-            format!(" {}", hints(state, area.width, app))
-        },
+        hints(state, area.width, app),
         theme::body(theme::palette().path),
     );
     f.render_widget(Paragraph::new(hints), row(area.bottom() - 2));

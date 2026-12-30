@@ -130,37 +130,34 @@ fn render_compact_picker(
     } else {
         "Type to filter"
     };
-    let navigation = if extra_price.is_some() && (34..49).contains(&width) {
-        footer_hint_line(&[
-            ("Tab", "pane"),
-            ("↑↓", "move"),
-            ("Enter", "pick"),
-            ("Esc", ""),
-        ])
-    } else if width >= 49 {
-        footer_hint_line(&[
-            ("←→/Tab", "pane"),
-            ("↑↓", "move"),
-            ("Enter", "select"),
-            ("Esc", "cancel"),
-        ])
-    } else {
-        footer_hint_line(&[("Tab", "pane"), ("↑↓", "move"), ("Esc", "cancel")])
-    };
+    // On the narrowest screens put the primary action on the previous row.
+    // Preserve the price there whenever it needed a line of its own.
+    let split = width < 45 && layout.footer.height >= 2;
     let mut lines = Vec::new();
     if layout.footer.height >= 3 {
         lines.push(modal_subtitle(truncate_ascii(&info, width)));
     }
     if layout.footer.height >= 2 {
-        lines.push(if let Some(price) = extra_price {
-            footer_hint_line(&[(&price, ""), (tip, "")])
-        } else if width < 49 {
-            footer_hint_line(&[(tip, ""), ("Enter", "select")])
-        } else {
-            footer_hint_line(&[(tip, "")])
-        });
+        let mut details = Vec::new();
+        if split {
+            details.push(("Enter", "select"));
+        }
+        if let Some(price) = &extra_price {
+            details.push((price.as_str(), ""));
+        }
+        details.push((tip, ""));
+        lines.push(fit_footer_hint_line(&details, width));
     }
-    lines.push(navigation);
+    let navigation = [
+        ("Enter", "select"),
+        ("Up/Down", "move"),
+        (if width < 56 { "Tab" } else { "Left/Right/Tab" }, "pane"),
+        ("Esc", "cancel"),
+    ];
+    lines.push(fit_footer_hint_line(
+        &navigation[usize::from(split)..],
+        width,
+    ));
     f.render_widget(Paragraph::new(lines).style(theme::panel()), layout.footer);
 }
 
@@ -482,25 +479,7 @@ fn render_model_footer(
         .unwrap_or_default();
     // Only the active pane assigns shortcuts with a bare letter, so the cue belongs to
     // that pane rather than to a row the Reasoning list has to reserve.
-    let mut hints = footer_hint_line(model_picker_hints(picker.active_pane));
-    // The hint row never wraps, so the Reasoning-only cue is what yields when it would
-    // push `Esc` past the footer's edge.
-    if hints.width() > footer_width {
-        hints = footer_hint_line(&[
-            ("←→/Tab", "pane"),
-            ("↑↓", "move"),
-            ("Enter", "select"),
-            (
-                "letter",
-                match picker.active_pane {
-                    ModelPickerPane::Reasoning => "assign shortcut",
-                    ModelPickerPane::Size => "your own size",
-                    ModelPickerPane::Provider | ModelPickerPane::Model => "filter",
-                },
-            ),
-            ("Esc", "cancel"),
-        ]);
-    }
+    let hints = fit_footer_hint_line(model_picker_hints(picker.active_pane), footer_width);
     let mut footer_lines = if layout.help {
         model_picker_help_lines()
     } else {

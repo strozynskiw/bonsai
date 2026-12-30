@@ -128,7 +128,7 @@ fn step_fits(lines: &[Line<'static>], width: u16, height: u16) -> bool {
         .iter()
         .map(|line| hang_wrap(line.clone(), width).len())
         .sum::<usize>();
-    rows + wrap_hint_pairs(hints, width).len() <= usize::from(height)
+    rows + action_rows(hints, width).len() <= usize::from(height)
 }
 
 /// Keep all three alternatives stationary. When there is no useful second
@@ -205,7 +205,7 @@ fn render_step(f: &mut Frame, inner: Rect, mut lines: Vec<Line<'static>>, center
         return;
     };
     let width = usize::from(inner.width.max(1));
-    let hint_rows = wrap_hint_pairs(&hints, width);
+    let hint_rows = action_rows(&hints, width);
     let mut rows = Vec::new();
     let mut selected_rows = None;
     for line in lines {
@@ -277,31 +277,6 @@ fn hang_wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
             Line::from(spans).style(line.style)
         })
         .collect()
-}
-
-/// Packs `footer_hint_line` key/label pairs into rows, breaking only between
-/// pairs so a key never lands on a different row from its action.
-fn wrap_hint_pairs(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    let mut current: Vec<Span<'static>> = Vec::new();
-    let mut used = 0;
-    for pair in line.spans.chunks(2) {
-        let pair_width: usize = pair.iter().map(Span::width).sum();
-        let trimmed = pair_width
-            - pair.last().map_or(0, |label| {
-                label.content.len() - label.content.trim_end().len()
-            });
-        if used > 0 && used + trimmed > width {
-            rows.push(Line::from(std::mem::take(&mut current)));
-            used = 0;
-        }
-        current.extend(pair.iter().cloned());
-        used += pair_width;
-    }
-    if !current.is_empty() {
-        rows.push(Line::from(current));
-    }
-    rows
 }
 
 /// One quiet line of bonsai wisdom per step, matched to what the step does:
@@ -586,6 +561,27 @@ mod tests {
     }
 
     #[test]
+    fn key_hints_match_on_both_setup_steps_even_on_narrow_screens() {
+        let mut app = AppState::new("codex", "test".into(), ".".into(), None);
+        for reader in [false, true] {
+            app.modes.screen_reader_mode = reader;
+            for width in [40, 49, 140] {
+                for step in [FirstRunStep::Provider, FirstRunStep::Safety] {
+                    let text = rendered_for(&app, step, 0, width, 34);
+                    let positions = ["Enter continue", "Up/Down move", "Esc later"].map(|pair| {
+                        text.find(pair)
+                            .unwrap_or_else(|| panic!("missing {pair}: {text}"))
+                    });
+                    assert!(positions.is_sorted(), "{text}");
+                    if step == FirstRunStep::Provider {
+                        assert!(text.contains("S skip setup"), "{text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn screen_reader_setup_omits_decorative_tree() {
         let mut app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
         app.modes.screen_reader_mode = true;
@@ -728,7 +724,7 @@ mod tests {
             let separated = frame.lines().any(|row| {
                 row.split_once("let roots take hold")
                     .is_some_and(|(_, rest)| {
-                        rest.starts_with("  ") && rest.trim_start().starts_with("Up/Down")
+                        rest.starts_with("  ") && rest.trim_start().starts_with("Enter continue")
                     })
             });
             assert!(separated, "leave a gap before the key hints\n{frame}");

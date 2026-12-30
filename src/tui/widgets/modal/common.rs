@@ -1077,7 +1077,7 @@ pub(super) fn render_actions(f: &mut Frame, area: Rect, lines: &[Line<'static>])
     );
 }
 
-fn action_rows(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+pub(super) fn action_rows(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     if line.width() <= width {
         return vec![line.clone()];
     }
@@ -1095,12 +1095,7 @@ fn action_rows(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     let mut result = Vec::new();
     let mut current = Line::default();
     for pair in line.spans.as_chunks::<2>().0 {
-        let key = match pair[0].content.as_ref() {
-            "Up/Down" | "↑/↓" => "↑↓",
-            "Left/Right" => "←→",
-            "Left/Right/Tab" => "←→/Tab",
-            s => s,
-        };
+        let key = pair[0].content.as_ref();
         let label = pair[1].content.trim_end();
         let size = unicode_width::UnicodeWidthStr::width(key)
             + unicode_width::UnicodeWidthStr::width(label);
@@ -1337,16 +1332,16 @@ pub(super) fn scrollable_modal_max_scroll(
 /// `Enter select  Esc close`. Every modal footer should render through this so
 /// the hint chrome cannot drift between modals.
 pub(super) fn footer_hint_line(pairs: &[(&str, &str)]) -> Line<'static> {
-    let mut spans = Vec::with_capacity(pairs.len() * 2);
-    for (index, (key, label)) in pairs.iter().enumerate() {
-        spans.push(Span::styled(
-            key.to_string(),
-            theme::label(theme::palette().tool),
-        ));
-        let separator = if index + 1 < pairs.len() { "  " } else { "" };
-        spans.push(Span::styled(format!(" {label}{separator}"), theme::dim()));
-    }
-    Line::from(spans)
+    fit_footer_hint_line(pairs, usize::MAX)
+}
+
+pub(super) fn fit_footer_hint_line(pairs: &[(&str, &str)], width: usize) -> Line<'static> {
+    crate::tui::widgets::key_hints::line(
+        pairs,
+        width,
+        theme::label(theme::palette().tool),
+        theme::dim(),
+    )
 }
 
 /// The confirm/cancel hint pair every yes/no popup shares, so the wording and the
@@ -2012,6 +2007,30 @@ mod tests {
         // Two such lines wrap to 6 rows; 6 - 3 = 3.
         let long = vec![Line::from("x".repeat(25)), Line::from("y".repeat(25))];
         assert_eq!(detail_max_scroll(inner, &long), 3);
+    }
+
+    #[test]
+    fn key_hints_prioritize_the_action_and_wrap_only_between_bindings() {
+        let line = footer_hint_line(&[
+            ("Esc", "close"),
+            ("Type", "filter"),
+            ("Up/Down", "move"),
+            ("Enter", "open"),
+        ]);
+        assert_eq!(
+            line.to_string(),
+            "Enter open  Up/Down move  Type filter  Esc close"
+        );
+        for width in [34, 40, 49] {
+            let rows = action_rows(&line, width);
+            assert!(rows.iter().all(|row| row.width() <= width));
+            for hint in ["Enter open", "Up/Down move", "Type filter", "Esc close"] {
+                assert!(
+                    rows.iter().any(|row| row.to_string().contains(hint)),
+                    "{hint}: {rows:?}"
+                );
+            }
+        }
     }
 
     #[test]

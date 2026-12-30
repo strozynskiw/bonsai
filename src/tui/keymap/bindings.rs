@@ -415,11 +415,15 @@ impl KeyBindings {
             .map_or(&[], |spec| self.shortcuts(spec))
     }
 
+    /// The main shortcut without allocating its display text.
+    pub(crate) fn primary(&self, action: KeyAction) -> Option<Shortcut> {
+        self.of(action).first().copied()
+    }
+
     /// The main shortcut of `action`, for a hint.
     pub(crate) fn label(&self, action: KeyAction) -> String {
-        self.of(action)
-            .first()
-            .map(ToString::to_string)
+        self.primary(action)
+            .map(|key| key.to_string())
             .unwrap_or_default()
     }
 

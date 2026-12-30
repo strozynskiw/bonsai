@@ -2188,6 +2188,7 @@ fn batch_card_identifies_the_tasks_once_without_guessing_worker_progress() {
         {
             let options = TranscriptRenderOptions {
                 project_root: std::path::Path::new(""),
+                restore_key: None,
                 selected: ItemSelection::None,
                 focused: false,
                 active_group_tool_selection: None,
@@ -2317,6 +2318,7 @@ fn delegated_agent_model_renders_in_nested_collapsed_and_linear_rows() {
     let item = TranscriptItem::ExecutionGroup(execution_group(1, now, vec![activity], Some(now)));
     let options = |serenity_mode, linear_output| TranscriptRenderOptions {
         project_root: std::path::Path::new(""),
+        restore_key: None,
         selected: ItemSelection::None,
         focused: false,
         active_group_tool_selection: None,

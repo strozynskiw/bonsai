@@ -436,6 +436,7 @@ fn finished_tool_ignores_pending_permission() {
     let item = TranscriptItem::ToolActivity(finished_tool("t"));
     let options = |permission_command| TranscriptRenderOptions {
         project_root: std::path::Path::new(""),
+        restore_key: None,
         selected: ItemSelection::None,
         focused: false,
         active_group_tool_selection: None,

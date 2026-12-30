@@ -458,6 +458,13 @@ Files changed this way are yours: they do not start checks or self-review, and
 
 ## Keybindings
 
+Read a keyboard legend from the main action through movement and other
+shortcuts to Esc. For example, open the slash menu with `/` and use
+`Up/Down` to move. The arrow names are the same in screen reader mode.
+A narrow footer may omit secondary actions. Use `/keys` for the full list.
+The paste preview and unsent message hints follow `preview_paste` and
+`restore_message` in `[keys]`.
+
 These are the defaults. You can change most of them in
 [`[keys]`](configuration.md#keyboard-shortcuts). The essentials:
 

@@ -52,7 +52,12 @@ pub(super) fn render_transcript_item(
     };
     match item {
         TranscriptItem::FollowUpMessage(message) => user(
-            &format!("❯ you · {}", follow_up_label(message)),
+            &follow_up_title(
+                "❯ you",
+                message,
+                options.restore_key,
+                width.saturating_sub(4),
+            ),
             &crate::protocol::image_message_text(&message.text, &message.images),
         ),
         TranscriptItem::UserImageMessage { text, images } => {
@@ -206,15 +211,30 @@ fn closed_fence_length(lines: &[&str]) -> Option<usize> {
     Some(closing + 2)
 }
 
-fn follow_up_label(message: &crate::protocol::FollowUpMessage) -> &'static str {
-    let state = message.state;
+fn follow_up_title(
+    sender: &str,
+    message: &crate::protocol::FollowUpMessage,
+    restore_key: Option<Shortcut>,
+    width: usize,
+) -> String {
     if message.recovery == Some(crate::protocol::FollowUpRecovery::Resent) {
-        "Not delivered in original run · resent"
-    } else if state == crate::protocol::FollowUpState::Interrupted {
-        "Not delivered (run ended) · F3 restore latest"
-    } else {
-        state.label()
+        return format!("{sender} · Not delivered in original run · resent");
     }
+    let mut title = format!("{sender} · {}", message.state.label());
+    if message.state == crate::protocol::FollowUpState::Interrupted {
+        // The title has a single row. Keep the delivery status intact before
+        // making room for the speaker and the complete recovery shortcut.
+        if title.width() > width {
+            return message.state.label().to_owned();
+        }
+        if let Some(key) = restore_key {
+            let hint = format!(" · {key} restore latest");
+            if title.width() + hint.width() <= width {
+                title.push_str(&hint);
+            }
+        }
+    }
+    title
 }
 
 fn assistant_card(
@@ -448,7 +468,7 @@ fn render_linear_transcript_item(
             options,
         ),
         TranscriptItem::FollowUpMessage(message) => linear_user_block(
-            &format!("You · {}", follow_up_label(message)),
+            &follow_up_title("You", message, options.restore_key, width.saturating_sub(1)),
             &crate::protocol::image_message_text(&message.text, &message.images),
             width,
             options,

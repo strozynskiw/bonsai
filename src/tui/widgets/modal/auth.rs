@@ -97,11 +97,7 @@ fn render_origin_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provi
         .unwrap_or("Default");
     let masked_api_key = "*".repeat(form.api_key_input.chars().count());
     let fields = [
-        (
-            ProviderAuthField::Origin,
-            "Origin",
-            format!("{origin}  ←/→"),
-        ),
+        (ProviderAuthField::Origin, "Origin", origin.to_string()),
         (ProviderAuthField::ApiKey, "API key", masked_api_key),
     ];
     let form_fields = fields

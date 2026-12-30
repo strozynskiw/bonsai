@@ -11,6 +11,7 @@ use crate::tui::app::{
     TranscriptItem, TranscriptPosition,
 };
 use crate::tui::event::{CommandOutputKind, Focus, View};
+use crate::tui::keymap::bindings::Shortcut;
 use crate::tui::theme;
 
 const QUEUED_CANCEL_LABEL: &str = "Del";
@@ -18,6 +19,7 @@ const QUEUED_CANCEL_LABEL: &str = "Del";
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TranscriptRenderOptions<'a> {
     project_root: &'a std::path::Path,
+    restore_key: Option<Shortcut>,
     selected: ItemSelection,
     focused: bool,
     active_group_tool_selection: Option<&'a InlineToolSelection>,

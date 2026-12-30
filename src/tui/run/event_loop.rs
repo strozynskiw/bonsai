@@ -887,11 +887,15 @@ fn handle_ctrl_c(
         action @ (CtrlCAction::CancelRun | CtrlCAction::CancelShell) => {
             let queued_ids = app.queued_input_ids();
             if !queued_ids.is_empty() {
+                let restore = app
+                    .resources
+                    .keys
+                    .label(crate::tui::keymap::bindings::KeyAction::RestoreMessage);
                 push_command_message(
                     app,
                     CommandOutputKind::Status,
                     &format!(
-                        "{} unsent · F3 to restore the latest available draft.",
+                        "{} unsent · {restore} to restore the latest available draft.",
                         queued_ids.len()
                     ),
                 );
@@ -915,9 +919,13 @@ fn handle_ctrl_c(
             tasks.cancel();
             if let Some(last) = pending_steer {
                 app.interrupt_queued_prefix(last + 1);
-                app.set_session_toast(
-                    "Steering cancelled. Press F3 to restore the latest unsent draft.",
-                );
+                let restore = app
+                    .resources
+                    .keys
+                    .label(crate::tui::keymap::bindings::KeyAction::RestoreMessage);
+                app.set_session_toast(format!(
+                    "Steering cancelled. Press {restore} to restore the latest unsent draft."
+                ));
             }
             if has_running_subagents && let Some(runner) = runner {
                 runner.cancel_all_running();

@@ -14,7 +14,7 @@ pub(super) const SAVED_SEARCH: &[(&str, &str)] = &[("Enter", "search"), ("Esc", 
 /// Yes/no popups: the confirm pair every one of them draws.
 pub(super) const YES_NO: &[(&str, &str)] = &[("Enter/Y", "confirm"), ("Esc/N", "cancel")];
 
-pub(super) const CONFIRM_SCROLL: &[(&str, &str)] = &[("↑↓", "scroll"), ("PgUp/PgDn", "page")];
+pub(super) const CONFIRM_SCROLL: &[(&str, &str)] = &[("Up/Down", "scroll"), ("PgUp/PgDn", "page")];
 
 /// The MCP manager's keys, shared by the renderer and the height it measures.
 pub(super) const MCP_HINTS: &[(&str, &str)] = &[
@@ -50,20 +50,17 @@ pub(super) fn memory_hints(empty: bool) -> &'static [(&'static str, &'static str
 }
 
 /// The onboarding wizard's keys.
-const ONBOARDING_HINTS: &[(&str, &str)] = &[
-    ("Up/Down", "choose"),
-    ("Enter", "continue"),
-    ("Esc", "later"),
-];
+const ONBOARDING_HINTS: &[(&str, &str)] =
+    &[("Up/Down", "move"), ("Enter", "continue"), ("Esc", "later")];
 const ONBOARDING_START_HINTS: &[(&str, &str)] = &[
-    ("↑/↓", "choose"),
-    ("Enter", "next"),
+    ("Up/Down", "move"),
+    ("Enter", "continue"),
     ("S", "skip setup"),
     ("Esc", "later"),
 ];
 #[cfg(unix)]
 pub(super) const REWIND_HINTS: &[(&str, &str)] = &[
-    ("↑/↓", "choose"),
+    ("Up/Down", "move"),
     ("c", "code"),
     ("v", "conversation"),
     ("Enter", "both"),
@@ -71,7 +68,7 @@ pub(super) const REWIND_HINTS: &[(&str, &str)] = &[
 ];
 #[cfg(unix)]
 pub(super) const FORK_HINTS: &[(&str, &str)] = &[
-    ("↑/↓", "choose"),
+    ("Up/Down", "move"),
     ("Enter", "create fork"),
     ("Esc", "cancel"),
 ];
@@ -276,7 +273,7 @@ pub(super) const API_KEY_PLAIN: &[(&str, &str)] = &[
 ];
 pub(super) const API_KEY_ORIGIN: &[(&str, &str)] = &[
     ("Tab", "field"),
-    ("←/→", "origin"),
+    ("Left/Right", "origin"),
     ("Ctrl+P", "storage"),
     ("Enter", "submit"),
     ("Esc", "cancel"),
@@ -304,12 +301,16 @@ pub(super) fn history_hints(
     if state.confirming {
         &[("y", "delete permanently"), ("Esc", "cancel")]
     } else if state.project.is_some() {
-        &[("↑/↓", "move"), ("Del/d", "delete"), ("Esc", "projects")]
+        &[
+            ("Up/Down", "move"),
+            ("Del/d", "delete"),
+            ("Esc", "projects"),
+        ]
     } else if state.projects.is_empty() {
         &[("Esc", "back"), ("q", "close")]
     } else {
         &[
-            ("↑/↓", "move"),
+            ("Up/Down", "move"),
             ("Enter", "sessions"),
             ("Del/d", "delete"),
             ("Esc", "back"),
@@ -323,7 +324,7 @@ pub(super) fn session_picker_hints(
     if picker.editing() {
         &[
             ("Type", "title, model or #ID"),
-            ("←→", "edit"),
+            ("Left/Right", "edit"),
             ("Ctrl+U", "clear"),
             ("Enter", "apply"),
             ("Esc", "cancel"),
@@ -334,7 +335,7 @@ pub(super) fn session_picker_hints(
             ("Tab", "recent"),
             ("a", "restore"),
             ("Enter", "Restore & resume"),
-            ("↑/↓", "move"),
+            ("Up/Down", "move"),
             ("PgUp/PgDn", "page"),
             ("p", "projects"),
             ("d", "delete"),
@@ -346,7 +347,7 @@ pub(super) fn session_picker_hints(
             ("Tab", "archived"),
             ("a", "archive"),
             ("Enter", "resume"),
-            ("↑/↓", "move"),
+            ("Up/Down", "move"),
             ("PgUp/PgDn", "page"),
             ("p", "projects"),
             ("d", "delete"),
@@ -355,7 +356,7 @@ pub(super) fn session_picker_hints(
     }
 }
 pub(super) const PROMPT_HISTORY_HINTS: &[(&str, &str)] =
-    &[("↑↓", "move"), ("Enter", "insert"), ("Esc", "close")];
+    &[("Up/Down", "move"), ("Enter", "insert"), ("Esc", "close")];
 
 pub(super) const PLAN_PICKER_HINTS: &[(&str, &str)] = &[
     ("Type", "search"),
@@ -505,14 +506,14 @@ pub(super) fn tool_hints(
 }
 
 const TOOL_HINTS: &[(&str, &str)] = &[
-    ("↑↓", "scroll"),
+    ("Up/Down", "scroll"),
     ("F7", "find"),
     ("d-click", "copy word"),
     ("Esc", "close"),
 ];
 /// The same, plus the diff shortcut a tool card offers when it has a diff.
 pub(super) const SCROLL_DIFF_COPY: &[(&str, &str)] = &[
-    ("↑↓", "scroll"),
+    ("Up/Down", "scroll"),
     ("F7", "find"),
     ("d", "diff"),
     ("d-click", "copy word"),
@@ -666,9 +667,11 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
         DetailModal::SavedSearch(_) => SAVED_SEARCH,
         DetailModal::Inspect(_) => &[("Esc", "back")],
         DetailModal::BlockDetail { .. } | DetailModal::DiffPreview { .. } => SCROLL_COPY,
-        DetailModal::PlanFindingDetail { .. } => {
-            &[("←/→", "finding"), ("Up/Down", "scroll"), ("Esc", "close")]
-        }
+        DetailModal::PlanFindingDetail { .. } => &[
+            ("Left/Right", "finding"),
+            ("Up/Down", "scroll"),
+            ("Esc", "close"),
+        ],
         DetailModal::Context(_) => context_hints(app),
         DetailModal::Refresh { .. } => REFRESH_HINTS,
         DetailModal::Episodes { rows, cursor } => episode_hints(rows, *cursor),
@@ -694,7 +697,7 @@ const LOCAL_MODEL_BASE_REVIEW: &[(&str, &str)] = &[
 
 const LOCAL_MODEL_SETUP: &[(&str, &str)] = &[
     ("Tab/Up/Down", "field"),
-    ("←/→", "cursor / option"),
+    ("Left/Right", "cursor / option"),
     ("Home/End", "text start/end"),
 ];
 const LOCAL_MODEL_SELECT: &[(&str, &str)] = &[
