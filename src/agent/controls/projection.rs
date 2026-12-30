@@ -153,6 +153,7 @@ pub(in crate::agent) enum ContextProjectionTransform {
     SmolSummarized,
     SmolCapped,
     DuplicateCommandTail,
+    DuplicateEditLines,
     SharedBatchHandoff,
 }
 
@@ -213,16 +214,29 @@ impl Agent {
             use async_openai::types::chat::ChatCompletionRequestToolMessageContent as Content;
 
             // Keep stored messages, pinned rows and verification evidence intact.
-            for (message, &index) in wire_messages.iter_mut().zip(&rows.control_item_indices) {
+            for (position, (message, &index)) in wire_messages
+                .iter_mut()
+                .zip(&rows.control_item_indices)
+                .enumerate()
+            {
                 if let ChatCompletionRequestMessage::Tool(tool) = message
                     && rows.items[index].lifecycle != ContextProjectionLifecycle::Pinned
                     && let Content::Text(text) = &mut tool.content
                     && let Some(detail) = self.tool_context_details.get(&tool.tool_call_id)
                     && detail.call_id == tool.tool_call_id
-                    && let Some(end) = command_tail_start(detail, text, self.execution_lane.kind)
                 {
-                    text.truncate(end);
-                    rows.items[index].transform = ContextProjectionTransform::DuplicateCommandTail;
+                    if let Some(end) = command_tail_start(detail, text, self.execution_lane.kind) {
+                        text.truncate(end);
+                        rows.items[index].transform =
+                            ContextProjectionTransform::DuplicateCommandTail;
+                    } else if self.execution_lane.kind == ExecutionLaneKind::Subagent
+                        && let Some(prior) = rows.control_messages[..position].last()
+                        && let Some(receipt) = worker_edit_receipt(detail, text, prior)
+                    {
+                        *text = receipt;
+                        rows.items[index].transform =
+                            ContextProjectionTransform::DuplicateEditLines;
+                    }
                 } else if self.execution_lane.kind == ExecutionLaneKind::Parent
                     && rows.items[index].lifecycle == ContextProjectionLifecycle::Recent
                     && let ChatCompletionRequestMessage::Assistant(assistant) = message
@@ -607,6 +621,32 @@ impl ProjectionRows {
         *source_tokens = source_tokens.saturating_add(tokens);
         Some(source_index)
     }
+}
+
+/// Only a matching, visible single call can supply the line text in an edit receipt.
+fn worker_edit_receipt(
+    detail: &ToolContextDetail,
+    content: &str,
+    previous: &ChatCompletionRequestMessage,
+) -> Option<String> {
+    let ToolContextResult::Edit { summary, .. } = &detail.result else {
+        return None;
+    };
+    let ChatCompletionRequestMessage::Assistant(assistant) = previous else {
+        return None;
+    };
+    let [ChatCompletionMessageToolCalls::Function(call)] = assistant.tool_calls.as_deref()? else {
+        return None;
+    };
+    if detail.name != "edit"
+        || summary != content
+        || call.id != detail.call_id
+        || call.function.name != detail.name
+        || call.function.arguments != detail.arguments
+    {
+        return None;
+    }
+    crate::tool::EditTool::repeated_excerpt_receipt(summary, &detail.arguments)
 }
 
 /// The coordinator executes each complete task locally. Only a later

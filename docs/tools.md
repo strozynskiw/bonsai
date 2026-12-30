@@ -240,6 +240,11 @@ before retrying a deletion. When an array fails, the error identifies the
 zero-based index and none of its changes are written.
 Targeted changes preserve partial coverage until the whole file is read.
 
+When a worker can still see its single `edit` call, Bonsai can replace
+a repeated block in the result with its line range. For example,
+`2-5: excerpt repeats new_string lines` refers to the displayed excerpt.
+The file diff and stored tool result stay intact.
+
 ### `apply_patch`
 One V4A patch (`*** Begin Patch` … `*** End Patch`) creating/updating/moving/
 deleting several files atomically — if any hunk fails, nothing is written.

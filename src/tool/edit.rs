@@ -439,6 +439,23 @@ impl EditTool {
         // the edit landed without spending a round-trip to re-read the file.
         with_post_edit_excerpt(output)
     }
+
+    /// Shorten a successful reply only when the caller has kept the exact
+    /// adjacent call. Preserve the file, stats and all surrounding lines.
+    pub(crate) fn repeated_excerpt_receipt(summary: &str, arguments: &str) -> Option<String> {
+        let args: EditArgs = serde_json::from_str(arguments).ok()?;
+        let EditMode::Single { old, new } = Self::edit_mode(&args).ok()? else {
+            return None;
+        };
+        if args.replace_all
+            || old.is_empty()
+            || args.path.contains(['\n', '\r'])
+            || !summary.starts_with(&format!("File edited successfully: {}\n", args.path))
+        {
+            return None;
+        }
+        matching_line_receipt(summary, new)
+    }
 }
 #[async_trait]
 impl Tool for EditTool {
@@ -740,6 +757,54 @@ fn post_edit_excerpt(diff: &crate::diff::FileDiff) -> Option<String> {
         excerpt.push_str("  … (excerpt truncated; read the file for the full view)\n");
     }
     Some(excerpt.trim_end().to_string())
+}
+
+/// A single, intact run of numbered lines is required. Hunk boundaries,
+/// truncation notices, line omissions and incomplete matches keep the excerpt.
+fn matching_line_receipt(summary: &str, replacement: &str) -> Option<String> {
+    let (_, body) = summary.split_once(POST_EDIT_EXCERPT_HEADING)?;
+    let body = body.strip_prefix('\n')?;
+    if body.len() > POST_EDIT_EXCERPT_MAX_BYTES
+        || replacement.len() > body.len()
+        || replacement.contains('\r')
+        || body.contains("[REDACTED")
+    {
+        return None;
+    }
+    let wanted = replacement.lines().collect::<Vec<_>>();
+    let mut rows = body.split('\n').collect::<Vec<_>>();
+    if wanted.len() < 2 || rows.len() > POST_EDIT_EXCERPT_MAX_LINES {
+        return None;
+    }
+
+    let first = rows
+        .first()?
+        .strip_prefix("  ")?
+        .split_once(": ")?
+        .0
+        .parse::<usize>()
+        .ok()?;
+    first.checked_add(rows.len())?;
+    let mut contents = Vec::with_capacity(rows.len());
+    for (offset, row) in rows.iter().enumerate() {
+        contents.push(row.strip_prefix(&format!("  {}: ", first + offset))?);
+    }
+    let mut matches = contents
+        .windows(wanted.len())
+        .enumerate()
+        .filter(|(_, group)| *group == wanted);
+    let (index, _) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+
+    let start = first + index;
+    let end = start + wanted.len() - 1;
+    let receipt = format!("  {start}-{end}: excerpt repeats new_string lines");
+    rows.splice(index..index + wanted.len(), [receipt.as_str()]);
+    let mut result = summary.strip_suffix(body)?.to_owned();
+    result.push_str(&rows.join("\n"));
+    (result.len() < summary.len()).then_some(result)
 }
 
 /// How [`apply_region`] reacts when `old_string` matches more than once and

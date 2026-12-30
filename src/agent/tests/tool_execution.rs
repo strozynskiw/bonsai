@@ -1894,3 +1894,134 @@ fn tool_message_text(agent: &Agent, call_id: &str) -> String {
         })
         .expect("failed tool call should produce a tool message for the model")
 }
+
+#[tokio::test]
+async fn worker_edit_receipt_keeps_exact_positions_and_original_evidence() {
+    let fixture = TestFixture::new();
+    let file = fixture.create_file("report.py", "before\nold\nafter\n");
+    let edit =
+        crate::tool::EditTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+    let replacement = "def report(rows):\n    # α\n\n    return [row.value for row in rows]";
+    let args =
+        serde_json::json!({"path":"report.py", "old_string":"old", "new_string":replacement});
+    assert!(edit.execute(args.clone()).await.is_err());
+    fixture
+        .read_tracker
+        .mark_read(&file.canonicalize().unwrap())
+        .await;
+    let output = edit.execute(args.clone()).await.unwrap();
+    let full = output.rendered_summary();
+    assert!(full.contains("  5:     return [row.value for row in rows]"));
+    let call = test_tool_call("change", "edit", &args.to_string());
+    let detail = crate::agent::output::tool_context_detail(&call, &output);
+    let mut agent = review_agent(&fixture, String::new());
+    agent.push_message(assistant_tool_call_message(
+        "change",
+        "edit",
+        &call.arguments,
+    ));
+    agent.push_message(tool_result_message("change", full));
+    agent.tool_context_details.insert(call.id.clone(), detail);
+    let wire = |agent: &Agent| {
+        let messages = agent.outgoing_messages_for(agent.context_messages());
+        let reply = messages
+            .iter()
+            .find(|msg| matches!(msg, ChatCompletionRequestMessage::Tool(_)))
+            .unwrap();
+        crate::agent::message_content_string(reply)
+    };
+    assert_eq!(wire(&agent), full);
+    agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+    let receipt = format!(
+        "File edited successfully: report.py\nLines added: 4, Lines removed: 1\n\n{}\n  1: before\n  2-5: excerpt repeats new_string lines\n  6: after",
+        crate::tool::POST_EDIT_EXCERPT_HEADING
+    );
+    assert_eq!(wire(&agent), receipt);
+    assert_eq!(wire(&agent), receipt, "retry projection must be stable");
+    let projected = agent.context_projection_for_controls(
+        &agent.messages,
+        &agent.message_ids,
+        &agent.context_controls,
+    );
+    let assistant = projected
+        .wire_messages()
+        .iter()
+        .find(|msg| matches!(msg, ChatCompletionRequestMessage::Assistant(_)))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(assistant).unwrap()["tool_calls"][0]["function"]["arguments"],
+        call.arguments
+    );
+    assert_eq!(tool_message_text(&agent, "change"), full);
+    assert_eq!(
+        agent.tool_context_details["change"].result,
+        crate::agent::output::tool_context_detail(&call, &output).result
+    );
+    let row = projected
+        .items()
+        .iter()
+        .find(|row| row.role == ContextRole::Tool)
+        .unwrap();
+    assert!(agent.apply_context_control_action(&row.id, ContextControlAction::TogglePin));
+    assert_eq!(wire(&agent), full);
+    assert!(agent.apply_context_control_action(&row.id, ContextControlAction::TogglePin));
+    assert_eq!(wire(&agent), receipt);
+    let saved = agent.context_messages().to_vec();
+    agent.restore_context_messages(saved).await.unwrap();
+    assert_eq!(wire(&agent), full);
+}
+
+#[tokio::test]
+async fn worker_edit_receipt_requires_complete_matching_lines_on_the_wire() {
+    let fixture = TestFixture::new();
+    let new = "def total(rows):\n    return sum(row.minutes for row in rows)";
+    let args =
+        serde_json::json!({"path":"report.py", "old_string":"old", "new_string":new}).to_string();
+    let full = format!(
+        "File edited successfully: report.py\nLines added: 2, Lines removed: 1\n\n{}\n  13: def total(rows):\n  14:     return sum(row.minutes for row in rows)",
+        crate::tool::POST_EDIT_EXCERPT_HEADING
+    );
+    let project = |args: &str, visible: &str, summary: &str, reply: &str| {
+        let call = test_tool_call("change", "edit", args);
+        let output = ToolOutput::Edit {
+            summary: summary.into(),
+            diff: crate::diff::build_file_diff("report.py".into(), Some("old"), new),
+        };
+        let mut agent = review_agent(&fixture, String::new());
+        agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+        agent.push_message(assistant_tool_call_message("change", "edit", visible));
+        agent.push_message(tool_result_message("change", reply));
+        agent.tool_context_details.insert(
+            call.id.clone(),
+            crate::agent::output::tool_context_detail(&call, &output),
+        );
+        let messages = agent.outgoing_messages_for(agent.context_messages());
+        let reply = messages
+            .iter()
+            .find(|msg| matches!(msg, ChatCompletionRequestMessage::Tool(_)))
+            .unwrap();
+        crate::agent::message_content_string(reply)
+    };
+    assert!(
+        project(&args, &args, &full, &full).contains("13-14: excerpt repeats new_string lines")
+    );
+    assert_eq!(project(&args, "{}", &full, &full), full);
+    assert_eq!(project(&args, &args, "changed", &full), full);
+    assert_eq!(project(&args, &args, &full, "stub"), "stub");
+    for changed in [
+        full.replace("  14:", "  15:"),
+        full.replace("    return", "  return"),
+        full.replace("  14:", "  …\n  14:"),
+        format!("{full}\n  … (excerpt truncated; read the file for the full view)"),
+    ] {
+        assert_eq!(project(&args, &args, &changed, &changed), changed);
+    }
+    for other in [
+        args.replace("row.minutes", "row.hours"),
+        args.replace("report.py", "other.py"),
+        serde_json::json!({"path":"report.py","edits":[{"old_string":"old","new_string":new}]})
+            .to_string(),
+    ] {
+        assert_eq!(project(&other, &other, &full, &full), full);
+    }
+}
