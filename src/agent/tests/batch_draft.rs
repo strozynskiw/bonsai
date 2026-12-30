@@ -24,6 +24,7 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
     let batch = crate::plan::split_goal_prompt("Add separate invoice tests");
     for scenario in [
         "ready",
+        "local manifest",
         "explicit stages",
         "partial stages",
         "implicit stages",
@@ -108,6 +109,7 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
                     _ => {}
                 }
             }
+            "local manifest" => draft["tasks"][0]["files"] = json!(["refund.rs", "./Cargo.toml"]),
             "declined" => draft["request_review"] = json!(false),
             "disabled" => draft["request_review"] = json!("true"),
             "null" => draft["request_review"] = json!(null),
@@ -326,7 +328,7 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
         };
         if matches!(
             scenario,
-            "ready" | "successful inspection" | "explicit stages"
+            "ready" | "local manifest" | "successful inspection" | "explicit stages"
         ) {
             assert_eq!(count, tool_turns, "{scenario}");
             let answer = sink.assistant_text();
@@ -366,7 +368,11 @@ async fn batch_draft_review_ends_only_a_standalone_ready_request() {
                         .iter()
                         .all(|task| task.status == crate::plan::PlanTaskStatus::Todo)
                 );
-                assert_eq!(tasks[0].files, ["refund.rs"]);
+                if scenario == "local manifest" {
+                    assert_eq!(tasks[0].files, ["refund.rs", "./Cargo.toml"]);
+                } else {
+                    assert_eq!(tasks[0].files, ["refund.rs"]);
+                }
                 assert_eq!(tasks[1].files, ["prorate.rs"]);
                 if scenario == "explicit stages" {
                     let workers = plan.parallel_tasks().unwrap();

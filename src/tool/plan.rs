@@ -589,7 +589,7 @@ impl DraftReview {
         // A task scope can name a directory or a glob. Keep the shortcut
         // lexical and conservative, without inspecting anything on disk.
         let mut files = Vec::new();
-        for file in plan.parallel_paths_for_review() {
+        for (owner, file) in plan.parallel_paths_for_review() {
             if file.contains(['*', '?', '[', '\\', ':']) || file.chars().any(char::is_control) {
                 return None;
             }
@@ -599,13 +599,18 @@ impl DraftReview {
                 return None;
             }
             // Case alone cannot establish that two paths are independent.
-            files.push(std::path::PathBuf::from(name.to_lowercase()));
+            files.push((std::path::PathBuf::from(name.to_lowercase()), owner));
         }
-        // Component order puts an ancestor immediately before its first
-        // descendant, even with a similarly spelled sibling such as src.rs.
-        files.sort_unstable_by(|a, b| Iterator::cmp(a.components(), b.components()));
-        if files.windows(2).any(|pair| pair[1].starts_with(&pair[0])) {
-            return None;
+        // Component order keeps each subtree together. Check its broadest
+        // scope against every descendant, even after a same-owner alias.
+        files.sort_unstable_by(|a, b| Iterator::cmp(a.0.components(), b.0.components()));
+        let mut files = files.into_iter().peekable();
+        while let Some((root, owner)) = files.next() {
+            while let Some((_, other)) = files.next_if(|(path, _)| path.starts_with(&root)) {
+                if other != owner {
+                    return None;
+                }
+            }
         }
         Some(count)
     }
@@ -1585,6 +1590,30 @@ mod tests {
                 shared.is_none().then_some(2),
                 "{left}, {right}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_draft_review_distinguishes_owners_of_overlapping_paths() {
+        let store = store();
+        let writer = plan_replace_tool(store.clone()).await;
+        for (left, right, expected) in [
+            // A root manifest can add both lock and ./lock to the same worker.
+            (vec!["./Cargo.toml"], "docs", Some(2)),
+            (vec!["./package.json"], "src/index.js", Some(2)),
+            (vec!["./go.mod"], "go.sum", None),
+            (vec!["./pyproject.toml"], "./uv.lock", None),
+            // Same-owner descendants must not hide a conflict with the parent.
+            (vec!["src", "src/a.rs"], "src-extra/lib.rs", Some(2)),
+            (vec!["src", "src/a.rs"], "src/b.rs", None),
+            (vec!["src/b.rs", "src/a.rs"], "SRC", None),
+        ] {
+            let mut draft = parallel_draft();
+            draft["tasks"][0]["files"] = serde_json::json!(left);
+            draft["tasks"][1]["files"] = serde_json::json!([right]);
+            let review = writer.begin_review().unwrap();
+            writer.execute(draft).await.unwrap();
+            assert_eq!(review.ready_tasks(), expected, "{left:?} and {right:?}");
         }
     }
 
