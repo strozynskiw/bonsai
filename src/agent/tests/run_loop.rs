@@ -2907,7 +2907,7 @@ fn denial_report(
 #[tokio::test]
 async fn completion_report_matches_each_denial_before_combining_warnings() {
     use crate::interaction::PermissionDecision::{AllowOnce, Deny};
-    use crate::output::ToolExecutionStatus::{Failed, Interrupted};
+    use crate::output::ToolExecutionStatus::{Failed, Interrupted, Succeeded};
 
     let fixture = TestFixture::new();
     let provider = MockProvider::new(vec![
@@ -2955,17 +2955,19 @@ async fn completion_report_matches_each_denial_before_combining_warnings() {
     );
 
     // Matching counts alone cannot attribute a failure to a particular refusal.
-    for mismatched in [
-        &[denied[0], denied[0]][..],
-        &[denied[0], ("other", "deny")],
-        &[denied[0], denied[1], ("notes", "allow")],
+    for (mismatched, failures) in [
+        (&[denied[0], denied[0]][..], "2 tool calls failed"),
+        (&[denied[0], ("other", "deny")], "One tool call failed"),
+        (
+            &[denied[0], denied[1], ("notes", "allow")],
+            "One tool call failed",
+        ),
     ] {
         let mixed = denial_report(&trace, sink.completion_evidence(), mismatched);
         assert!(
-            mixed
-                .caveats
-                .iter()
-                .any(|text| text.starts_with("2 tool calls failed"))
+            mixed.caveats[1].starts_with(failures),
+            "{:?}",
+            mixed.caveats
         );
     }
     for (status, denial, started, command) in [
@@ -2995,19 +2997,43 @@ async fn completion_report_matches_each_denial_before_combining_warnings() {
             mixed.tool_result(id, result);
         }
         let report = denial_report(&trace, mixed.completion_evidence(), &denied);
-        assert!(
-            report
-                .caveats
-                .iter()
-                .any(|text| text.starts_with("2 tool calls failed"))
-        );
-        assert!(
-            report
-                .caveats
-                .iter()
-                .any(|text| text == "2 requests were denied.")
+        assert_eq!(
+            report.caveats,
+            [
+                "2 requests were denied. Check whether the task is complete.",
+                "One tool call failed or was interrupted.",
+            ]
         );
     }
+
+    // A denial is said once beside a separate failure, whatever came later.
+    let mixed = crate::server::sink::SessionSink::new(vec![]);
+    for (id, arguments, status, denial) in [
+        ("check", "{\"command\":\"false\"}", Failed, None),
+        ("other-check", "{\"command\":\"true\"}", Succeeded, None),
+        ("allowed", "{\"path\":\"a.txt\"}", Succeeded, None),
+        ("notes", "{\"path\":\"b.txt\"}", Failed, Some(1)),
+    ] {
+        mixed.tool_started(id, "tool", arguments);
+        let mut result = crate::protocol::ToolResult::legacy("result".into(), status);
+        result.denied_request_id = denial;
+        mixed.tool_result(id, result);
+    }
+    let audit = [("allowed", "allow"), ("notes", "deny")];
+    let blocker = "An action was denied. Check whether the task is complete.";
+    let failure = "One tool call failed or was interrupted.";
+    let report = denial_report(&trace, mixed.completion_evidence(), &audit);
+    assert_eq!(report.caveats, [blocker, failure]);
+    assert_eq!(report.authorization.denied, 1);
+
+    // The same command passing later leaves only the denial to explain.
+    mixed.tool_started("check-again", "tool", "{\"command\":\"false\"}");
+    mixed.tool_result(
+        "check-again",
+        crate::protocol::ToolResult::legacy("passed".into(), Succeeded),
+    );
+    let report = denial_report(&trace, mixed.completion_evidence(), &audit);
+    assert_eq!(report.caveats, [blocker]);
 }
 
 #[tokio::test]

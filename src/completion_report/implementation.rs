@@ -309,24 +309,26 @@ impl CompletionReport {
             .filter(|record| record.created_at_ms >= evidence.started_at_ms);
         let authorization = summarize_authorization(decisions.clone());
         let guard = session.completion_guard.as_ref();
-        let grouped = if status == CompletionStatus::Blocked
+        // The reason for stopping already names every denial of the run.
+        let explained = if status == CompletionStatus::Blocked
             && guard.is_some_and(crate::agent::CompletionGuardTrace::stopped_on_denial)
-            && evidence.only_denials(decisions)
         {
             authorization.denied
         } else {
             0
         };
+        let failures = evidence.other_failures(&evidence.refused_calls(decisions));
         let mut caveats = Vec::new();
         if let Some(caveat) = status.caveat(guard) {
-            caveats
-                .push(counted_denial_blocker(guard, grouped).unwrap_or_else(|| caveat.to_string()));
+            caveats.push(
+                counted_denial_blocker(guard, explained).unwrap_or_else(|| caveat.to_string()),
+            );
         }
-        if evidence.unresolved_tool_failure && grouped == 0 {
+        if failures > 0 {
             // Only an identical retry clears the evidence. A different approach
             // may have succeeded, so describe attempts without claiming the
             // task is still blocked.
-            caveats.push(match evidence.failed_tool_attempts {
+            caveats.push(match failures {
                 1 if project_check_failed(
                     status,
                     &evidence,
@@ -363,7 +365,7 @@ impl CompletionReport {
         }
         Self::review_caveats(
             session.review.as_ref(),
-            authorization.denied - grouped,
+            authorization.denied - explained,
             &session.session_budget,
             &mut caveats,
         );
@@ -844,6 +846,8 @@ const REPEATED_TOOL_FAILURE_LOOP_THRESHOLD: usize = 3;
 pub(crate) struct CompletionEvidenceSnapshot {
     pub(crate) changed_files: Vec<CompletionFileChange>,
     pub(crate) unresolved_tool_failure: bool,
+    /// The calls behind `unresolved_tool_failure`.
+    pub(crate) unresolved_calls: BTreeSet<String>,
     /// A single identical invocation failed [`REPEATED_TOOL_FAILURE_LOOP_THRESHOLD`]+
     /// times in a row — the detected-loop signal that (unlike ordinary tool
     /// noise) still fails a nominally completed run.
@@ -855,29 +859,44 @@ pub(crate) struct CompletionEvidenceSnapshot {
 }
 
 impl CompletionEvidenceSnapshot {
-    /// Require one distinct audited denial per failed call. Missing evidence,
-    /// interruptions, duplicate records or another outcome for the same ID
-    /// leave separate warnings intact.
-    fn only_denials<'a>(
+    /// The failed calls whose only cause is a refusal. Each needs exactly one
+    /// audited decision, a denial. Missing evidence, duplicate records or
+    /// another outcome for the same ID leave the call among the failures.
+    fn refused_calls<'a>(
         &self,
         decisions: impl Iterator<Item = &'a AuthorizationDecisionRecord>,
-    ) -> bool {
-        if self.failed_tool_attempts == 0 || self.denied_calls.len() != self.failed_tool_attempts {
-            return false;
-        }
-        let mut matched = BTreeSet::new();
+    ) -> BTreeSet<&str> {
+        let mut audited = BTreeMap::<&str, bool>::new();
         for record in decisions {
-            let call = record
+            let Some(id) = record
                 .tool_call_id
                 .as_ref()
-                .filter(|id| self.denied_calls.contains(*id));
-            match (record.decision.as_str(), call) {
-                ("deny", Some(id)) if matched.insert(id) => {}
-                ("deny", _) | (_, Some(_)) => return false,
-                _ => {}
-            }
+                .and_then(|id| self.denied_calls.get(id))
+            else {
+                continue;
+            };
+            audited
+                .entry(id)
+                .and_modify(|only| *only = false)
+                .or_insert(record.decision == "deny");
         }
-        matched.len() == self.failed_tool_attempts
+        audited.retain(|_, only| *only);
+        audited.into_keys().collect()
+    }
+
+    /// Failed attempts left to report once `refused` ones are set aside.
+    fn other_failures(&self, refused: &BTreeSet<&str>) -> usize {
+        let only_refusals = !self.unresolved_calls.is_empty()
+            && self
+                .unresolved_calls
+                .iter()
+                .all(|id| refused.contains(id.as_str()));
+        if !self.unresolved_tool_failure || only_refusals {
+            return 0;
+        }
+        self.failed_tool_attempts
+            .saturating_sub(refused.len())
+            .max(1)
     }
 }
 
@@ -936,8 +955,9 @@ struct ActiveToolInvocation {
     sequence: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ToolInvocationOutcome {
+    call: String,
     sequence: u64,
     status: ToolExecutionStatus,
 }
@@ -1046,6 +1066,7 @@ impl CompletionEvidenceCollector {
                 state.failure_streaks.remove(&invocation.key);
             }
             let outcome = ToolInvocationOutcome {
+                call: id.to_owned(),
                 sequence: invocation.sequence,
                 status,
             };
@@ -1106,6 +1127,12 @@ impl CompletionEvidenceCollector {
                     .latest_tool_outcomes
                     .values()
                     .any(|outcome| outcome.status.is_failure()),
+                unresolved_calls: state
+                    .latest_tool_outcomes
+                    .values()
+                    .filter(|outcome| outcome.status.is_failure())
+                    .map(|outcome| outcome.call.clone())
+                    .collect(),
                 repeated_tool_failure: state
                     .failure_streaks
                     .values()
@@ -1117,6 +1144,7 @@ impl CompletionEvidenceCollector {
             .unwrap_or_else(|_| CompletionEvidenceSnapshot {
                 changed_files: Vec::new(),
                 unresolved_tool_failure: true,
+                unresolved_calls: BTreeSet::new(),
                 repeated_tool_failure: true,
                 failed_tool_attempts: 1,
                 denied_calls: BTreeSet::new(),
@@ -1471,6 +1499,7 @@ mod tests {
                     net_unavailable: false,
                 }],
                 unresolved_tool_failure: true,
+                unresolved_calls: BTreeSet::new(),
                 repeated_tool_failure: false,
                 failed_tool_attempts: 1,
                 denied_calls: BTreeSet::new(),
