@@ -417,6 +417,8 @@ fn plan_task_goal(plan: &crate::plan::PlanDoc, extent: PlanExtent) -> String {
 /// Shared domain data only; neither provider wire messages nor ratatui state.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionSnapshot {
+    /// Display only, from this agent's live sandbox.
+    pub(crate) sandbox: &'static str,
     pub(crate) control: ControlSnapshot,
     pub(crate) watermark: u64,
     pub(crate) transcript: Vec<crate::protocol::TranscriptItem>,
@@ -465,6 +467,7 @@ fn live_goal_runtime(clock: &SharedGoalClock) -> Option<(crate::storage::TaskRun
 
 struct Loaded {
     id: SessionId,
+    sandbox: crate::sandbox::CommandSandbox,
     unsaved_result: bool,
     core: Arc<Mutex<RuntimeCore>>,
     autonomy: crate::yolo::YoloMode,
@@ -735,6 +738,7 @@ impl Controller {
         let goal_clock = Arc::new(std::sync::Mutex::new(None));
         Ok(Loaded {
             id,
+            sandbox: core.agent.sandbox(),
             unsaved_result: snapshot.summary.has_unsaved_result(),
             core: Arc::new(Mutex::new(core)),
             autonomy,
@@ -1952,6 +1956,7 @@ impl Controller {
             std::sync::atomic::Ordering::Relaxed,
         );
         let mut snapshot = SessionSnapshot {
+            sandbox: loaded.sandbox.network_summary(),
             control: control.clone(),
             watermark: subscription.watermark,
             transcript: subscription.transcript,

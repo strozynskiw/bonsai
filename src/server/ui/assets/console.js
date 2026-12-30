@@ -101,7 +101,9 @@ export function createConsole({
       if (node !== position) details.insertBefore(node, position ?? null);
       rows.set(id, {node, version:key.version});
     };
+    if (section === 'Activity' && s.sandbox) add(s.sandbox, () => el('div', 'meta', s.sandbox));
     add(label, () => el('div', 'meta', label));
+    const headerRows = rows.size;
     if (section === 'Checks' && report) {
       add(report, () => {
         const panel = verificationPanel(reportVerification(report, s.items));
@@ -122,7 +124,7 @@ export function createConsole({
         }
       }
     }
-    if (rows.size === 1) add('empty', () => el('div', 'meta',
+    if (rows.size === headerRows) add('empty', () => el('div', 'meta',
       section === 'Checks' ? 'No verification report yet.' : 'No ' + section.toLowerCase() + ' recorded for this turn.'));
     while (details.children.length > rows.size) details.lastChild.remove();
     if (saved) restoreToolDisclosures(tools, rows, saved);

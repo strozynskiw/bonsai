@@ -58,8 +58,16 @@ expect "default choice is visible" "> Trust this workspace"
 tui_keys End
 expect "moving the selection reveals the choice" "> Sandbox and autonomy"
 resize_terminal 80 15
-expect "two-column setup keeps the final choice visible" "> Sandbox and autonomy"
-if wait_for "let roots take hold +Enter continue +Up/Down move" 2; then
+expect "short setup keeps the final choice visible" "> Sandbox and autonomy"
+expect "short setup keeps Enter reachable" "Enter continue"
+expect "short setup keeps arrow navigation reachable" "Up/Down move"
+# The full network explanation takes priority over decorative tree columns.
+# When there is room for the tree, its caption must still clear the hints.
+if semantic_tui_text | grep -q "let roots take hold"; then
+  expect "short tree caption remains complete" "let roots take hold"
+fi
+resize_terminal 103 26
+if wait_for "let roots take hold" 2 && wait_for "Enter continue +Up/Down move" 2; then
   _pass "tree caption stays clear of key hints"
 else
   _fail "tree caption collides with key hints"

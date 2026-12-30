@@ -28,6 +28,15 @@ for this chat come first, then navigation, chats and settings. Run
 **Show context**, then open the palette again. It should be at the top
 under **Recent**, ready for Enter.
 
+## See the sandbox limits in effect (next release)
+
+In a disposable project, compare the status below the terminal composer with
+`/settings`, `/mode` and `/sandbox`. In a loaded browser or desktop chat, open
+**Run details → Activity** for the same limits. With `auto` on a host that
+fully blocks command networks, expect **commands offline** and **web tools
+blocked**. Bonsai can still handle eligible localhost and selected HTTPS
+reads while the shell stays offline.
+
 ## Find the stop key (next release)
 
 Press Esc while Bonsai is working with an empty draft and no queued

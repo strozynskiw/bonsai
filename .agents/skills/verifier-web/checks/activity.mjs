@@ -4,6 +4,11 @@ const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/
 const { activityDetails } = await import(`${dir}/view.js`);
 const { emptySession, applyEvent, applySnapshot } = await import(`${dir}/store.js`);
 
+const sandbox = 'commands offline · web tools blocked · Bonsai can handle eligible localhost and selected HTTPS reads';
+const live = applySnapshot(emptySession(7), { session_id: 7, sandbox });
+assert.equal(live.sandbox, sandbox);
+assert.ok(!applySnapshot(live, { session_id: 7, state: 'unloaded' }).sandbox);
+
 const context = activityDetails({ name: 'web_fetch', content: { type: 'context', provenance: { type: 'untrusted', source: '<script>external</script>' }, content: '<b>inert</b>' } });
 assert.equal(context.state, 'Untrusted');
 assert.equal(context.text, '<b>inert</b>');

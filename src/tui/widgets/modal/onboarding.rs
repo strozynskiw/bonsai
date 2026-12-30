@@ -170,7 +170,9 @@ fn brief_lines(
             if columns { details[index] } else { "" },
         ));
     }
-    lines.push(Line::default());
+    if columns || step == FirstRunStep::Provider {
+        lines.push(Line::default());
+    }
     let end_of_choices = lines.len();
     let setting = |label: &str, value: &str| {
         if columns {
@@ -184,11 +186,24 @@ fn brief_lines(
             lines.push(setting("Credentials", app.credential_persistence.label()))
         }
         FirstRunStep::Safety => {
-            lines.push(setting("Sandbox", sandbox_posture(app)));
+            let summary = sandbox_posture(app);
+            if !columns && app.sandbox.is_some() {
+                // Compact setup preserves the command and web-tool limits.
+                lines.extend(
+                    summary
+                        .split(" · ")
+                        .take(2)
+                        .map(super::common::modal_subtitle),
+                );
+            } else {
+                lines.push(setting("Sandbox", summary));
+            }
             lines.push(setting("Autonomy", app.modes.approval_level.label()));
         }
     }
-    lines.push(Line::default());
+    if columns || step == FirstRunStep::Provider {
+        lines.push(Line::default());
+    }
     let hints = super::common::footer_hint_line(onboarding_hints(step));
     lines.push(hints.clone());
     if !step_fits(&lines, inner.width, inner.height) {
@@ -393,30 +408,9 @@ fn safety_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
 
 /// The sandbox in force, in words that also say what it does not cover.
 fn sandbox_posture(app: &AppState) -> &'static str {
-    use crate::sandbox::NetworkMode;
-    let Some(sandbox) = &app.sandbox else {
-        return "detecting";
-    };
-    if !sandbox.backend().is_available() {
-        return "not available here; approval rules still apply";
-    }
-    if !sandbox.is_enabled() {
-        return "off; approval rules still apply";
-    }
-    if sandbox.backend().blocks_tcp() && !sandbox.backend().supports_network_deny() {
-        return match sandbox.network_mode() {
-            NetworkMode::Allow => "on, network allowed",
-            _ => "on; blocks TCP but not all other network traffic",
-        };
-    }
-    if !sandbox.backend().supports_network_deny() {
-        return "on; cannot limit the network here";
-    }
-    match sandbox.network_mode() {
-        NetworkMode::Allow => "on, network allowed",
-        NetworkMode::Deny => "on, network blocked",
-        NetworkMode::Auto => "on, limited network",
-    }
+    app.sandbox
+        .as_ref()
+        .map_or("detecting", crate::sandbox::CommandSandbox::network_summary)
 }
 
 fn intro(title: &'static str, detail: &'static str) -> Vec<Line<'static>> {
@@ -545,6 +539,30 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("opencode / qwen-test"), "{text}");
+    }
+
+    #[test]
+    fn network_display_in_setup_matches_the_sandbox() {
+        let mut app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
+        let sandbox = crate::sandbox::CommandSandbox::new(
+            crate::sandbox::SandboxBackend::test_seatbelt(),
+            std::path::Path::new("."),
+        );
+        sandbox.set_enabled(true);
+        sandbox.set_network_mode(crate::sandbox::NetworkMode::Auto);
+        app.sandbox = Some(sandbox);
+        for (width, height) in [(128, 34), (40, 14)] {
+            let text = rendered_for(&app, FirstRunStep::Safety, 0, width, height);
+            for label in ["commands offline", "web tools blocked"] {
+                assert!(text.contains(label), "{text}");
+            }
+            if width >= 80 {
+                assert!(
+                    text.contains("localhost") && text.contains("HTTPS"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -70,6 +70,7 @@ export function applySnapshot(session, snap) {
   next.state = snap.state ?? 'unloaded';
   next.stopping = session.stopping && isRunning(next) && next.runId === session.runId;
   next.pending = snap.pending ?? [];
+  next.sandbox = snap.sandbox;
   next.todos = snap.todos ?? [];
   next.goal = snap.goal ?? null;
   next.goalElapsedMs = snap.goal_elapsed_ms ?? null;

@@ -36,6 +36,7 @@ pub(super) async fn cycle_mode_picker(
         crate::tui::event::ModeRow::Header(_) => return,
     };
     apply_mode_picker_axis(app, axis, label, &deps.yolo_mode, &deps.storage).await;
+    app.refresh_mode_picker_rows();
     if axis == crate::tui::event::ModeAxisId::SelfReview
         && let Some(mode) = crate::self_review::SelfReviewMode::parse(label)
         && !tasks.is_busy()

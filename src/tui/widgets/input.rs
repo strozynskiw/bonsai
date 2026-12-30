@@ -1745,10 +1745,10 @@ mod tests {
         let marker = line
             .spans
             .iter()
-            .find(|span| span.content.as_ref() == "sandbox no-net")
+            .find(|span| span.content.as_ref() == "commands offline")
             .expect("sandbox marker should render when active");
 
-        assert!(text.contains("sandbox no-net"));
+        assert!(text.contains("commands offline"));
         assert_eq!(marker.style.fg, Some(theme::palette().success));
         assert!(marker.style.add_modifier.contains(Modifier::BOLD));
     }
@@ -1756,9 +1756,9 @@ mod tests {
     #[test]
     fn meta_line_names_the_landlock_fallback() {
         for (tcp, deny, expected) in [
-            (true, true, "landlock no-tcp"),
+            (true, true, "landlock TCP blocked"),
             (false, true, "landlock net unenforced"),
-            (true, false, "landlock on"),
+            (true, false, "landlock network allowed"),
         ] {
             let mut app = AppState::new(
                 "codex",
@@ -1793,10 +1793,10 @@ mod tests {
         let marker = line
             .spans
             .iter()
-            .find(|span| span.content.as_ref() == "sandbox none")
+            .find(|span| span.content.as_ref() == "no sandbox")
             .expect("sandbox marker should render when unavailable");
 
-        assert!(text.contains("sandbox none"));
+        assert!(text.contains("no sandbox"));
         assert_eq!(marker.style.fg, Some(theme::palette().dim));
     }
 
@@ -1829,19 +1829,19 @@ mod tests {
             let line = meta_line(&app, width);
             let text = line_text(&line);
             assert_eq!(spans_width(&line.spans), width);
-            assert!(text.contains("balanced · sandbox no-net"), "{text}");
+            assert!(text.contains("balanced · commands offline"), "{text}");
             assert!(text.contains("Coding"), "{text}");
             assert!(!text.contains("·  ·"), "{text}");
         }
         app.model = "mock-model".into();
         let short = line_text(&meta_line(&app, 40));
         assert!(
-            short.contains("Coding · balanced · sandbox no-net"),
+            short.contains("Coding · balanced · commands offline"),
             "{short}"
         );
         let wide = line_text(&meta_line(&app, 120));
         assert!(
-            wide.contains("mock-model · balanced · sandbox no-net"),
+            wide.contains("mock-model · balanced · commands offline"),
             "{wide}"
         );
         assert!(
@@ -1864,10 +1864,10 @@ mod tests {
         app.sandbox = Some(crate::sandbox::CommandSandbox::disabled());
         let text = line_text(&meta_line(&app, 40));
         assert!(
-            text.contains("auto-accept·Bash→balanced · sandbox none"),
+            text.contains("auto-accept·Bash→balanced · no sandbox"),
             "{text}"
         );
-        for (tcp, detail) in [(true, "no-tcp"), (false, "net unenforced")] {
+        for (tcp, detail) in [(true, "TCP blocked"), (false, "net unenforced")] {
             let sandbox = crate::sandbox::CommandSandbox::new(
                 crate::sandbox::SandboxBackend::test_landlock(tcp),
                 std::path::Path::new("."),

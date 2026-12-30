@@ -73,7 +73,11 @@ fn append_model_settings(
         key: "mode",
         values: SELF_REVIEW_VALUES,
         current: index_of(SELF_REVIEW_VALUES, app.modes.self_review_mode.label()),
-        note: self_review_note(app),
+        note: app
+            .modes
+            .self_review_mode
+            .auto_note(app.modes.approval_level)
+            .map(str::to_string),
     });
 
     rows.push(SettingsRow::Header("Context"));
@@ -509,13 +513,6 @@ fn parse_cost_micros(label: &str) -> Option<u64> {
         .checked_mul(1_000_000)
 }
 
-fn self_review_note(app: &AppState) -> Option<String> {
-    match app.modes.self_review_mode {
-        crate::self_review::SelfReviewMode::Auto => Some("off by default".to_string()),
-        _ => None,
-    }
-}
-
 fn sandbox_confinement_note(app: &AppState) -> Option<String> {
     match app.sandbox.as_ref() {
         Some(sandbox) if !sandbox.backend().is_available() => Some("no backend".to_string()),
@@ -525,16 +522,9 @@ fn sandbox_confinement_note(app: &AppState) -> Option<String> {
 }
 
 fn sandbox_network_note(app: &AppState) -> Option<String> {
-    match app.sandbox.as_ref() {
-        Some(sandbox) if sandbox.deny_network() && sandbox.backend().network_gap().is_some() => {
-            sandbox.backend().network_gap().map(str::to_string)
-        }
-        Some(sandbox) if !sandbox.is_enabled() => Some("no effect while off".to_string()),
-        Some(sandbox) if sandbox.network_mode() == crate::sandbox::NetworkMode::Auto => {
-            Some("selected HTTPS reads and public downloads at auto-accept or yolo".to_string())
-        }
-        _ => None,
-    }
+    app.sandbox
+        .as_ref()
+        .map(|sandbox| sandbox.network_summary().to_string())
 }
 
 #[cfg(test)]

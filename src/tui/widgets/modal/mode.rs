@@ -8,7 +8,8 @@ use super::*;
 /// the panel it collapses to just the selected option. The bottom-pinned
 /// footer carries the navigation hints.
 pub(super) fn render_mode_picker(f: &mut Frame, area: Rect, rows: &[ModeRow], cursor: usize) {
-    render_list_picker(f, area, "Mode", &[], &mode_picker_footer(), |body_area| {
+    let footer = mode_picker_footer(rows, area.width.saturating_sub(MODAL_FRAME_COLUMNS));
+    render_list_picker(f, area, "Mode", &[], &footer, |body_area| {
         if rows.is_empty() {
             return modal_empty_body("No posture axes are defined yet.");
         }
@@ -57,8 +58,14 @@ fn mode_picker_row_line(
             values,
             current,
             note,
-            ..
+            axis,
         } => {
+            // The live network summary stays visible in the footer.
+            let note = if *axis == crate::tui::event::ModeAxisId::SandboxNetwork {
+                None
+            } else {
+                *note
+            };
             let mut spans = row_key_prefix(focused, key, key_width);
 
             // Show every option when the whole row fits; otherwise fall back to
@@ -80,14 +87,23 @@ fn mode_picker_row_line(
     }
 }
 
-fn mode_picker_footer() -> Vec<Line<'static>> {
-    vec![
-        Line::from(Span::styled(
-            "Network rules require confinement.",
-            theme::dim(),
-        )),
-        super::common::footer_hint_line(MODE_HINTS),
-    ]
+fn mode_picker_footer(rows: &[ModeRow], width: u16) -> Vec<Line<'static>> {
+    let network = rows.iter().find_map(|row| match row {
+        ModeRow::Value {
+            axis: crate::tui::event::ModeAxisId::SandboxNetwork,
+            note,
+            ..
+        } => *note,
+        _ => None,
+    });
+    let network = network.unwrap_or("Network rules require confinement.");
+    let mut footer = if network.chars().count() > usize::from(width) {
+        network.split(" · ").map(modal_subtitle).collect()
+    } else {
+        vec![modal_subtitle(network)]
+    };
+    footer.push(super::common::footer_hint_line(MODE_HINTS));
+    footer
 }
 
 #[cfg(test)]
@@ -97,7 +113,7 @@ mod tests {
 
     #[test]
     fn mode_picker_footer_describes_live_cycle_and_close_keys() {
-        let footer = rendered_lines_text(&mode_picker_footer());
+        let footer = rendered_lines_text(&mode_picker_footer(&[], 80));
         assert!(footer.contains("Left/Right cycle"));
         assert!(footer.contains("Enter/Esc close"));
     }

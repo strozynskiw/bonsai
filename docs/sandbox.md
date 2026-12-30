@@ -48,7 +48,7 @@ Bonsai therefore treats Landlock as a second line of defense, not as a reason
 to ask less. Bash `auto-accept` keeps the prompts of `balanced`, and features
 that need a complete network block stay off: automatic public reads and
 downloads, read pipelines and network exceptions. The marker below the input
-says `landlock no-tcp`, or `landlock net unenforced` before 6.7, and `/doctor`
+says `landlock TCP blocked`, or `landlock net unenforced` before 6.7, and `/doctor`
 shows a warning that names the backend.
 
 ## Writable roots
@@ -73,14 +73,31 @@ Resolved once at startup, canonicalized and de-duplicated:
 
 ## Network policy
 
-Process networking is blocked by default. Seatbelt appends `(deny network*)`; Bubblewrap simply
-omits `--share-net` from the unshared namespace. Landlock blocks TCP only, see
-[above](#landlock-fallback). Both `auto` and `deny` enforce
-this block. When the Linux backend cannot isolate networking,
-the status and command output say the denial is **unenforced** rather than
-silently claiming confinement.
+Setup, `/settings`, `/mode`, `/sandbox` and **Run details → Activity** in a
+loaded browser chat show the limits in effect. The terminal status line
+shows the command limit. A saved preference like `auto` can have a different
+effect on different machines.
+
+- **commands offline · web tools blocked** means project commands cannot
+  connect by default. Bonsai also blocks WebFetch and WebSearch. This is
+  how `auto` and `deny` work with Seatbelt or network-isolating Bubblewrap.
+  The same status names eligible localhost reads and configured, selected
+  HTTPS reads that Bonsai can handle on behalf of a command. Permission
+  rules still apply. The shell stays offline when Bonsai handles the read.
+- **landlock TCP blocked** means other command traffic can still pass.
+  **net unenforced** means this backend cannot block command traffic.
+  In both cases an active sandbox still blocks the web tools.
+- **network allowed**, **sandbox off** or **no sandbox** means the sandbox
+  permits network access for both. Command permissions and domain rules
+  still apply.
+
+These limits cover project commands and web tools. Bonsai still contacts
+the model provider. A specific approved exception does not change the default.
 
 ### First network request
+
+With a full network block available, the difference between `auto` and
+`deny` is how Bonsai handles an eligible request.
 
 | Network setting | Project commands | First eligible public request |
 | --- | --- | --- |
@@ -94,7 +111,7 @@ changing your preference, use `/sandbox net auto --temporary` and check
 `/autonomy status`. Switching between `auto` and `deny` invalidates previous
 exceptions even though the OS network block stays active.
 
-For example, `curl -I https://doc.rust-lang.org/book/` can run immediately.
+Under those automatic conditions, `curl -I https://doc.rust-lang.org/book/` can run immediately.
 Bonsai performs the [anonymous read](autonomy-and-permissions.md#narrow-approvals)
 itself, including the same site's robots check. It never gives a shell process
 network access for this decision, even if the request asks to escape. Each
@@ -287,10 +304,9 @@ Env wins over the `[sandbox]` config section, per the normal
   honors its high-risk ceiling only while Seatbelt or Bubblewrap is active;
   otherwise, also with Landlock, it behaves as `balanced`. See
   [Autonomy and permissions](autonomy-and-permissions.md#autonomy-levels).
-- **In-process network calls respect it.** WebFetch/WebSearch and HTTP hooks
-  refuse to run when the sandbox denies network, recording the denial in the
-  authorization ledger — the deny applies to bonsai's own outbound requests,
-  not just spawned commands.
+- **WebFetch, WebSearch and HTTP hooks** refuse requests and record the
+  denial in the authorization ledger when an active sandbox denies network.
+  The selected anonymous reads above use their own checks.
 - **MCP stdio servers** spawn inside the sandbox wrapper when it is active.
 - **`bonsai doctor` proves enforcement**: its sandbox check performs a
   control write inside a writable root (must succeed) and a write outside

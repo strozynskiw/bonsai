@@ -6,9 +6,31 @@ const SANDBOX_SUBTITLE: &str = "Toggles save preferences. Use --temporary until 
 /// What the file-system toggle does.
 const SANDBOX_DESC: &str =
     "OS kernel blocks writes outside the paths below, independent of approvals.";
-/// What the network toggle does.
-const SANDBOX_NETWORK_DESC: &str =
-    "Auto allows selected HTTPS reads and isolated public downloads.";
+/// Explain the selected setting without promising unavailable exceptions.
+fn network_description(
+    sandbox: &crate::sandbox::CommandSandbox,
+    level: crate::tool::ApprovalLevel,
+) -> &'static str {
+    if !sandbox.is_active() {
+        "Network limits need an active sandbox. Approval rules still apply."
+    } else if !sandbox.deny_network() {
+        "Command and domain approval rules still apply."
+    } else if !sandbox.process_network_denied() {
+        if sandbox.backend().blocks_tcp() {
+            "Other command traffic can still pass."
+        } else {
+            "This backend cannot block command traffic."
+        }
+    } else if sandbox.network_mode() == crate::sandbox::NetworkMode::Deny {
+        "Public network requests need approval."
+    } else if !sandbox.auto_https_enabled() {
+        "Automatic HTTPS reads are unavailable here."
+    } else if !sandbox.bash_level(level).prefers_sandbox_variants() {
+        "Automatic public reads require auto-accept or yolo."
+    } else {
+        "Selected public reads can run automatically in a trusted foreground session."
+    }
+}
 
 pub(super) fn render_sandbox_status(f: &mut Frame, area: Rect, app: &AppState, cursor: usize) {
     let Some((header, body, footer)) = sandbox_lines(app, cursor) else {
@@ -49,7 +71,6 @@ pub(super) fn sandbox_lines(
     let backend_available = sandbox.backend().is_available();
     let is_enabled = sandbox.is_enabled();
     let deny_network = sandbox.deny_network();
-    let net_unenforced = deny_network && !sandbox.process_network_denied();
     let policy = sandbox.policy();
 
     let backend_style = if backend_available {
@@ -76,32 +97,32 @@ pub(super) fn sandbox_lines(
         row_value_line(
             cursor == 1,
             "Network ",
-            if sandbox.process_network_denied()
-                && sandbox.network_mode() == crate::sandbox::NetworkMode::Auto
-            {
-                "auto"
-            } else if sandbox.process_network_denied() {
-                "blocked"
-            } else if deny_network {
-                "deny requested"
-            } else {
-                "allowed"
-            },
+            sandbox.network_mode().label(),
             if deny_network { p.error } else { p.success },
-            net_unenforced.then(|| match sandbox.backend().network_gap() {
-                Some(gap) if sandbox.is_active() => gap,
-                _ => "unenforced",
-            }),
+            if deny_network && sandbox.is_active() {
+                sandbox.backend().network_gap()
+            } else {
+                None
+            },
         ),
-        sandbox_description(sandbox.network_summary()),
-        sandbox_description(if cursor == 0 {
+    ];
+    body.extend(
+        sandbox
+            .network_summary()
+            .split(" · ")
+            .map(sandbox_description),
+    );
+    body.extend([
+        sandbox_description(if cursor != 0 {
+            network_description(sandbox, app.modes.approval_level)
+        } else if sandbox.is_active() {
             SANDBOX_DESC
         } else {
-            SANDBOX_NETWORK_DESC
+            "The sandbox does not limit writes."
         }),
         Line::from(""),
         section_header("Writable paths"),
-    ];
+    ]);
     for root in &policy.writable_roots {
         body.push(Line::from(vec![
             Span::raw("  "),
@@ -132,16 +153,19 @@ pub(super) fn sandbox_status_rows(area: Rect) -> u16 {
     ];
     let body = vec![
         row_value_line(false, "Sandbox ", "off ", palette.muted, Some("no backend")),
-        sandbox_description(SANDBOX_DESC),
         row_value_line(
             false,
             "Network ",
-            "deny requested",
+            "allow",
             palette.error,
             Some("unenforced"),
         ),
-        sandbox_description(SANDBOX_NETWORK_DESC),
-        sandbox_description("project network blocked · selected HTTPS at high autonomy"),
+        sandbox_description("commands offline"),
+        sandbox_description("web tools blocked"),
+        sandbox_description("Bonsai can handle eligible localhost and selected HTTPS reads"),
+        sandbox_description(
+            "Selected public reads can run automatically in a trusted foreground session.",
+        ),
         Line::from(""),
         section_header("Writable paths"),
         Line::from(vec![

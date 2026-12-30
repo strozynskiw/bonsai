@@ -566,6 +566,10 @@ are off by default; session alerts ship conservative soft defaults you can
 raise or disable per row, and command-line limits still override saved values
 for that run.
 
+In `/settings` and `/mode`, self-review `auto` means **currently off** at
+every autonomy level. The [network setting](sandbox.md#network-policy)
+shows what commands and web tools can reach on this machine.
+
 Budget time rows are labelled by the clock they charge: `session compute` is
 the default policy's active-compute clock, not wall time. See
 [Runtime timing](timing.md) for what each clock contains, and for the

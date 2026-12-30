@@ -63,29 +63,33 @@ fn mode_picker_current_label(app: &AppState, axis: ModeAxisId) -> &'static str {
     }
 }
 
-/// Optional inline note shown after a value row, calling out edge cases
-/// (no backend, unenforced network deny, network a no-op while confinement
-/// is off). Returning None for healthy states keeps the row clean.
+/// Show the effective state alongside a selected preference.
 fn mode_picker_note_for(app: &AppState, axis: ModeAxisId) -> Option<&'static str> {
     match axis {
         ModeAxisId::Autonomy => None,
-        ModeAxisId::SelfReview => match app.modes.self_review_mode {
-            crate::self_review::SelfReviewMode::Auto => Some("off by default"),
-            _ => None,
-        },
+        ModeAxisId::SelfReview => app
+            .modes
+            .self_review_mode
+            .auto_note(app.modes.approval_level),
         ModeAxisId::SandboxConfinement => match app.sandbox.as_ref() {
             Some(sandbox) if !sandbox.backend().is_available() => Some("no backend"),
             _ => None,
         },
-        ModeAxisId::SandboxNetwork => match app.sandbox.as_ref() {
-            Some(sandbox)
-                if sandbox.deny_network() && sandbox.backend().network_gap().is_some() =>
-            {
-                sandbox.backend().network_gap()
-            }
-            Some(sandbox) if !sandbox.is_enabled() => Some("no effect while off"),
-            _ => None,
-        },
+        ModeAxisId::SandboxNetwork => app
+            .sandbox
+            .as_ref()
+            .map(crate::sandbox::CommandSandbox::network_summary),
+    }
+}
+
+impl AppState {
+    /// Refresh the effective notes too, including after a refused change.
+    pub(crate) fn refresh_mode_picker_rows(&mut self) {
+        use crate::tui::event::{ModalKind, PickerModal};
+        let updated = seed_mode_picker_rows(self);
+        if let Some(ModalKind::Picker(PickerModal::ModePicker { rows, .. })) = &mut self.modal {
+            *rows = updated;
+        }
     }
 }
 

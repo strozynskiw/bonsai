@@ -312,8 +312,7 @@ pub(in crate::tui::run) async fn apply_sandbox_command(
             return;
         }
     };
-    let state = if sandbox.is_active() { "on" } else { "off" };
-    let status = format!("Sandbox {state} · {}", sandbox.network_summary());
+    let status = sandbox.network_summary();
     match save {
         Err(err) => push_command_message(
             app,

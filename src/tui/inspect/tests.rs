@@ -1930,19 +1930,19 @@ fn compact_find_keeps_approval_and_sandbox_status_readable() {
     app.reduce(Action::Open(Start::Find).into());
     for width in [40, 64, 80, 104] {
         let text = screen(&app, width, 10);
-        assert!(text.contains("ask · sandbox no-net"), "{text}");
+        assert!(text.contains("ask · commands offline"), "{text}");
     }
 
     app.modes.approval_level = ApprovalLevel::AutoAccept;
     app.sandbox = Some(crate::sandbox::CommandSandbox::disabled());
     let text = screen(&app, 40, 10);
     assert!(
-        text.contains("auto-accept·Bash→balanced · sandbox none"),
+        text.contains("auto-accept·Bash→balanced · no sandbox"),
         "{text}"
     );
     let wide = screen(&app, 104, 26);
     assert!(
-        wide.contains("auto-accept · Bash → balanced · sandbox none"),
+        wide.contains("auto-accept · Bash → balanced · no sandbox"),
         "{wide}"
     );
 }

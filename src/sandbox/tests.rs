@@ -51,6 +51,57 @@ fn disabled_command_runs_plain_shell() {
 }
 
 #[test]
+fn network_display_reports_the_active_command_and_web_limits() {
+    let root = tempfile::tempdir().unwrap();
+    for (backend, expected) in [
+        (SandboxBackend::test_seatbelt(), "commands offline"),
+        (SandboxBackend::test_bubblewrap(true), "commands offline"),
+        (
+            SandboxBackend::test_bubblewrap(false),
+            "sandbox net unenforced",
+        ),
+        (SandboxBackend::test_landlock(true), "landlock TCP blocked"),
+        (
+            SandboxBackend::test_landlock(false),
+            "landlock net unenforced",
+        ),
+    ] {
+        let sandbox = CommandSandbox::new(backend, root.path());
+        sandbox.set_enabled(true);
+        for mode in [NetworkMode::Auto, NetworkMode::Deny] {
+            sandbox.set_network_mode(mode);
+            assert_eq!(sandbox.network_label(), expected);
+            let summary = sandbox.network_summary();
+            assert!(summary.contains("web tools blocked"));
+            assert_eq!(
+                summary.contains("eligible localhost"),
+                sandbox.backend().supports_network_deny()
+            );
+            assert_eq!(
+                summary.contains("selected HTTPS reads"),
+                sandbox.backend().supports_network_deny() && mode == NetworkMode::Auto
+            );
+        }
+        sandbox.set_network_mode(NetworkMode::Allow);
+        assert!(sandbox.network_summary().contains("network allowed"));
+        assert!(sandbox.network_summary().contains("web tools"));
+        sandbox.set_enabled(false);
+        sandbox.set_network_mode(NetworkMode::Deny);
+        assert_eq!(
+            sandbox.network_summary(),
+            "sandbox off · network allowed for commands and web tools"
+        );
+    }
+    let sandbox = CommandSandbox::disabled();
+    sandbox.set_enabled(true);
+    sandbox.set_network_mode(NetworkMode::Auto);
+    assert_eq!(
+        sandbox.network_summary(),
+        "no sandbox · network allowed for commands and web tools"
+    );
+}
+
+#[test]
 fn unavailable_backend_reports_no_capabilities() {
     assert!(!SandboxBackend::Unavailable.is_available());
     assert!(!SandboxBackend::Unavailable.supports_network_deny());

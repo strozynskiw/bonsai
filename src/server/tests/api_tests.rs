@@ -413,6 +413,22 @@ async fn wait_http_idle(h: &HttpFixture) {
 }
 
 #[tokio::test]
+async fn network_display_belongs_only_to_the_live_session() {
+    let h = HttpFixture::new().await;
+    let path = format!("/sessions/{}", h.f.id);
+    let saved: Value = h.get(&path).send().await.unwrap().json().await.unwrap();
+    assert!(saved.get("sandbox").is_none());
+    assert_eq!(h.f.factory.builds.load(Ordering::SeqCst), 0);
+    h.resume().await;
+    let live: Value = h.get(&path).send().await.unwrap().json().await.unwrap();
+    assert!(
+        live["sandbox"]
+            .as_str()
+            .is_some_and(|text| text.contains("web tools"))
+    );
+}
+
+#[tokio::test]
 async fn listing_projects_live_progress_without_waiting_for_the_engine_lock() {
     use crate::output::OutputSink;
     use crate::todo::{TodoItem, TodoStatus};

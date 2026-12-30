@@ -1164,7 +1164,7 @@ fn short_mode_picker_keeps_focused_sandbox_row_and_header_visible() {
             key: "mode",
             values: &["auto", "off"],
             current: 0,
-            note: Some("off by default"),
+            note: Some("currently off"),
         },
         ModeRow::Header("Sandbox"),
         ModeRow::Value {
@@ -1493,6 +1493,54 @@ fn settings_ultra_narrow_table_truncates_key_and_keeps_selected_value() {
         !text.contains("exceptionally"),
         "the full oversized key should not consume the row: {text}"
     );
+}
+
+#[test]
+fn network_display_is_legible_in_narrow_settings_mode_and_sandbox() {
+    use crate::tui::event::{AppAction, ModalAction};
+    let mut app = crate::tui::test_utils::app();
+    let sandbox = crate::sandbox::CommandSandbox::new(
+        crate::sandbox::SandboxBackend::test_seatbelt(),
+        std::path::Path::new("."),
+    );
+    sandbox.set_enabled(true);
+    sandbox.set_network_mode(crate::sandbox::NetworkMode::Auto);
+    app.sandbox = Some(sandbox);
+    app.modes.self_review_mode = crate::self_review::SelfReviewMode::Auto;
+    let area = Rect::new(0, 0, 40, 14);
+    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let review = rows
+        .iter()
+        .position(|row| {
+            matches!(
+                row,
+                SettingsRow::Choice {
+                    id: SettingId::SelfReview,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let text = buffer_text(&render_settings_to_buffer(area, &rows, review));
+    assert!(text.contains("currently off"), "{text}");
+    let settings = render_settings_to_buffer(area, &rows, rows.len() - 1);
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+        PickerModal::ModePicker {
+            rows: Vec::new(),
+            cursor: 0,
+        },
+    ))));
+    let mode = render_app_to_buffer(area, &app);
+    app.modal = Some(ModalKind::Manager(ManagerModal::SandboxStatus {
+        cursor: 1,
+    }));
+    let status = render_app_to_buffer(area, &app);
+    for frame in [settings, mode, status] {
+        let text = buffer_text(&frame);
+        for phrase in ["commands offline", "web tools blocked"] {
+            assert!(text.contains(phrase), "missing {phrase} in {text}");
+        }
+    }
 }
 
 #[test]

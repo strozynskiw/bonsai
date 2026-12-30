@@ -318,6 +318,7 @@ pub(crate) fn snapshot(
     let includes_notice = s.unsaved_result
         && (offset..offset.saturating_add(limit)).contains(&s.transcript_total.saturating_sub(1));
     json!({"session_id":s.control.session_id.as_i64(),"unsaved_result":includes_notice,"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),"supports_images":s.control.supports_images,
+        "sandbox":s.sandbox,
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
         "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset.saturating_sub(s.transcript_offset)).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript_total,"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"draft":s.draft,"queued_followups":s.queued_followups,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2,"context_tokens":s.context.used,"context_limit":s.context.limit}})

@@ -63,7 +63,7 @@ pub(crate) fn sandbox_net_message(sandbox: &CommandSandbox) -> String {
     let word = network_word(on);
     if on && sandbox.backend().blocks_tcp() && !sandbox.backend().supports_network_deny() {
         format!(
-            "Network egress set to {word}, but the active backend ({}) blocks TCP only.",
+            "Network egress set to {word}, but the active backend ({}) blocks TCP and may let other traffic through.",
             sandbox.backend().label(),
         )
     } else if on && !sandbox.backend().supports_network_deny() {
@@ -108,7 +108,7 @@ fn network_state(sandbox: &CommandSandbox) -> &'static str {
         && sandbox.backend().blocks_tcp()
         && !sandbox.backend().supports_network_deny()
     {
-        "denied (TCP only)"
+        "denied (TCP blocked, other traffic may pass)"
     } else if sandbox.deny_network() && !sandbox.backend().supports_network_deny() {
         "denied (unenforced)"
     } else {

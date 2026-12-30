@@ -5,16 +5,12 @@
 //! critique ("did I actually satisfy the ask, regress, or leave something
 //! half-finished?") composed from the same diff context `/review` uses, injected
 //! back into the conversation so the agent can *fix* what it finds before
-//! handing control back. It is effectively mandatory inside autonomous runs,
-//! where no human eyeballs each change — hence the `Auto` default ties it to the
-//! autonomy level.
+//! handing control back.
 
 use crate::tool::ApprovalLevel;
 
-/// How the self-review pass is gated. `Auto` (the default) ties it to the
-/// autonomy level — on at `balanced` (the default level) and higher, off only at
-/// the tight-control levels (`ask`/`conservative`) where the human gates each
-/// action anyway. The explicit modes override that.
+/// How the self-review pass is gated. The saved `Auto` preference currently
+/// skips the pass at every autonomy level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
 pub(crate) enum SelfReviewMode {
     /// The default: off. Kept as a variant because it is persisted.
@@ -320,6 +316,15 @@ impl SelfReviewMode {
             Self::On => SelfReviewDecision::Run,
             Self::Ask => SelfReviewDecision::Ask,
         }
+    }
+
+    /// Explain an automatic setting next to its saved value in a picker.
+    pub(crate) fn auto_note(self, level: ApprovalLevel) -> Option<&'static str> {
+        (self == Self::Auto).then(|| match self.decision(level) {
+            SelfReviewDecision::Skip => "currently off",
+            SelfReviewDecision::Run => "currently on",
+            SelfReviewDecision::Ask => "currently asks",
+        })
     }
 
     /// Human-readable status line, spelling out what `auto` resolves to right now.

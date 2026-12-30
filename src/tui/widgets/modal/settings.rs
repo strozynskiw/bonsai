@@ -63,14 +63,23 @@ pub(super) fn render_settings(
         };
         // Keep the selected setting's explanation intact on narrow screens.
         let full = format!("Choices apply live · {hint}");
-        vec![
-            modal_subtitle(if full.width() <= usize::from(content.width) {
-                full
-            } else {
-                hint
-            }),
-            footer_hint_line(SETTINGS_HINTS),
-        ]
+        let mut lines = if full.width() <= usize::from(content.width) {
+            vec![modal_subtitle(full)]
+        } else if hint.width() > usize::from(content.width)
+            && matches!(
+                rows.get(cursor),
+                Some(SettingsRow::Choice {
+                    id: crate::tui::event::SettingId::SandboxNetwork,
+                    ..
+                })
+            )
+        {
+            hint.split(" · ").map(modal_subtitle).collect()
+        } else {
+            vec![modal_subtitle(hint)]
+        };
+        lines.push(footer_hint_line(SETTINGS_HINTS));
+        lines
     } else {
         settings_footer(restart)
     };

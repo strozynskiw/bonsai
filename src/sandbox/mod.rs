@@ -112,7 +112,7 @@ impl SandboxBackend {
         if self.supports_network_deny() {
             None
         } else if self.blocks_tcp() {
-            Some("TCP only")
+            Some("partial block")
         } else {
             Some("unenforced")
         }
@@ -525,24 +525,42 @@ impl CommandSandbox {
         self.is_active() && self.deny_network() && self.live.backend.supports_network_deny()
     }
 
+    /// Effective limits on direct commands and web tools. With a full
+    /// command block, also name the requests Bonsai can handle separately.
     pub(crate) fn network_summary(&self) -> &'static str {
-        if self.process_network_denied() {
-            if self.auto_https_enabled() {
-                "project network blocked · selected HTTPS at high autonomy"
-            } else if self.network_mode() == NetworkMode::Auto {
-                "process network blocked · automatic HTTPS unavailable"
+        let backend = &self.live.backend;
+        let landlock = matches!(backend, SandboxBackend::Landlock { .. });
+        if !backend.is_available() {
+            "no sandbox · network allowed for commands and web tools"
+        } else if !self.is_enabled() {
+            "sandbox off · network allowed for commands and web tools"
+        } else if !self.deny_network() {
+            if landlock {
+                "landlock network allowed · web tools follow domain rules"
             } else {
-                "process and built-in network blocked"
+                "network allowed · web tools follow domain rules"
             }
-        } else if self.is_active() && self.deny_network() && self.live.backend.blocks_tcp() {
-            "process TCP blocked, other traffic not, built-in network blocked"
-        } else if self.is_active() && self.deny_network() {
-            "process block unenforced, built-in network blocked"
-        } else if self.deny_network() {
-            "network allowed (block inactive)"
+        } else if self.process_network_denied() {
+            if self.auto_https_enabled() {
+                "commands offline · web tools blocked · Bonsai can handle eligible localhost and selected HTTPS reads"
+            } else {
+                "commands offline · web tools blocked · Bonsai can handle eligible localhost reads"
+            }
+        } else if backend.blocks_tcp() {
+            "landlock TCP blocked · web tools blocked"
+        } else if landlock {
+            "landlock net unenforced · web tools blocked"
         } else {
-            "network allowed"
+            "sandbox net unenforced · web tools blocked"
         }
+    }
+
+    /// The lead clause is short enough for the composer status line.
+    pub(crate) fn network_label(&self) -> &'static str {
+        let summary = self.network_summary();
+        summary
+            .split_once(" · ")
+            .map_or(summary, |(label, _)| label)
     }
 
     /// Whether confinement will be applied for the next spawn — purely a function

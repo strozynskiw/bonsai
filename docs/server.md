@@ -404,6 +404,11 @@ format and dimensions on at most two blocking workers before taking the shared
 mutation fence. Only message requests have a 15 MiB encoded-body allowance;
 other bodies retain 1 MiB, and message text remains capped at 1 MiB.
 
+Loaded session snapshots (GET and SSE) include `sandbox`, display text for
+the current [command and web tool limits](sandbox.md#network-policy) in
+**Run details → Activity**. Unloaded history omits it. Clients must use
+the normal permission flow regardless of this label.
+
 Loaded snapshots expose `supports_images`, using the same catalog attachment
 feature or provider vision capability as the TUI. A nonvision model returns
 409 `image_model_unsupported`; invalid uploads return 400 `invalid_images`,

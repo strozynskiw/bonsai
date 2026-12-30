@@ -590,30 +590,7 @@ fn approval_status_pill(app: &AppState) -> Span<'static> {
 
 /// Compact label for the OS sandbox posture.
 fn sandbox_label(sandbox: &crate::sandbox::CommandSandbox) -> &'static str {
-    if sandbox.process_network_denied() {
-        "sandbox no-net"
-    } else if matches!(
-        sandbox.backend(),
-        crate::sandbox::SandboxBackend::Landlock { .. }
-    ) && sandbox.is_active()
-    {
-        // Name the weaker fallback, because Bash keeps more prompts with it.
-        if sandbox.deny_network() && sandbox.backend().blocks_tcp() {
-            "landlock no-tcp"
-        } else if sandbox.deny_network() {
-            "landlock net unenforced"
-        } else {
-            "landlock on"
-        }
-    } else if sandbox.is_active() && sandbox.deny_network() {
-        "sandbox net unenforced"
-    } else if sandbox.is_active() {
-        "sandbox on"
-    } else if !sandbox.backend().is_available() {
-        "sandbox none"
-    } else {
-        "sandbox off"
-    }
+    sandbox.network_label()
 }
 
 fn sandbox_marker_style(sandbox: &crate::sandbox::CommandSandbox) -> Style {
