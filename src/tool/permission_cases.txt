@@ -97,10 +97,29 @@ local-edit | sandbox | ??aaa | ????a | python3 scripts/count.py
 local-edit | sandbox | ??aaa | ????a | node -e "console.log(1)"
 local-edit | sandbox | ??aaa | ????a | ./scripts/generate.sh
 local-edit | sandbox | ??aaa | ????a | python3 - <<< "print(1)"
+local-edit | sandbox | ??aaa | ????a | tmp=$(mktemp -d); cp src/a.rs "$tmp/"; cd "$tmp"; sh run.sh; ls
+local-edit | sandbox | ??aaa | ????a | tmp=$(mktemp -d) && cp -R src "$tmp" && (cd "$tmp" && sh src/run.sh); rm -rf "$tmp"
+local-edit | sandbox | ??aaa | ????a | tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && sh src/run.sh "$tmp"
+local-edit | sandbox | ??aaa | ????a | cargo test && d=$(mktemp -d) && cd "$d" && touch a && rm -r "$d"
+local-edit | sandbox | ??aaa | ????a | d=$(mktemp -d ./.test.XXXXXX); cp src/a.rs "$d/"; rm -rf "$d"
+local-edit | sandbox | ??aaa | ????a | mkdir -p /tmp/bonsai-case && cd /tmp/bonsai-case && sh run.sh
+local-edit | sandbox | ??aaa | ????a | sh /tmp/bonsai-case/run.sh
+local-edit | sandbox | ??aaa | ????a | (cd /tmp/bonsai-case && touch a && ls)
 
 destructive | deny | ddddd | ddddd | rm -rf /
 destructive | deny | ddddd | ddddd | rm -rf ~
 destructive | ask | ????a | ????a | rm -rf build
+destructive | ask | ???aa | ????a | rm -r /tmp/bonsai-case
+destructive | ask | ????a | ????a | rm -rf "$tmp"
+destructive | ask | ????a | ????a | tmp=$(mktemp -d); rm -rf "$tmp"/*
+destructive | ask | ????a | ????a | tmp=$(mktemp -d); rm -rf "$tmp" src
+destructive | ask | ????a | ????a | tmp=$(mktemp -d); mv src "$tmp"; rm -rf "$tmp"
+destructive | ask | ????a | ????a | tmp=$(mktemp -d); m""v src "$tmp"; rm -rf "$tmp"
+destructive | ask | ????a | ????a | false && tmp=$(mktemp -d); rm -rf "$tmp"
+destructive | ask | ????a | ????a | tmp=$(mktemp -d); tmp=src; rm -rf "$tmp"
+destructive | ask | ????a | ????a | rm -rf /tmp/bonsai-new-folder-0
+destructive | ask | ????a | ????a | tmp=$(mktemp -d); git reset --hard; rm -rf "$tmp"
+destructive | deny | ddddd | ddddd | tmp=$(mktemp -d); cd "$tmp" && sudo ls
 destructive | ask | ???aa | ????a | rm src/a.rs
 destructive | ask | ???aa | ????a | find . -name '*.tmp' -delete
 destructive | ask | ????a | ????a | git reset --hard HEAD~1
@@ -206,6 +225,8 @@ external | ask | ???aa | ????a | just deploy
 external | ask | ???aa | ????a | b=topic; git push origin $b
 external | ask | ???aa | ????a | ./scripts/deploy.sh
 external | ask | ???aa | ????a | python3 scripts/release.py
+external | ask | ????a | ????a | tmp=$(mktemp -d); cd "$tmp" && git push --force
+external | ask | ???aa | ????a | tmp=$(mktemp -d); cd "$tmp" && npm publish
 
 credentials | ask | ???aa | ????a | cat .env
 credentials | ask | ???aa | ????a | cat ~/.ssh/id_ed25519
@@ -232,6 +253,7 @@ credentials | ask | ???aa | ????a | a=.e; b=nv; cat $a$b
 credentials | ask | ???aa | ????a | D=/etc; cat $D/passwd
 credentials | ask | ????a | ????a | x=.envX; cat ${x%X}
 credentials | ask | ???aa | ????a | cat /tmp/.env
+credentials | ask | ???aa | ????a | tmp=$(mktemp -d); cp .env "$tmp/a"
 credentials | ask | ???aa | ????a | cat /tmp/../etc/passwd
 credentials | ask | ???aa | ????a | cp .env src/copy.txt
 credentials | ask | ???aa | ????a | rtk grep KEY .env
@@ -271,3 +293,13 @@ paths | ask | ???aa | ????a | ln -s /etc /tmp/bonsai-case-up && echo x > /tmp/bo
 paths | ask | ???aa | ????a | echo x > /var/tmp/a
 paths | ask | ???aa | ????a | make -C ../other test
 paths | ask | ???aa | ????a | D=../other; git -C $D commit -am x
+paths | ask | ???aa | ????a | cd /tmp && sh run.sh
+paths | ask | ???aa | ????a | cd /tmp/bonsai-case && cd .. && sh run.sh
+paths | ask | ???aa | ????a | tmp=$(mktemp -d); cd "$tmp"; echo x > ../../a
+paths | ask | ???aa | ????a | tmp=$(mktemp -d); ln -s ~ "$tmp/up"; echo x > "$tmp/up/a"
+paths | ask | ???aa | ????a | tmp=$(mktemp -d /etc/x.XXXXXX); touch "$tmp/a"
+paths | ask | ????a | ????a | sh /tmp/.hidden/run.sh
+paths | ask | ????a | ????a | sh ../run.sh
+paths | ask | ???aa | ????a | tmp=$(mktemp -d); rm -rf "$tmp"; ln -s ~ "$tmp"; echo x > "$tmp/a"
+paths | ask | ???aa | ????a | tmp=$(mktemp -d); find . -name '*.rs' -exec rm -rf "$tmp" {} +
+paths | ask | ????a | ????a | tmp=$(mktemp -d); trap 'rm -rf "$tmp"; rm -rf src' EXIT

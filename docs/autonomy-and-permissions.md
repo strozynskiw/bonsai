@@ -85,6 +85,17 @@ How classification works:
   temp folder is like reading in the project, and writing there is medium.
   Paths with `..`, names that start with a dot, credential files and links that
   lead elsewhere keep asking. So does removing files.
+- **Scratch folders are a place to work in an offline sandbox.** From
+  `balanced`, commands and scripts then also run in a named folder below the
+  temp folder, as in `cd /tmp/try && sh run.sh`, but not in `/tmp` itself.
+  Without the offline sandbox they ask.
+- **New temp folders are followed.** With the same sandbox, after
+  `tmp=$(mktemp -d)` a request can use `"$tmp"` and remove it again with
+  `rm -rf "$tmp"`, also in a `trap`. Nothing older than the request can be in
+  that folder. Bonsai still asks when the variable could hold anything else,
+  when files were moved into the folder, and when the removal names more than
+  this one folder. Removing a folder by its written-out path always asks at
+  `balanced`.
 - **Servers on this computer can be read.** `curl` with GET or HEAD to
   `localhost`, `127.0.0.1` or `[::1]` is read-only. Sending data, following
   redirects (`-L`), saving to a file and any option Bonsai does not know stay
@@ -98,7 +109,7 @@ How classification works:
   or an earlier `cd`, and when it does more than read in a folder outside
   (`cd .. && make`, `git -C ../other commit`). So is reading credentials or
   files outside through a link. When a folder is only known at run time, as in
-  `cd "$dir" && make`, bonsai asks. This covers the files a command names;
+  `cd "$dir" && make`, bonsai asks, except for the new temp folders above. This covers the files a command names;
   a target that is itself a variable (`> "$file"`) and what a program opens by
   itself are left to the [sandbox](sandbox.md).
 - **Names that publish ask.** `make`, Gradle and Maven tasks and package scripts

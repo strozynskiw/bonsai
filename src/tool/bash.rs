@@ -54,6 +54,7 @@ mod policy;
 #[cfg(test)]
 mod qualification;
 mod reach;
+mod scratch;
 use policy::{CommandApprovalRequest, CommandDecision, emit_hook_warnings};
 
 #[derive(Deserialize)]

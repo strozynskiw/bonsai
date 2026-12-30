@@ -13,6 +13,8 @@ mod arguments;
 
 pub(super) use arguments::{Operation, arguments_tier, loopback_read};
 
+use std::path::Path;
+
 use super::bash::command::{
     CommandAnalysis, NUMBER_SUBSTITUTION_PLACEHOLDER, PLAIN_SUBSTITUTION_PLACEHOLDER,
     SUBSTITUTION_PLACEHOLDER, is_safe_env_assignment,
@@ -398,11 +400,14 @@ fn runs_project_code(command: &str) -> bool {
     }
     if raw_prog.contains('/') {
         // `PATH=./x tool` names an assignment, not a script.
-        return !raw_prog.contains('=') && is_workspace_path(raw_prog);
+        return !raw_prog.contains('=')
+            && (is_workspace_path(raw_prog) || is_in_scratch_folder(raw_prog));
     }
     if SHELL_INTERPRETERS.contains(&prog) {
         // A script file, never `-c` or standard input.
-        return args.first().is_some_and(|script| is_workspace_path(script));
+        return args
+            .first()
+            .is_some_and(|script| is_workspace_path(script) || is_in_scratch_folder(script));
     }
     TOOLS.contains(&prog)
 }
@@ -448,6 +453,34 @@ fn is_workspace_path(path: &str) -> bool {
     !path.starts_with(['/', '~', '-', '<', '>', '|', '&'])
         && !path.contains(['$', '`', '*', '?', '['])
         && !path.split('/').any(|component| component == "..")
+}
+
+/// A file in a named folder below the temp folder, written out in full. A
+/// script there is as good as one in the project once a sandbox bounds it.
+fn is_in_scratch_folder(path: &str) -> bool {
+    !path.contains(['$', '`', '*', '?', '['])
+        && Path::new(path)
+            .parent()
+            .is_some_and(|folder| scratch_folder(folder).is_some())
+}
+
+/// The named folder right below the temp folder that holds `path`. Names with
+/// a dot in front belong to other programs.
+pub(in crate::tool) fn scratch_folder(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .take_while(|folder| {
+            folder
+                .parent()
+                .and_then(Path::to_str)
+                .is_some_and(is_scratch_path)
+        })
+        .last()
+        .filter(|folder| {
+            folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| !name.starts_with('.'))
+        })
 }
 
 /// Classify a bash invocation: the most dangerous tier across all of its

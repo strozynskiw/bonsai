@@ -9,9 +9,10 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::BashTool;
-use super::command::CommandAnalysis;
+use super::command::{CommandAnalysis, analyze_command};
 use super::planning::{PlanningCommand, PlanningCommandKind};
 use super::reach::{Reach, reach};
+use super::scratch::with_new_folders;
 use super::session::EscapeApproval;
 use crate::approval_review::{ReviewKind, ReviewRequest};
 use crate::interaction::{
@@ -232,6 +233,34 @@ struct PromptContext<'a> {
     reviewable: bool,
 }
 
+/// How risky a command is where it would run.
+#[derive(Debug, Clone, Copy)]
+struct Rating {
+    tier: RiskTier,
+    reach: Option<Reach>,
+}
+
+fn rated_gate(
+    check: &CommandPermissionCheck,
+    analysis: &CommandAnalysis,
+    level: ApprovalLevel,
+    confinement: Confinement,
+    rated: Rating,
+) -> (PermissionMatch, GateVerdict) {
+    reach_gate(
+        confined_permission_gate(
+            &check.permissions,
+            analysis,
+            check.exact_approval,
+            level,
+            confinement,
+        ),
+        rated.reach,
+        check.exact_approval,
+        level,
+    )
+}
+
 /// What the rules and the autonomy level say about one command.
 struct Judgement {
     plan: ActionPlan,
@@ -339,34 +368,28 @@ impl BashTool {
         } else {
             Confinement::Open
         };
-        let reach = reach(analysis, command, cwd, &self.canonical_project_root);
-        let tier = confinement
-            .classify(analysis)
-            .max(reach.map_or(RiskTier::ReadOnly, Reach::tier));
         let stays_confined = matches!(request, CommandApprovalRequest::CommandOnly(_));
-        let plan =
-            ActionPlan::new("bash", command, [ActionEffect::CodeExecution]).with_risk_tier(tier);
+        let rating = |confinement| self.rate(cwd, command, analysis, confinement);
         let mut remedy = None;
         let mut reviewable = false;
+        let mut rated = rating(confinement);
         let (permission, verdict) = match self.permissions.check_command_detailed(
             cwd,
             command,
             analysis.permission_commands(),
         ) {
             Ok(check) => {
-                let gate = |confinement| {
-                    reach_gate(
-                        confined_permission_gate(
-                            &check.permissions,
-                            analysis,
-                            check.exact_approval,
-                            level,
-                            confinement,
-                        ),
-                        reach,
-                        check.exact_approval,
-                        level,
-                    )
+                let gate = |confinement, rated| {
+                    let gated = rated_gate(&check, analysis, level, confinement, rated);
+                    // Only a rating can be mended, never a rule of the user.
+                    if gated.1 == GateVerdict::NeedsPrompt
+                        && confinement == Confinement::Offline
+                        && !check.asks_by_rule()
+                        && let Some(mended) = self.gate_with_new_folders(cwd, command, level)
+                    {
+                        return mended;
+                    }
+                    (gated.0, gated.1, rated)
                 };
                 // What the user could change so that this no longer asks.
                 let setting = match confinement {
@@ -376,30 +399,77 @@ impl BashTool {
                     }
                     Confinement::Open | Confinement::Offline => None,
                 };
+                let (permission, verdict, used) = gate(confinement, rated);
                 if let Some(setting) = setting
-                    && !matches!(gate(confinement).1, GateVerdict::AutoApproved { .. })
+                    && !matches!(verdict, GateVerdict::AutoApproved { .. })
                     && matches!(
-                        gate(Confinement::Offline).1,
+                        gate(Confinement::Offline, rating(Confinement::Offline)).1,
                         GateVerdict::AutoApproved { .. }
                     )
                 {
                     remedy = Some(setting);
                 }
-                reviewable = stays_confined && is_reviewable(&check, analysis, reach);
-                gate(confinement)
+                rated = used;
+                reviewable = stays_confined && is_reviewable(&check, analysis, rated.reach);
+                (permission, verdict)
             }
             Err(denied) => (denied, GateVerdict::Deny),
         };
+        let plan = ActionPlan::new("bash", command, [ActionEffect::CodeExecution])
+            .with_risk_tier(rated.tier);
         Judgement {
             plan,
             permission,
             level,
             confinement,
-            reach,
+            reach: rated.reach,
             remedy,
             reviewable,
             verdict,
         }
+    }
+
+    fn rate(
+        &self,
+        cwd: &Path,
+        command: &str,
+        analysis: &CommandAnalysis,
+        confinement: Confinement,
+    ) -> Rating {
+        let reach = reach(
+            analysis,
+            command,
+            cwd,
+            &self.canonical_project_root,
+            confinement,
+        );
+        Rating {
+            tier: confinement
+                .classify(analysis)
+                .max(reach.map_or(RiskTier::ReadOnly, Reach::tier)),
+            reach,
+        }
+    }
+
+    /// Judge the request once more with the temp folders it makes written out.
+    /// Returns a verdict only if it then runs without a question.
+    fn gate_with_new_folders(
+        &self,
+        cwd: &Path,
+        command: &str,
+        level: ApprovalLevel,
+    ) -> Option<(PermissionMatch, GateVerdict, Rating)> {
+        let written_out = with_new_folders(command)?;
+        let analysis = analyze_command(&written_out);
+        let check = self
+            .permissions
+            .check_command_detailed(cwd, command, analysis.permission_commands())
+            .ok()?;
+        let confinement = Confinement::Offline;
+        let rated = self.rate(cwd, &written_out, &analysis, confinement);
+        let (permission, verdict) = rated_gate(&check, &analysis, level, confinement, rated);
+        (!check.asks_by_rule() && matches!(verdict, GateVerdict::AutoApproved { .. }))
+            .then_some((permission, verdict, rated))
     }
 
     /// Whether `command` would run right now without a question. A command that

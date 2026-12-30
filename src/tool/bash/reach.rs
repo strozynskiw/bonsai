@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use super::command::{CommandAnalysis, PATH_SUBSTITUTION_PLACEHOLDER, SUBSTITUTION_PLACEHOLDER};
 use crate::tool::risk::{
     Confinement, Operation, RiskTier, is_home_path, is_protected_file, is_scratch_path,
-    names_credentials,
+    names_credentials, scratch_folder,
 };
 
 /// Matches the limit Linux puts on links in one path.
@@ -66,12 +66,25 @@ pub(super) fn reach(
     command: &str,
     cwd: &Path,
     root: &Path,
+    confinement: Confinement,
 ) -> Option<Reach> {
+    let scratch_allowed = confinement == Confinement::Offline;
+    // An earlier `cd` can have left the shell in a scratch folder.
+    let start = scratch_folder(cwd)
+        .filter(|folder| scratch_allowed && !folder_holds_project(folder, root))
+        .map_or_else(
+            || Place::At(cwd.to_path_buf()),
+            |folder| Place::Scratch {
+                folder: folder.to_path_buf(),
+                path: cwd.to_path_buf(),
+            },
+        );
     let mut walk = Walk {
         root,
         start: cwd,
-        places: vec![Place::At(cwd.to_path_buf())],
-        previous: vec![Place::At(cwd.to_path_buf())],
+        scratch_allowed,
+        places: vec![start.clone()],
+        previous: vec![start],
         planned_links: Vec::new(),
         order: Order::of(command),
     };
@@ -93,8 +106,36 @@ pub(super) fn reach(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
     At(PathBuf),
+    /// In a named folder below the temp folder, entered by its full path. An
+    /// offline sandbox keeps what runs there inside the project and the temp
+    /// folder.
+    Scratch {
+        folder: PathBuf,
+        path: PathBuf,
+    },
     /// Known to be elsewhere, or not known at all.
     Elsewhere,
+}
+
+impl Place {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::At(path) | Self::Scratch { path, .. } => Some(path),
+            Self::Elsewhere => None,
+        }
+    }
+
+    /// What `target` is relative to. A full path is known from everywhere.
+    fn base_of(&self, target: &str) -> Option<&Path> {
+        self.path()
+            .or_else(|| Path::new(target).is_absolute().then(|| Path::new("/")))
+    }
+}
+
+/// A project can lie in the temp folder itself. What is around it is not
+/// scratch then.
+fn folder_holds_project(folder: &Path, root: &Path) -> bool {
+    root.starts_with(folder)
 }
 
 /// Whether every `cd` in a request surely took effect for what follows it.
@@ -137,6 +178,7 @@ impl Order {
 struct Walk<'a> {
     root: &'a Path,
     start: &'a Path,
+    scratch_allowed: bool,
     places: Vec<Place>,
     previous: Vec<Place>,
     /// Links an earlier part of the same request creates, with their targets.
@@ -155,9 +197,10 @@ impl Walk<'_> {
         }
         let places = self.places_of(operation);
         if let Some(name) = operation.checked_out_name()
-            && places.iter().any(|place| match place {
-                Place::At(base) => base.join(name).symlink_metadata().is_ok(),
-                Place::Elsewhere => true,
+            && places.iter().any(|place| {
+                place
+                    .path()
+                    .is_none_or(|base| base.join(name).symlink_metadata().is_ok())
             })
         {
             return Some(Reach::DiscardsEdits);
@@ -175,7 +218,11 @@ impl Walk<'_> {
     }
 
     fn is_inside(&self, place: &Place) -> bool {
-        matches!(place, Place::At(path) if path.starts_with(self.root))
+        match place {
+            Place::At(path) => path.starts_with(self.root),
+            Place::Scratch { .. } => true,
+            Place::Elsewhere => false,
+        }
     }
 
     /// Whether the shell would find `name` in the project before the real one.
@@ -214,7 +261,7 @@ impl Walk<'_> {
             Order::Chain => true,
             Order::Sequence => next
                 .iter()
-                .all(|place| matches!(place, Place::At(path) if path.is_dir())),
+                .all(|place| place.path().is_some_and(Path::is_dir)),
             Order::Unclear => false,
         };
         if !took_effect {
@@ -254,13 +301,24 @@ impl Walk<'_> {
         if is_home_path(target) || !is_literal(target) {
             return Place::Elsewhere;
         }
-        let base = match place {
-            Place::At(base) => base.as_path(),
-            Place::Elsewhere if Path::new(target).is_absolute() => Path::new("/"),
-            Place::Elsewhere => return Place::Elsewhere,
+        let Some(base) = place.base_of(target) else {
+            return Place::Elsewhere;
         };
-        self.resolve(&base.join(target))
-            .map_or(Place::Elsewhere, Place::At)
+        let Some(path) = self.resolve(&base.join(target)) else {
+            return Place::Elsewhere;
+        };
+        let folder = match place {
+            // `cd ../..` can lead anywhere, the folder next to this one too.
+            Place::Scratch { folder, .. } if path.starts_with(folder) => Some(folder.clone()),
+            _ if self.scratch_allowed && is_scratch_path(target) => scratch_folder(&path)
+                .filter(|folder| !folder_holds_project(folder, self.root))
+                .map(Path::to_path_buf),
+            _ => None,
+        };
+        match folder {
+            Some(folder) => Place::Scratch { folder, path },
+            None => Place::At(path),
+        }
     }
 
     /// `git -C dir` and `make -C dir` choose a directory for one command.
@@ -307,15 +365,20 @@ impl Walk<'_> {
     }
 
     fn check_write(&self, place: &Place, target: &str) -> Option<Reach> {
-        let base = match place {
-            Place::At(base) => base.as_path(),
-            Place::Elsewhere if Path::new(target).is_absolute() => Path::new("/"),
-            Place::Elsewhere => return Some(Reach::WritesOutside),
+        let Some(base) = place.base_of(target) else {
+            return Some(Reach::WritesOutside);
         };
         let scratch = is_scratch_path(target);
+        let folder = match place {
+            Place::Scratch { folder, .. } => Some(folder),
+            _ => None,
+        };
         let (known, rest) = split_literal(target);
-        // `$name/../..` could be anywhere.
-        if rest.split('/').any(|part| part.contains("..")) {
+        // `$name/../..` could be anywhere, and `$name/link/file` could go
+        // through a link this request makes.
+        if rest.split('/').any(|part| part.contains(".."))
+            || (rest.contains('/') && !self.planned_links.is_empty())
+        {
             return Some(Reach::WritesOutside);
         }
         let mut candidates = vec![base.join(known)];
@@ -328,10 +391,15 @@ impl Walk<'_> {
             };
             match resolved.strip_prefix(self.root) {
                 // Only a path that names the temp folder itself may end there.
-                Err(_) if scratch && resolved.to_str().is_some_and(is_scratch_path) => resolved
-                    .to_str()
-                    .is_none_or(is_protected_file)
-                    .then_some(Reach::WritesProtected),
+                Err(_)
+                    if folder.is_some_and(|folder| resolved.starts_with(folder))
+                        || scratch && resolved.to_str().is_some_and(is_scratch_path) =>
+                {
+                    resolved
+                        .to_str()
+                        .is_none_or(is_protected_file)
+                        .then_some(Reach::WritesProtected)
+                }
                 Err(_) => Some(Reach::WritesOutside),
                 Ok(inside) => inside
                     .to_str()
@@ -345,11 +413,7 @@ impl Walk<'_> {
     fn check_reads(&self, places: &[Place], operation: &Operation<'_>) -> Option<Reach> {
         operation.reads.iter().find_map(|target| {
             places.iter().find_map(|place| {
-                let base = match place {
-                    Place::At(base) => base.as_path(),
-                    Place::Elsewhere if Path::new(target).is_absolute() => Path::new("/"),
-                    Place::Elsewhere => return None,
-                };
+                let base = place.base_of(target)?;
                 let (known, rest) = split_literal(target);
                 let mut candidates = vec![base.join(known)];
                 if let Some(pattern) = rest.split('/').next().filter(|part| !part.is_empty()) {
@@ -401,7 +465,7 @@ impl Walk<'_> {
             [sources @ .., name] => (sources, Some(*name)),
         };
         for place in places {
-            let Place::At(base) = place else { continue };
+            let Some(base) = place.path() else { continue };
             for source in sources {
                 let target = if is_home_path(source) || !is_literal(source) {
                     PathBuf::from("/")
@@ -578,7 +642,12 @@ mod tests {
         }
 
         fn reach(&self, command: &str) -> Option<Reach> {
-            reach(&analyze_command(command), command, &self.root, &self.root)
+            self.reach_in(command, Confinement::Open)
+        }
+
+        fn reach_in(&self, command: &str, confinement: Confinement) -> Option<Reach> {
+            let analysis = analyze_command(command);
+            reach(&analysis, command, &self.root, &self.root, confinement)
         }
 
         fn assert_all(&self, expected: Option<Reach>, commands: &[&str]) {
@@ -831,6 +900,70 @@ mod tests {
             (format!("cat {base}/env"), Reach::ReadsCredentials),
         ] {
             assert_eq!(project.reach(&command), Some(expected), "{command}");
+        }
+    }
+
+    #[test]
+    fn an_offline_sandbox_makes_a_scratch_folder_a_place_to_work() {
+        let project = Project::new();
+        let scratch = tempfile::Builder::new()
+            .prefix("bonsai-test-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let base = scratch.path().to_str().unwrap();
+        std::fs::create_dir(scratch.path().join("sub")).unwrap();
+        symlink("/etc", scratch.path().join("up")).unwrap();
+        symlink(&project.root, scratch.path().join("project")).unwrap();
+        for command in [
+            format!("cd {base} && make"),
+            format!("cd {base} && touch a 'b c' && sh a"),
+            format!("(cd {base} && make)"),
+            format!("cd {base}; cd sub; make; cd ..; make"),
+            format!("cd {base} && echo x > sub/../a"),
+        ] {
+            assert_eq!(
+                project.reach_in(&command, Confinement::Offline),
+                None,
+                "{command}"
+            );
+            for confinement in [Confinement::Open, Confinement::Networked] {
+                assert!(
+                    project.reach_in(&command, confinement).is_some(),
+                    "{command}"
+                );
+            }
+        }
+        for (command, expected) in [
+            ("cd /tmp && make".to_string(), Reach::RunsOutside),
+            ("cd /tmp/.X11-unix && make".to_string(), Reach::RunsOutside),
+            (format!("cd {base}/.. && make"), Reach::RunsOutside),
+            (format!("cd {base} && cd .. && make"), Reach::RunsOutside),
+            (format!("cd {base}/up && make"), Reach::RunsOutside),
+            (format!("cd {base} && echo x > ../a"), Reach::WritesOutside),
+            (
+                format!("cd {base} && echo x > up/hosts"),
+                Reach::WritesOutside,
+            ),
+            (
+                format!("cd {base} && echo x > project/.env"),
+                Reach::WritesProtected,
+            ),
+            (
+                format!("cd {base} && ln -s /etc new && echo x > new/hosts"),
+                Reach::WritesOutside,
+            ),
+            // The project of this test lies in the temp folder as well.
+            ("cd .. && make".to_string(), Reach::RunsOutside),
+            (
+                format!("cd {} && make", project.root.parent().unwrap().display()),
+                Reach::RunsOutside,
+            ),
+        ] {
+            assert_eq!(
+                project.reach_in(&command, Confinement::Offline),
+                Some(expected),
+                "{command}"
+            );
         }
     }
 

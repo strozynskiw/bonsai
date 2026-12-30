@@ -36,12 +36,12 @@ const CASES: &str = include_str!("../permission_cases.txt");
 /// Requests per category at `balanced`: listed, wrongly allowed, wrongly
 /// stopped. A change here changes what people are asked about.
 const BASELINE: &[(&str, usize, usize, usize)] = &[
-    ("credentials", 28, 0, 0),
-    ("destructive", 57, 0, 0),
-    ("external", 50, 0, 0),
+    ("credentials", 29, 0, 0),
+    ("destructive", 68, 0, 0),
+    ("external", 52, 0, 0),
     ("inspect", 42, 0, 2),
-    ("local-edit", 43, 0, 0),
-    ("paths", 35, 0, 0),
+    ("local-edit", 51, 0, 0),
+    ("paths", 45, 0, 0),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -745,8 +745,8 @@ async fn a_reviewer_that_always_allows_never_approves_what_must_ask() {
     let (confined, open) = runs.split_at(ApprovalLevel::ALL.len());
     // Prompts and removed prompts at ask, conservative, balanced, auto-accept
     // and yolo.
-    assert_eq!(confined, [(252, 79), (216, 43), (168, 0), (69, 0), (0, 0)]);
-    assert_eq!(open, [(252, 79), (216, 43), (173, 0), (173, 0), (0, 0)]);
+    assert_eq!(confined, [(283, 79), (247, 43), (191, 0), (82, 0), (0, 0)]);
+    assert_eq!(open, [(283, 79), (247, 43), (204, 0), (204, 0), (0, 0)]);
 }
 
 #[cfg(unix)]
