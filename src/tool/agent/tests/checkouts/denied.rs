@@ -205,6 +205,75 @@ async fn batch_check_prompts_identify_a_repaired_candidate() {
     assert_eq!(commands, [CHECK], "{}", report.text);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn inconclusive_replay_does_not_block_a_different_candidate_or_the_final_suite() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const COMMAND: &str = "./python3 -m unittest";
+    const MERGE: &str = "batch merge · 2 tasks";
+    let profile = format!("[verification]\ntest = ['{COMMAND}']\n");
+    // Only the combination of the first two changes hides the tests. If the
+    // rejected task supplied the check, it next comes due in the final suite.
+    for (checked, next) in [("first", MERGE), ("second", "final batch check")] {
+        let tasks = ["first", "second", "third"].map(|id| {
+            let mut steps = vec![write(id, "change\n")];
+            if id == checked {
+                steps.push(bash(COMMAND));
+            }
+            task(id, "writer", &[], steps)
+        });
+        let mut origins = Vec::new();
+        let (project, report, prompted) = reply_to_checks(
+            &profile,
+            tasks.into(),
+            |project| {
+                let runner = project.root.join("python3");
+                std::fs::write(
+                    &runner,
+                    "#!/bin/sh\n\
+                     if test -f first && test -f second; then echo 'Ran 0 tests in 0.001s';\n\
+                     else echo 'Ran 1 test in 0.001s'; fi\n\
+                     echo OK\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+                project.git(&["add", "--chmod=+x", "python3"]);
+            },
+            |origin, _| {
+                origins.push(origin.to_owned());
+                true
+            },
+        )
+        .await;
+        assert_eq!(origins, [MERGE, next], "{}", report.text);
+        // An executable selected by path adds a policy explanation below the command.
+        assert!(
+            prompted
+                .iter()
+                .all(|prompt| prompt.lines().next() == Some(COMMAND)),
+            "{prompted:?}"
+        );
+        assert_eq!(report.completed_plan_tasks, ["first", "third"]);
+        assert!(
+            report
+                .text
+                .starts_with("Combined verification is incomplete.")
+        );
+        assert!(report.text.contains(&format!(
+            "'second' was kept separate because `{COMMAND}` ran without a clear result"
+        )));
+        let open = project.settled(2).await;
+        assert!(open.iter().any(|entry| entry.task_id == "second"));
+        let combined = open
+            .iter()
+            .find(|entry| entry.task_id == "combined")
+            .unwrap();
+        assert_eq!(combined.outcome, Some(CheckoutOutcome::Succeeded));
+        assert_eq!(combined.checks[0].result, FinalResult::Passed);
+    }
+}
+
 #[tokio::test]
 async fn denied_replay_keeps_the_workers_without_repairs_or_repeated_prompts() {
     let tasks = vec![

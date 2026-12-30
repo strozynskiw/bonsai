@@ -62,8 +62,10 @@ pub(super) struct Combiner<'a> {
     observer: Option<&'a SharedSink>,
     /// `None` until the first results come, and after combining failed.
     assembly: Option<Assembly>,
-    /// Later parts must respect refusals and retain why a replay was inconclusive.
+    /// Respect refusals across candidates and avoid repeating blocked final checks.
     blocked: HashMap<PassedCheck, CheckBlock>,
+    /// A rejected candidate still needs a warning even if a later one passes.
+    inconclusive_replay: bool,
     left_out: Vec<LeftOut>,
     left_behind: BTreeSet<String>,
     /// What the repairs cost.
@@ -212,6 +214,7 @@ impl<'a> Combiner<'a> {
             observer,
             assembly: None,
             blocked: HashMap::new(),
+            inconclusive_replay: false,
             left_out: Vec::new(),
             left_behind: BTreeSet::new(),
             spent: Vec::new(),
@@ -509,12 +512,7 @@ impl<'a> Combiner<'a> {
         let any = |result| work.checks.iter().any(|check| check.result == result);
         let warning = if any(FinalResult::Failed) {
             Some(BatchWarning::ChecksFailed)
-        } else if !inconclusive.is_empty()
-            || self
-                .blocked
-                .values()
-                .any(|reason| *reason == CheckBlock::Inconclusive)
-        {
+        } else if self.inconclusive_replay || !inconclusive.is_empty() {
             Some(BatchWarning::ChecksInconclusive)
         } else if any(FinalResult::Blocked) || !self.blocked.is_empty() {
             Some(BatchWarning::ChecksBlocked)
@@ -663,7 +661,9 @@ impl<'a> Combiner<'a> {
                     return Ok(Fit::Blocked(label(), CheckBlock::NotRun));
                 }
                 Err(ShellError::Inconclusive) => {
-                    self.blocked.insert(check.clone(), CheckBlock::Inconclusive);
+                    // The command ran. Its evidence belongs only to these files.
+                    // Another candidate may discover tests that this one hid.
+                    self.inconclusive_replay = true;
                     return Ok(Fit::Blocked(label(), CheckBlock::Inconclusive));
                 }
                 Err(ShellError::Failed(output)) => {
