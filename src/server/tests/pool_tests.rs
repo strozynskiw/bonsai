@@ -248,6 +248,7 @@ async fn durable_queue_fills_a_freed_parallel_slot_without_a_client() {
         .unwrap();
     let spec = crate::server::queue::StartSpec {
         text: "Third agent".into(),
+        images: Vec::new(),
         goal: false,
         mode: crate::server::controller::SessionMode::Coding,
         isolation: crate::server::pool::Isolation::Auto,
@@ -267,6 +268,7 @@ async fn durable_queue_fills_a_freed_parallel_slot_without_a_client() {
                 reason: None,
                 run_id: None,
             },
+            &[],
         )
         .await
         .unwrap();

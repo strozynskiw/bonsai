@@ -597,5 +597,5 @@ export function wireCompletions(input, popup, { commands, open, generation, sear
     } else if (!current() || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
       close();
     } else if (input.hasAttribute('aria-activedescendant')) choices.key(e);
-  });
+  }, true); // Choose a completion before the form's Enter-to-send handler.
 }

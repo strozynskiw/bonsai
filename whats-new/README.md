@@ -191,6 +191,16 @@ Ask for an edit and check that the old result now mentions the change.
 In **Review**, use **Finished runs** to select the earlier result, then
 **View in chat** to return to it.
 
+## Start a chat with a file or screenshot (next release)
+
+In the browser, open **New chat** in a trusted project containing
+`cart.py`. Type `@car`, then press Enter to insert the file. Try `/model`
+in an empty draft to choose an image model. Attach, paste or drop a PNG.
+Remove one image, send the message and reopen the chat. Only the images
+you kept should appear. Before sending, try Esc to dismiss a suggestion
+without losing the draft. Choose a text-only model with an image attached
+to check that Send stays disabled and the draft remains intact.
+
 ## Review package checks in two repositories
 
 Start in a Cargo workspace with a second trusted workspace at `../api`.

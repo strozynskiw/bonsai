@@ -32,6 +32,36 @@ function fixture() {
   };
 }
 
+// Reject a known text-only first message before creating a persisted session.
+// A corrected choice admits the same local images exactly once.
+{
+  const { state, spawn } = fixture();
+  const created = [], starts = [];
+  state.models = {default:{provider_id:'mock',model:'text'},groups:[{
+    provider_id:'mock',models:['text','vision'], capabilities:{
+      text:{supports_images:false}, vision:{supports_images:true},
+    },
+  }]};
+  state.api.createSession = async selection => {
+    created.push(selection.model);
+    return {session_id:2};
+  };
+  state.api.queueStart = async (id, _, images) => {
+    if (created.at(-1) === 'text') throw Object.assign(new Error('Choose a vision model'), {code:'image_model_unsupported'});
+    starts.push([id,images.map(image => image.key)]);
+    return {id};
+  };
+  const images = [{key:'local-image',name:'fixture.png',data:'AAAA',mimeType:'image/png'}];
+  for (const selection of [null, {provider_id:'mock',model:'text'}])
+    await assert.rejects(spawn('Describe', false, selection, 'auto', 'code', 'ask', images), {code:'image_model_unsupported'});
+  assert.deepEqual(created, [], 'a rejected image must not leave an empty chat');
+  assert.deepEqual(starts, []);
+  assert.equal(images.length, 1);
+  await spawn('Describe', false, {provider_id:'mock',model:'vision'}, 'auto', 'code', 'ask', images);
+  assert.deepEqual(created, ['vision']);
+  assert.deepEqual(starts, [[2,['local-image']]]);
+}
+
 // A size override is saved during session creation, before the queue reply.
 {
   const { calls, state, spawn } = fixture();
@@ -47,6 +77,22 @@ function fixture() {
   await spawn('draft', false, selection);
   assert.deepEqual(ids, [2, 2], 'retry reuses the configured session');
   assert.equal(calls.filter(([kind]) => kind === 'models').length, 1);
+}
+
+// An uncertain first image may be retried, but changing it starts a new intent.
+{
+  const {state, spawn} = fixture();
+  const ids = [];
+  state.api.queueStart = async (id, _, images) => {
+    ids.push([id, images[0].key]);
+    if (ids.length < 3) throw new Error('offline');
+    return {id};
+  };
+  const submit = key => spawn('', false, null, 'auto', 'code', 'ask', [{key}]);
+  await assert.rejects(submit('before'), /offline/);
+  await assert.rejects(submit('before'), /offline/);
+  await submit('after');
+  assert.deepEqual(ids, [[2,'before'],[2,'before'],[3,'after']]);
 }
 
 // A deliberate change after losing the response is a different submission.

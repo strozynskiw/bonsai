@@ -8,10 +8,12 @@
 
 import { axis, track } from './run-timeline.js';
 import { button, leaveGuard, selectField, liveRegion, navigationKey, verticalStep } from './dom.js';
-import { strayCommand } from './palette.js';
+import { strayCommand, wireCompletions } from './palette.js';
+import { ImageDrafts, attachmentPolicy, wireImageInputs } from './image-drafts.js';
+import { renderImageDrafts } from './attachments.js';
 import { resizeMessageInput } from './chat.js';
 import { renderMarkdown } from './markdown.js';
-import { effortLabel, isOffered } from './models.js';
+import { effortLabel, isOffered, modelSupportsImages } from './models.js';
 import { lastResult, nextSteps } from './outcomes.js';
 import { diffCounts, el, formatCost, runClock, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, verificationSummary } from './view.js';
 
@@ -324,7 +326,7 @@ export function projectSections(sections, projects) {
 export class MissionView {
   /**
    * @param {HTMLElement} root
-   * @param {{ newAgent: () => void, spawn: (text: string, goal: boolean, selection: {provider_id: string, model: string}|null, isolation: string, mode: string, autonomy: string) => Promise<void|boolean>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
+   * @param {{ newAgent: () => void, spawn: (text: string, goal: boolean, selection: {provider_id: string, model: string}|null, isolation: string, mode: string, autonomy: string, images: object[]) => Promise<void|boolean>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
    */
   constructor(root, hooks) {
     this.root = root;
@@ -378,25 +380,33 @@ export class MissionView {
     start.type = 'submit';
     const warn = leaveGuard();
     const updateStart = () => {
-      warn(text.value.trim());
-      start.disabled = !text.value.trim() || !autonomy.value || !!this.starting || !!this.unavailable;
+      const images = this.images.list(null);
+      const content = text.value.trim();
+      warn(content || images.length);
+      const policy = attachmentPolicy(images, modelSupportsImages(this.models, this.selection)) || (goal.checked && !content && images.length ? 'Describe your goal.' : '');
+      this.showImages?.(images, policy);
+      start.disabled = (!content && !images.length) || !!policy || !autonomy.value || !!this.starting || !!this.unavailable;
     };
     text.addEventListener('input', () => { resizeMessageInput(text); updateStart(); });
+    this.images = new ImageDrafts(updateStart);
+    goal.addEventListener('change', updateStart);
     this.updateStart = updateStart;
     const actions = el('div', 'spawn-actions');
     const fields = el('div', 'spawn-fields');
+    const pickers = el('div', 'composer-pickers');
     for (const [input, text] of [[mode, 'Agent'], [model, 'Model'], [autonomy, 'Approvals'], [isolation, 'Workspace']]) {
       const label = el('label', 'spawn-setting');
       label.hidden = input.hidden;
       label.append(el('span', 'meta', text), input);
-      (input === isolation ? actions : fields).append(label);
+      ([isolation, mode].includes(input) ? actions : pickers).append(label);
       if (input === model) this.modelLabel = label;
     }
-    fields.append(start);
+    fields.append(pickers, start);
     actions.append(goalLabel, note, error);
     form.append(text, fields, actions);
     this.form = form;
     const inputs = {isolation, mode, goal, autonomy};
+    this.inputs = inputs;
     this.edited = new Set();
     for (const [key, input] of Object.entries(inputs)) {
       input.addEventListener('change', () => this.edited.add(key));
@@ -416,9 +426,10 @@ export class MissionView {
     let heldCommand = null;
     const submit = async () => {
       const value = text.value.trim();
-      if (value && this.models?.groups.length === 0) return model.click();
-      if (!value || start.disabled || !autonomy.value) return;
-      const stray = heldCommand === value ? null : strayCommand(value, null);
+      const images = this.images.list(null);
+      if ((value || images.length) && this.models?.groups.length === 0) return model.click();
+      if (start.disabled || !autonomy.value) return;
+      const stray = images.length || heldCommand === value ? null : strayCommand(value, this.commands?.());
       heldCommand = stray && value;
       if (stray) {
         error.textContent = stray;
@@ -428,9 +439,10 @@ export class MissionView {
       this.starting = true;
       error.textContent = '';
       try {
-        const started = await this.hooks.spawn(value, goal.checked, this.selection ?? null, isolation.value, mode.value, autonomy.value);
+        const started = await this.hooks.spawn(value, goal.checked, this.selection ?? null, isolation.value, mode.value, autonomy.value, images);
         if (started !== false) {
           this.filter.value = '';
+          if (images.length) this.images.remove(null, images.map(i => i.key));
           if (text.value.trim() === value) {
             text.value = '';
             resizeMessageInput(text);
@@ -443,7 +455,8 @@ export class MissionView {
           }
         }
       } catch (e) {
-        error.textContent = e.code === 'worktree_unavailable'
+        error.textContent = ['invalid_images','image_model_unsupported'].includes(e.code) ? e.detail || 'Check the image or choose a vision model.'
+          : e.code === 'worktree_unavailable'
           ? 'Worktrees require a trusted Git repository.'
           : e.status >= 400 && e.status < 500 ? `Not started: ${e.code ?? e.message}`
           : 'Start unconfirmed. Check your chats before retrying.';
@@ -534,6 +547,50 @@ export class MissionView {
     this.model = model;
     this.autonomy = autonomy;
     this.note = note;
+  }
+
+  /** Reuse the chat controls while keeping an unsent first message local. */
+  wireDraft({ commands, open, search, generation }) {
+    const {form, text:message, images, inputs:{mode, goal, autonomy}} = this;
+    const clone = id => {
+      const node = document.getElementById(id).cloneNode(true);
+      node.id = 'new-' + id;
+      return node;
+    };
+    const attach = clone('attach-image'), imageFiles = clone('image-files');
+    const previews = clone('image-drafts'), note = clone('attachment-note'), popup = clone('slash');
+    attach.disabled = false;
+    popup.querySelector('ul').id = 'new-slash-list';
+    message.setAttribute('aria-controls', 'new-slash-list');
+    message.setAttribute('aria-autocomplete', 'list');
+    form.prepend(previews, imageFiles, popup);
+    message.after(note);
+    form.querySelector('.spawn-fields').prepend(attach);
+    let error = '';
+    this.showImages = (list, policy) => {
+      renderImageDrafts(previews, list, key => { error = ''; images.remove(null, [key]); });
+      note.textContent = error || policy;
+      note.hidden = !note.textContent;
+    };
+    wireImageInputs({attach, imageFiles, message, composer:form}, () => !form.parentElement.hidden, async files => {
+      error = '';
+      error = await images.add(null, files);
+      this.updateStart();
+    });
+    const set = (field, value) => {
+      field.value = value;
+      field.dispatchEvent(new Event('change'));
+      message.focus();
+    };
+    const options = (field, prefix) => [...field.options].map(o => ({
+      group:'New chat', id: prefix + o.value, label: o.textContent, run: () => set(field, o.value),
+    }));
+    this.commands = () => [...commands(),
+      {group:'New chat', id:'model-picker', label:'Switch model', run:() => this.model.click()},
+      {group:'New chat', id:'plan-open', label:'Plan first', run:() => set(mode, 'plan')},
+      {group:'New chat', id:'goal-toggle', label:goal.checked ? 'Turn off goal' : 'Keep working until done', run:() => goal.click()},
+      ...options(mode, 'mode-'), ...options(autonomy, 'autonomy-')];
+    wireCompletions(message, popup, { commands:this.commands, open, generation, search });
   }
 
   /** Only the card openers participate, never a queue or landing action. */

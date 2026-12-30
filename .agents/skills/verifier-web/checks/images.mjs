@@ -71,6 +71,16 @@ try {
   await assert.rejects(api.message(1, '', null, images));
   await api.message(1, '', null, [{...images[0],key:'draft-2'}]);
   assert.notEqual(requests[2].body.request_id, requests[3].body.request_id, 'changed attachments start a distinct intent');
+  const spec = {text:'', mode:'coding', max_autonomy:'ask'};
+  lose = true;
+  await assert.rejects(api.queueStart(2, spec, images));
+  await api.queueStart(2, spec, images);
+  assert.deepEqual(requests[4].body.images, requests[0].body.images, 'first turns send the same image wire format');
+  assert.equal(requests[4].body.request_id, requests[5].body.request_id);
+  await api.mentions(null, 'src/car');
+  assert.ok(requests.at(-1).url.endsWith('/v0/mentions?q=src%2Fcar'));
+  await api.mentions(7, 'car');
+  assert.ok(requests.at(-1).url.endsWith('/sessions/7/mentions?q=car'));
   globalThis.fetch = async (url, options) => {
     assert.ok(!url.includes('synthetic-test-token'));
     assert.equal(options.headers.Authorization, 'Bearer synthetic-test-token');

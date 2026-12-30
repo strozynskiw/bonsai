@@ -24,6 +24,9 @@ pub(super) const START_GOAL: &str = "Start working on the current goal.";
 #[serde(deny_unknown_fields)]
 pub(crate) struct StartSpec {
     pub text: String,
+    // Preserve the serialized identity of older, text-only receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::protocol::ImageReference>,
     pub goal: bool,
     pub mode: SessionMode,
     pub isolation: Isolation,
@@ -44,8 +47,13 @@ impl StartSpec {
 /// Public projection deliberately excludes the authorization reference.
 pub(crate) fn project(entry: &QueuedStartRecord) -> Result<serde_json::Value> {
     let spec: StartSpec = serde_json::from_str(&entry.payload_json)?;
-    let text: String = spec.text.chars().take(1024).collect();
-    let text_truncated = text.len() != spec.text.len();
+    let preview = if !spec.images.is_empty() && spec.text.trim().is_empty() {
+        "Image message"
+    } else {
+        &spec.text
+    };
+    let text: String = preview.chars().take(1024).collect();
+    let text_truncated = text.len() != preview.len();
     Ok(
         serde_json::json!({"id":entry.session_id.as_i64(),"queue_id":entry.id,
         "text":text,"text_truncated":text_truncated,"goal":spec.goal,"mode":spec.mode,"isolation":spec.isolation,
@@ -153,7 +161,7 @@ impl AgentPool {
         // A crash between command admission and the queue update must never replay.
         if let Some(command) = self
             .storage
-            .server_command(entry.session_id, &request, spec.prompt())
+            .server_command_with_images(entry.session_id, &request, spec.prompt(), &spec.images)
             .await?
         {
             self.storage
@@ -258,6 +266,10 @@ impl AgentPool {
         request: &str,
         maximum: ApprovalLevel,
     ) -> Result<crate::storage::ServerCommand> {
+        let images = self
+            .storage
+            .queued_images(entry.session_id, &spec.images)
+            .await?;
         controller.set_mode(entry.session_id, spec.mode).await?;
         match self.storage.current_goal(entry.session_id).await? {
             None if spec.goal => {
@@ -305,7 +317,7 @@ impl AgentPool {
             MessageIntent::Prompt
         };
         controller
-            .admit_message(entry.session_id, request, spec.prompt(), intent, Vec::new())
+            .admit_message(entry.session_id, request, spec.prompt(), intent, images)
             .await
     }
 }

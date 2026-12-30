@@ -305,6 +305,7 @@ enum TurnInput {
     Prompt,
     QueuedGoal {
         objective: String,
+        images: Vec<crate::storage::SessionImage>,
     },
     /// Resume the latest request after its run failed or was stopped.
     Resume(Vec<crate::storage::SessionImage>),
@@ -1130,12 +1131,10 @@ impl Controller {
             if matches!(intent, MessageIntent::RetryAfter(_)) {
                 TurnInput::Resume(images)
             } else if let MessageIntent::QueuedGoal(objective) = intent {
-                anyhow::ensure!(
-                    images.is_empty() && prompt == super::queue::START_GOAL,
-                    "Invalid goal launch"
-                );
+                anyhow::ensure!(prompt == super::queue::START_GOAL, "Invalid goal launch");
                 TurnInput::QueuedGoal {
                     objective: objective.to_owned(),
+                    images,
                 }
             } else if images.is_empty() {
                 TurnInput::Prompt
@@ -1724,7 +1723,7 @@ impl Controller {
             "Session requires recovery after failed persistence"
         );
         let goal = loaded.goal.active_run_lease().await;
-        if let TurnInput::QueuedGoal { objective } = &input {
+        if let TurnInput::QueuedGoal { objective, .. } = &input {
             anyhow::ensure!(
                 goal.as_ref()
                     .is_some_and(|lease| lease.record.objective == objective.trim()),
@@ -1744,7 +1743,9 @@ impl Controller {
         }
         let run = uuid::Uuid::now_v7().to_string();
         let images = match &input {
-            TurnInput::Images(images) | TurnInput::Resume(images) => images.as_slice(),
+            TurnInput::Images(images)
+            | TurnInput::Resume(images)
+            | TurnInput::QueuedGoal { images, .. } => images.as_slice(),
             _ => &[],
         };
         self.storage
@@ -1809,7 +1810,18 @@ impl Controller {
             }
             // Match the terminal's goal transcript and keep arbitrary task text
             // distinct from the review action prefixes checked on retry.
-            TurnInput::QueuedGoal { objective } => sink.user_message(&format!("/goal {objective}")),
+            TurnInput::QueuedGoal { objective, images } => {
+                let display = format!("/goal {objective}");
+                if images.is_empty() {
+                    sink.user_message(&display)
+                } else {
+                    let references = images
+                        .iter()
+                        .map(|image| image.reference.clone())
+                        .collect::<Vec<_>>();
+                    sink.user_image_message(&display, &references)
+                }
+            }
             // The command list belongs to approvals and results. Keep the
             // full prompt for request identity and the agent's history.
             TurnInput::Checks(workflow) => sink.user_message(match workflow.kind {

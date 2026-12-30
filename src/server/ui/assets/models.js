@@ -35,6 +35,12 @@ export function isOffered(models, providerId, model) {
   return !!models?.groups.some((g) => g.provider_id === providerId && g.models.includes(model));
 }
 
+/** The server's runtime decision, or unknown on older servers. */
+export function modelSupportsImages(models, selection) {
+  const pick = selection ?? models?.default;
+  return models?.groups.find(group => group.provider_id === pick?.provider_id)?.capabilities?.[pick?.model]?.supports_images;
+}
+
 /** The connection already appears in the option group. Only drop its
  * exact prefix when doing so still gives the user a unique choice. */
 export function pickerLabel(provider, model, offered) {

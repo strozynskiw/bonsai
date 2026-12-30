@@ -92,10 +92,24 @@ pub(super) async fn snapshot(context: SessionRequest, req: Request) -> Result<Re
     ))
 }
 
+pub(super) async fn workspace_mentions(
+    context: extract::ApiRequest,
+    req: Request,
+) -> Result<Response> {
+    search_mentions(&context, None, req).await
+}
+
 pub(super) async fn mentions(context: SessionRequest, req: Request) -> Result<Response> {
-    let api = &context.request.api;
-    let id = &context.request.id;
-    let sid = context.sid;
+    search_mentions(&context.request, Some(context.sid), req).await
+}
+
+async fn search_mentions(
+    context: &extract::ApiRequest,
+    session: Option<SessionId>,
+    req: Request,
+) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
     // File names extend beyond the session transcript.
     authorize(api, id, "read", None).await?;
     authorize(api, id, "control", None).await?;
@@ -110,13 +124,16 @@ pub(super) async fn mentions(context: SessionRequest, req: Request) -> Result<Re
         return Err(Failure(StatusCode::BAD_REQUEST, "invalid_search"));
     }
     require_trust(api).await?;
-    let root = crate::recovery::RecoveryWorkspace::session_execution_root(
-        &api.0.storage,
-        &api.0.pool.root,
-        sid,
-    )
-    .await
-    .map_err(|_| Failure(StatusCode::CONFLICT, "checkout_unavailable"))?;
+    let root = match session {
+        Some(sid) => crate::recovery::RecoveryWorkspace::session_execution_root(
+            &api.0.storage,
+            &api.0.pool.root,
+            sid,
+        )
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "checkout_unavailable"))?,
+        None => api.0.pool.root.clone(),
+    };
     let result = api
         .0
         .mentions

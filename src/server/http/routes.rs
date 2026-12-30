@@ -85,6 +85,10 @@ pub(super) fn router() -> Router<Api> {
             get(session_read::inspection).head(method_not_allowed),
         )
         .route(
+            "/mentions",
+            get(session_read::workspace_mentions).head(method_not_allowed),
+        )
+        .route(
             "/sessions/{session}/mentions",
             get(session_read::mentions).head(method_not_allowed),
         )

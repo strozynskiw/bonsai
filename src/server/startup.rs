@@ -140,6 +140,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         launch,
         autonomy,
         models,
+        registry: connections.registry.clone(),
         connections: Some(connections),
         catalog,
     });

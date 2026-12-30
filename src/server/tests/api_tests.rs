@@ -4012,6 +4012,7 @@ impl HttpFixture {
             storage: f.db.storage.clone(),
             root,
             selection: f.selection.clone(),
+            registry: f.factory.runtime.registry.clone(),
             catalog: f.factory.runtime.catalog.clone(),
             config,
             host: address.to_string(),

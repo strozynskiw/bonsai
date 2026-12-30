@@ -6,7 +6,7 @@ import { canRetryRun, canSendMessage, ChatDrafts, nearConversationEnd, pendingFo
 import { ContextView } from './context.js';
 import { button, wireOptions } from './dom.js';
 import { chatFind } from './find.js';
-import { ImageDrafts, attachmentPolicy, wireFileDrops } from './image-drafts.js';
+import { ImageDrafts, attachmentPolicy, wireImageInputs } from './image-drafts.js';
 import { quotedReply } from './markdown.js';
 import { approvalOption, holdReason, LEVEL_LABELS, modelLabel, sendKey } from './mission.js';
 import { effortLabel, sessionSelection } from './models.js';
@@ -1283,19 +1283,7 @@ export function createConsole({
       };
     }
 
-    dom.attach.addEventListener('click', () => dom.imageFiles.click());
-    dom.imageFiles.addEventListener('change', () => {
-      const files = [...dom.imageFiles.files];
-      dom.imageFiles.value = '';
-      void addImages(files);
-    });
-    dom.message.addEventListener('paste', event => {
-      const files = [...(event.clipboardData?.items ?? [])]
-        .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
-        .map(item => item.getAsFile()).filter(Boolean);
-      if (files.length) { event.preventDefault(); void addImages(files); }
-    });
-    wireFileDrops(document, dom.composer, () => state.session && !state.readOnly, files => void addImages(files));
+    wireImageInputs(dom, () => state.session && !state.readOnly, addImages);
   }
 
   return {

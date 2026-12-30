@@ -97,3 +97,21 @@ export function wireFileDrops(page, composer, ready, add) {
     event.preventDefault(); event.dataTransfer.dropEffect = 'none';
   });
 }
+
+/** One picker, clipboard and drop policy for each independent composer. */
+export function wireImageInputs(dom, ready, accept) {
+  const add = files => { if (ready() && files.length) void accept(files); };
+  dom.attach.addEventListener('click', () => dom.imageFiles.click());
+  dom.imageFiles.addEventListener('change', () => {
+    const files = [...dom.imageFiles.files];
+    dom.imageFiles.value = '';
+    add(files);
+  });
+  dom.message.addEventListener('paste', event => {
+    const files = [...(event.clipboardData?.items ?? [])]
+      .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+      .map(item => item.getAsFile()).filter(Boolean);
+    if (files.length) { event.preventDefault(); add(files); }
+  });
+  wireFileDrops(document, dom.composer, ready, add);
+}

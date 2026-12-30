@@ -45,6 +45,36 @@ impl Storage {
         Ok(())
     }
 
+    /// Reload only the images accepted for this session. Missing or changed
+    /// bytes must hold a queued request instead of silently sending text alone.
+    ///
+    /// # Errors
+    /// Returns an error when an owned image is missing, changed or cannot be read.
+    pub(crate) async fn queued_images(
+        &self,
+        session: SessionId,
+        references: &[crate::protocol::ImageReference],
+    ) -> Result<Vec<SessionImage>> {
+        let mut images = Vec::new();
+        for reference in references {
+            let (bytes, thumbnail_png): (Vec<u8>, Vec<u8>) = sqlx::query_as(
+                "SELECT image_bytes, thumbnail_png FROM session_images WHERE session_id = ? AND image_id = ? AND mime_type = ? AND byte_len = ?"
+            ).bind(session.as_i64()).bind(&reference.id).bind(&reference.mime_type).bind(reference.byte_len as i64)
+             .fetch_one(&self.pool).await?;
+            anyhow::ensure!(
+                bytes.len() == reference.byte_len
+                    && blake3::hash(&bytes).to_hex().as_str() == reference.id,
+                "Queued image changed"
+            );
+            images.push(SessionImage {
+                reference: reference.clone(),
+                bytes,
+                thumbnail_png,
+            });
+        }
+        Ok(images)
+    }
+
     /// Fetch session-owned data without accepting any filesystem path.
     ///
     /// # Errors

@@ -43,8 +43,11 @@ impl Storage {
         &self,
         workspace: &str,
         entry: &QueuedStartRecord,
+        images: &[SessionImage],
     ) -> Result<()> {
         let mut tx = self.begin_write().await?;
+        self.insert_session_images_in_tx(&mut tx, entry.session_id, images)
+            .await?;
         sqlx::query("DELETE FROM server_start_queue WHERE workspace = ? AND session_id = ? AND state = 'cancelled'")
             .bind(workspace).bind(entry.session_id.as_i64()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO server_start_queue(id,workspace,session_id,payload_json,token_digest,queued_at_ms,state) VALUES(?,?,?,?,?,?,'queued')")
@@ -52,6 +55,31 @@ impl Storage {
             .bind(&entry.token_digest).bind(entry.queued_at_ms).execute(&mut *tx).await
             .context("Failed to persist queued start")?;
         tx.commit().await.context("Failed to commit queued start")
+    }
+
+    /// Drop images from a cancelled first message only when a command has
+    /// not already claimed them, including after interrupted admission.
+    ///
+    /// # Errors
+    /// Returns an error when the queue entry changed or its transaction fails.
+    pub(crate) async fn cancel_queued_start(
+        &self,
+        id: &str,
+        session: SessionId,
+        images: &[crate::protocol::ImageReference],
+    ) -> Result<()> {
+        let mut tx = self.begin_write().await?;
+        let updated = sqlx::query("UPDATE server_start_queue SET state = 'cancelled', reason = NULL, run_id = NULL WHERE id = ? AND session_id = ? AND state IN ('queued','held')")
+            .bind(id).bind(session.as_i64()).execute(&mut *tx).await?;
+        anyhow::ensure!(
+            updated.rows_affected() == 1,
+            "Queued start no longer exists"
+        );
+        for image in images {
+            sqlx::query("DELETE FROM session_images WHERE session_id = ? AND image_id = ? AND NOT EXISTS(SELECT 1 FROM server_commands WHERE session_id = ?)")
+                .bind(session.as_i64()).bind(&image.id).bind(session.as_i64()).execute(&mut *tx).await?;
+        }
+        tx.commit().await.context("Failed to cancel queued start")
     }
 
     pub(crate) async fn pending_starts(&self, workspace: &str) -> Result<Vec<QueuedStartRecord>> {

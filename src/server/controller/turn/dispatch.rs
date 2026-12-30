@@ -67,7 +67,7 @@ impl TurnExecution<'_> {
                 );
                 ExecutionInput::Prompt(input)
             }
-            TurnInput::Prompt | TurnInput::QueuedGoal { .. } => {
+            TurnInput::Prompt => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
                 input.checkpoint_position = Some(checkpoint);
                 ExecutionInput::Prompt(input)
@@ -78,7 +78,7 @@ impl TurnExecution<'_> {
                 input.completion = crate::agent::CompletionSource::LatestRequest;
                 ExecutionInput::Prompt(input)
             }
-            TurnInput::Images(images) => {
+            TurnInput::Images(images) | TurnInput::QueuedGoal { images, .. } => {
                 let mut input = crate::server::images::user_input(prompt, &images);
                 input.checkpoint_position = Some(checkpoint);
                 ExecutionInput::Prompt(input)

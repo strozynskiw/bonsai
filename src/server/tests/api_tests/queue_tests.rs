@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn new_chat_start_spec_preserves_legacy_receipt_identity() {
+    use crate::server::queue::StartSpec;
+
+    let old = concat!(
+        r#"{"text":"Inspect the project","goal":false,"mode":"coding","isolation":"auto","max_autonomy":"ask","#,
+        r#""selection":{"provider_id":"openai-compatible","model":"mock-model","reasoning":"default"}}"#,
+    );
+    let legacy: StartSpec = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&legacy).unwrap(), old);
+
+    let mut uploaded: Value = serde_json::from_str(old).unwrap();
+    uploaded["images"] = json!([{
+        "id":"test-queued-reference", "name":"fixture.png", "mime_type":"image/png",
+        "byte_len":8, "width":1, "height":1
+    }]);
+    let with_attachment: StartSpec = serde_json::from_value(uploaded.clone()).unwrap();
+    assert_eq!(serde_json::to_value(with_attachment).unwrap(), uploaded);
+}
+
 async fn create(h: &HttpFixture, request: &str) -> SessionId {
     let response: Value = h
         .post("/sessions", json!({"request_id":request,"autonomy":"ask"}))
@@ -64,6 +84,253 @@ async fn busy(h: &HttpFixture) {
     .error_for_status()
     .unwrap();
     h.f.wait_calls(1).await;
+}
+
+async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+    let response = request.send().await.unwrap();
+    (response.status(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn new_chat_queue_rejects_text_only_images_without_admission() {
+    let h = HttpFixture::new().await;
+    let (_, created) = answer(h.post(
+        "/sessions",
+        json!({
+            "request_id":"new-text-only", "provider_id":h.f.selection.provider_id,
+            "model":"other-model", "autonomy":"ask"
+        }),
+    ))
+    .await;
+    let id = SessionId::from_raw(created["session_id"].as_i64().unwrap());
+    let (status, error) = answer(h.post(
+        &format!("/sessions/{id}/queue"),
+        json!({
+            "request_id":"text-picture", "text":"Describe", "images":[image_tests::image()],
+            "max_autonomy":"ask"
+        }),
+    ))
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "image_model_unsupported");
+    assert!(
+        h.api
+            .0
+            .storage
+            .queued_start(&h.api.0.root, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    assert!(h.api.0.pool.loaded_ids().is_empty());
+}
+
+#[tokio::test]
+async fn new_chat_queue_rejects_selection_changed_before_image_admission() {
+    use crate::server::http::QueueAdmissionGate;
+    use axum::body::{Body, to_bytes};
+    use base64::Engine as _;
+    use tokio::sync::Barrier;
+    use tower::ServiceExt as _;
+
+    let h = HttpFixture::new().await;
+    let id = create(&h, "queue-selection-race").await;
+    let storage = &h.api.0.storage;
+    let initial = storage.session_summary(id).await.unwrap().unwrap();
+    assert!(crate::model_resolution::model_supports_vision(
+        &h.api.0.registry,
+        Some(&h.api.0.catalog),
+        &initial.provider_id,
+        &initial.model,
+    ));
+    let upload = image_tests::image();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(upload["data_base64"].as_str().unwrap())
+        .unwrap();
+    let image_id = blake3::hash(&bytes).to_hex().to_string();
+    let request_id = "queue-image-while-model-changes";
+    let payload = json!({
+        "request_id": request_id, "text": "Describe this", "images": [upload],
+        "max_autonomy": "ask"
+    });
+    let gate = Arc::new(QueueAdmissionGate(Barrier::new(2)));
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/experimental/v0/sessions/{id}/queue"))
+        .header("host", &h.api.0.host)
+        .header("authorization", format!("Bearer {}", h.token))
+        .header("content-type", "application/json")
+        .extension(Arc::clone(&gate))
+        .body(Body::from(payload.to_string()))
+        .unwrap();
+    let switch = async {
+        gate.0.wait().await;
+        let response = h
+            .post(
+                &format!("/sessions/{id}/model"),
+                json!({
+                    "request_id": "switch-before-queue-admission",
+                    "provider_id": h.f.selection.provider_id,
+                    "model": "other-model"
+                }),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        gate.0.wait().await;
+    };
+    let (response, ()) = tokio::time::timeout(STATE_WAIT, async {
+        tokio::join!(h.api.router().oneshot(request), switch)
+    })
+    .await
+    .expect("model switch should finish before queue admission takes the mutation lock");
+    let response = response.unwrap();
+    let status = response.status();
+    let result: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 16_384).await.unwrap()).unwrap();
+    let held_reason = if status == StatusCode::ACCEPTED {
+        wait_state(&h, id, "held").await.reason
+    } else {
+        None
+    };
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{result}; held reason: {held_reason:?}"
+    );
+    assert_eq!(result["error"]["code"], "session_changed");
+
+    assert_eq!(
+        storage.session_summary(id).await.unwrap().unwrap().model,
+        "other-model"
+    );
+    assert!(
+        storage
+            .queued_start(&h.api.0.root, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        storage
+            .session_image(id, &image_id, crate::storage::ImageVariant::Original)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        storage
+            .api_mutation(
+                &h.api.0.root,
+                "queue_start",
+                id.as_i64(),
+                request_id,
+                "no-receipt-for-a-refused-request",
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn new_chat_queued_goal_passes_images_to_the_first_turn() {
+    let h = HttpFixture::new().await;
+    let id = create(&h, "goal-picture").await;
+    let (status, _) = answer(h.post(
+        &format!("/sessions/{id}/queue"),
+        json!({
+            "request_id":"goal-picture", "text":"Review the screenshot", "goal":true,
+            "images":[image_tests::image()], "max_autonomy":"ask"
+        }),
+    ))
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_state(&h, id, "started").await;
+    h.f.wait_calls(1).await;
+    let request = h.f.mock.requests.lock().unwrap().last().unwrap().clone();
+    assert!(request.contains("data:image/png;base64,"));
+    assert!(request.contains("Start working on the current goal."));
+    let snapshot = h.ctl().subscribe().await.unwrap().0;
+    assert_eq!(snapshot.goal.unwrap().objective, "Review the screenshot");
+    assert!(snapshot.transcript.iter().any(|item| matches!(
+        item, crate::protocol::TranscriptItem::UserImageMessage {text, ..}
+            if text == "/goal Review the screenshot"
+    )));
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn new_chat_cancel_drops_only_the_unstarted_images() {
+    let h = HttpFixture::with_config(Config {
+        agents: 1,
+        ..Default::default()
+    })
+    .await;
+    busy(&h).await;
+    let id = create(&h, "cancel-picture").await;
+    let path = format!("/sessions/{id}/queue");
+    let (status, receipt) = answer(h.post(&path, json!({"request_id":"picture","text":"Describe","images":[image_tests::image()],"max_autonomy":"ask"}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let entry = wait_state(&h, id, "queued").await;
+    let spec: Value = serde_json::from_str(&entry.payload_json).unwrap();
+    let image_id = spec["images"][0]["id"].as_str().unwrap();
+    let storage = &h.api.0.storage;
+    let get = || storage.session_image(id, image_id, crate::storage::ImageVariant::Original);
+    assert!(get().await.unwrap().is_some());
+    let token = h.token(&["control"], vec![id.as_i64()], 3600).await;
+    h.client
+        .delete(format!("{}{path}", h.url))
+        .bearer_auth(token)
+        .json(&json!({"request_id":"cancel","queue_id":receipt["queue_id"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(get().await.unwrap().is_none());
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 1);
+    h.f.mock.release.notify_one();
+}
+
+#[tokio::test]
+async fn new_chat_queue_preserves_images_and_deduplicates_an_uncertain_start() {
+    let h = HttpFixture::new().await;
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    let id = create(&h, "new-picture").await;
+    let path = format!("/sessions/{id}/queue");
+    let upload = image_tests::image();
+    let request = json!({"request_id":"picture","text":"","max_autonomy":"ask","images":[upload]});
+    let mut invalid = request.clone();
+    invalid["images"][0]["data_base64"] = "broken".into();
+    let (status, error) = answer(h.post(&path, invalid)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "invalid_images");
+    let (status, receipt) = answer(h.post(&path, request.clone())).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    let entry = wait_state(&h, id, "started").await;
+    h.f.wait_calls(1).await;
+    assert!(!entry.payload_json.contains("data_base64"));
+    assert!(!receipt.to_string().contains("data_base64"));
+    assert!(
+        h.f.mock
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("data:image/png;base64,"))
+    );
+    let (_, duplicate) = answer(h.post(&path, request.clone())).await;
+    assert_eq!(duplicate, receipt);
+    let mut changed = request;
+    changed["images"][0]["name"] = "other.png".into();
+    let (status, _) = answer(h.post(&path, changed)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

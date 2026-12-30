@@ -4,6 +4,10 @@
 const PREFIX = '/api/experimental/v0';
 const VERSION = 'experimental-v0';
 
+function uploads(images) {
+  return images.length ? {images:images.map(({name,mimeType,data}) => ({name,mime_type:mimeType,data_base64:data}))} : {};
+}
+
 /** Error carrying the server's stable error code, never its diagnostic text. */
 export class ApiError extends Error {
   /** @param {number} status @param {string} code @param {string} [detail] the server's explanation, when it gives more than the code */
@@ -119,8 +123,8 @@ export class Api {
    * A lost response retries the same admitted request, never a new copy.
    * @param {boolean} [refusable] a 409 is the answer, so trying again is a new request
    */
-  async #submit(path, body, refusable = false) {
-    const key = JSON.stringify([path, body]);
+  async #submit(path, body, refusable = false, identity = body) {
+    const key = JSON.stringify([path, identity]);
     const request = this.#submissions.get(key) ?? requestId();
     this.#submissions.set(key, request);
     const forget = () => {
@@ -155,7 +159,8 @@ export class Api {
   }
 
   mentions(id, query, signal) {
-    return this.#call('GET', '/sessions/' + id + '/mentions?q=' + encodeURIComponent(query), null, signal);
+    const base = id == null ? '' : '/sessions/' + id;
+    return this.#call('GET', base + '/mentions?q=' + encodeURIComponent(query), null, signal);
   }
 
   checkpoints(id) { return this.#call('GET', `/sessions/${id}/checkpoints`); }
@@ -188,8 +193,9 @@ export class Api {
     return this.#call('DELETE', '/sessions', { request_id: requestId(), sessions, project, selected_count });
   }
 
-  queueStart(id, spec) {
-    return this.#submit(`/sessions/${id}/queue`, spec);
+  queueStart(id, spec, images = []) {
+    // Keep only draft keys in the retry map, never the encoded bytes.
+    return this.#submit(`/sessions/${id}/queue`, {...spec, ...uploads(images)}, false, [spec, images.map(i => i.key)]);
   }
   releaseStart(id, queueId, maxAutonomy) {
     return this.#submit(`/sessions/${id}/queue/release`, {queue_id: queueId, max_autonomy: maxAutonomy});
@@ -381,7 +387,7 @@ export class Api {
     try {
       const result = await this.#call('POST', `/sessions/${id}/messages`, {request_id:pending.request,text,
         ...(delivery?.into ? {into_run:delivery.into} : delivery ? {queued_after:delivery.after} : {}),
-        ...(images.length ? {images:images.map(image => ({name:image.name,mime_type:image.mimeType,data_base64:image.data}))} : {}),
+        ...uploads(images),
         ...(maxAutonomy == null ? {} : {max_autonomy:maxAutonomy})});
       if (this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
       return result;

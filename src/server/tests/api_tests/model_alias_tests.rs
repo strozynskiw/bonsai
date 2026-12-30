@@ -171,3 +171,41 @@ async fn loaded_aliases_keep_the_canonical_models_image_capability() {
     assert_eq!(listed(&h, alias).await["model_choice"], canonical_model(&h));
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
+
+#[tokio::test]
+async fn new_chat_model_capabilities_share_the_runtime_image_decision() {
+    let h = HttpFixture::new().await;
+    let response: Value = h
+        .get("/models")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for group in &h.api.0.models {
+        for model in &group.models {
+            let expected = crate::model_resolution::model_supports_vision(
+                &h.f.factory.runtime.registry,
+                Some(&h.api.0.catalog),
+                &group.provider_id,
+                model,
+            );
+            let offered = response["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["provider_id"] == group.provider_id)
+                .unwrap();
+            assert_eq!(
+                offered["capabilities"][model]["supports_images"], expected,
+                "{model}"
+            );
+        }
+    }
+    assert!(h.api.0.pool.loaded_ids().is_empty());
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}

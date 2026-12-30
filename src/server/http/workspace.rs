@@ -299,18 +299,22 @@ pub(super) async fn models(context: ApiRequest) -> Result<Response> {
     let groups: Vec<_> = models
         .iter()
         .map(|g| {
-            let capabilities: std::collections::BTreeMap<_, _> = g.models.iter().filter_map(|id| {
+            let capabilities: std::collections::BTreeMap<_, _> = g.models.iter().map(|id| {
                 let model = crate::model_resolution::resolved_model_for_provider_model(
                     Some(&api.0.catalog), &g.provider_id, id,
-                )?;
+                );
                 let (_, sizes) = crate::model_resolution::context_sizes_for_provider_model(
                     Some(&api.0.catalog), &chosen, &g.provider_id, id, None,
                 );
-                Some((id, json!({"context": model.context_window, "output": model.output_limit,
+                let mut capability = model.map(|model| json!({"context": model.context_window, "output": model.output_limit,
                     "sizes": crate::server::context::Sizes::new(sizes),
                     "features": model.features, "unverified": model.unverified,
                     "efforts": crate::server::models::efforts(&api.0.catalog, &g.provider_id, id)
-                        .iter().map(|level| level.as_str()).collect::<Vec<_>>()})))
+                        .iter().map(|level| level.as_str()).collect::<Vec<_>>()})).unwrap_or_else(|| json!({}));
+                capability["supports_images"] = crate::model_resolution::model_supports_vision(
+                    &api.0.registry, Some(&api.0.catalog), &g.provider_id, id,
+                ).into();
+                (id, capability)
             }).collect();
             json!({"provider_id": g.provider_id, "label": g.label, "models": g.models, "capabilities": capabilities})
         })

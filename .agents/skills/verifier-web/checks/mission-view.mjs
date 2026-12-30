@@ -192,10 +192,61 @@ assert.equal(view.text.value, '');
 assert.equal(view.start.disabled, true);
 
 
+// No session exists yet. Keep the attachment local through failures and
+// remove only the admitted image if a second draft is already in progress.
+{
+  const sent = [];
+  const original = view.hooks.spawn;
+  view.hooks.spawn = (...args) => new Promise(resolve => {
+    sent.push(args.at(-1).map(image => image.name));
+    finish = resolve;
+  });
+  const image = name => Object.assign(new Blob(['pixel'], {type:'image/png'}), {name});
+  view.images.read = async () => 'AAAA';
+  const adding = view.images.add(null, [image('one.png')]);
+  assert.ok(view.start.disabled, 'wait for decoding');
+  await adding;
+  assert.equal(view.start.disabled, false, 'image-only first message');
+  view.text.press('Enter');
+  finish(false);
+  await Promise.resolve();
+  assert.equal(view.images.list(null).length, 1);
+  view.text.press('Enter');
+  await view.images.add(null, [image('two.png')]);
+  finish(true);
+  await Promise.resolve();
+  assert.deepEqual(sent, [['one.png'], ['one.png']]);
+  assert.deepEqual(view.images.list(null).map(image => image.name), ['two.png']);
+  view.images.remove(null, view.images.list(null).map(image => image.key));
+  view.hooks.spawn = original;
+}
+
 const models = {
   default: { provider_id: 'mock', model: 'default-model' },
   groups: [{ provider_id: 'mock', label: 'Mock', models: ['default-model', 'chosen-model'] }],
 };
+// The server supplies the exact catalog-or-provider decision. Missing
+// capability data from older servers stays unknown, not text-only.
+{
+  view.images.read = async () => 'AAAA';
+  await view.images.add(null, [Object.assign(new Blob(['pixel'], {type:'image/png'}), {name:'one.png'})]);
+  const capabilities = {'default-model':{supports_images:false}, 'chosen-model':{supports_images:true}};
+  const catalog = {...models, groups:[{...models.groups[0], capabilities}]};
+  view.selection = null;
+  view.setModels(catalog);
+  assert.equal(view.start.disabled, true, 'the default text-only model cannot send images');
+  view.selection = {provider_id:'mock',model:'chosen-model'};
+  view.setModels(catalog);
+  assert.equal(view.start.disabled, false);
+  view.selection = {provider_id:'mock',model:'default-model'};
+  view.setModels(catalog);
+  assert.equal(view.start.disabled, true);
+  assert.equal(view.images.list(null).length, 1, 'changing model keeps the draft');
+  view.setModels(models);
+  assert.equal(view.start.disabled, false, 'older servers remain authoritative');
+  view.images.remove(null, view.images.list(null).map(image => image.key));
+  view.selection = null;
+}
 view.setModels({groups: []});
 view.text.typeValue('Waiting for setup');
 assert.equal(view.model.textContent, 'Connect provider');
@@ -283,7 +334,8 @@ assert.equal(view.model.textContent, 'default-model');
   assert.deepEqual(selectField([]).children, []);
 }
 
-const fields = view.form.children.flatMap(n => n.children).map(n => n.children.at(-1)).filter(Boolean);
+const controls = node => [node, ...node.children.flatMap(controls)];
+const fields = controls(view.form);
 for (const [label, selected, title] of [
   ['Where it runs', 'worktree', 'Use a separate Git worktree'],
   ['Agent', 'plan', 'Plan first in read-only mode'],

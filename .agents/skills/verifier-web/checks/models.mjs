@@ -3,9 +3,19 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { modelChoices, isOffered, sessionSelection, pickerLabel } = await import(`${dir}/models.js`);
+const { modelChoices, isOffered, sessionSelection, pickerLabel, modelSupportsImages } = await import(`${dir}/models.js`);
 const { buildCommands, filterCommands } = await import(`${dir}/palette.js`);
 const models = { default: { provider_id: 'a', model: 'm1' }, groups: [{ provider_id: 'a', label: 'A', models: ['m1', 'm2'] }] };
+const imageModels = {default:{provider_id:'a',model:'m1'}, groups:[
+  {provider_id:'a',models:['m1','m2'],capabilities:{m1:{supports_images:false},m2:{supports_images:true}}},
+  {provider_id:'b',models:['m1'],capabilities:{m1:{supports_images:true}}},
+]};
+assert.equal(modelSupportsImages(imageModels), false);
+assert.equal(modelSupportsImages(imageModels, {provider_id:'a',model:'m2'}), true);
+assert.equal(modelSupportsImages(imageModels, {provider_id:'b',model:'m1'}), true);
+assert.equal(modelSupportsImages(models), undefined, 'missing metadata stays unknown');
+assert.equal(modelSupportsImages(null), undefined);
+assert.equal(modelSupportsImages(imageModels, {provider_id:'a',model:'missing'}), undefined);
 assert.ok(isOffered(models, 'a', 'm2'));
 assert.ok(!isOffered(models, 'b', 'm2'));
 const aliasModels = {groups:[{provider_id:'local',label:'Local',models:['local/Friendly']}]};

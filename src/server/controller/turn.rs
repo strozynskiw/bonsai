@@ -163,7 +163,9 @@ fn title_source(
         TurnInput::Prompt if prompt == crate::server::queue::START_GOAL => {
             Some(objective.unwrap_or(prompt).to_owned())
         }
-        TurnInput::QueuedGoal { objective: display }
+        TurnInput::QueuedGoal {
+            objective: display, ..
+        }
         | TurnInput::Review { display, .. }
         | TurnInput::PlanComment { display, .. } => Some(display.clone()),
         TurnInput::Images(images) | TurnInput::Resume(images)

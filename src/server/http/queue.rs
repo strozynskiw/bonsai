@@ -2,25 +2,54 @@
 use super::extract::SessionRequest;
 use super::*;
 
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct QueueAdmissionGate(pub(crate) tokio::sync::Barrier);
+
 pub(super) async fn enqueue(context: SessionRequest, req: Request) -> Result<Response> {
     let api = &context.request.api;
     let id = &context.request.id;
     let session = context.sid;
-    let _lock = api.0.mutations.lock().await;
-    authorize(api, id, "control", Some(session.as_i64())).await?;
-    let ceiling = refresh_policy(api).await?;
     let storage = &api.0.storage;
     let summary = &context.summary;
+    #[cfg(test)]
+    let admission_gate = req.extensions().get::<Arc<QueueAdmissionGate>>().cloned();
     let input: QueueStart = body(req).await?;
     request_id(&input.request_id)?;
-    if input.text.trim().is_empty() {
+    if input.text.len() > BODY_LIMIT {
+        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE, "body_limit"));
+    }
+    if input.text.trim().is_empty() && (input.goal || input.images.is_empty()) {
         return Err(Failure(StatusCode::BAD_REQUEST, "empty_message"));
     }
     if input.goal && input.text.trim().chars().count() > 16_384 {
         return Err(Failure(StatusCode::BAD_REQUEST, "invalid_goal_action"));
     }
+    // Decode under the shared limiter before taking the workspace write
+    // lock. SessionRequest authorized the body. Recheck before admission.
+    let images = match prepare_uploads(input.images).await? {
+        Ok(images) => images,
+        Err(error) => {
+            return Ok(error_with(
+                StatusCode::BAD_REQUEST,
+                "invalid_images",
+                &error.to_string(),
+                &id.request,
+            ));
+        }
+    };
+    #[cfg(test)]
+    if let Some(gate) = admission_gate {
+        // Tell the test we hold the captured selection, then wait for its mutation.
+        gate.0.wait().await;
+        gate.0.wait().await;
+    }
+    let _lock = api.0.mutations.lock().await;
+    authorize(api, id, "control", Some(session.as_i64())).await?;
+    let ceiling = refresh_policy(api).await?;
     let spec = crate::server::queue::StartSpec {
         text: input.text,
+        images: images.iter().map(|image| image.reference.clone()).collect(),
         goal: input.goal,
         mode: input.mode,
         isolation: input.isolation,
@@ -48,6 +77,36 @@ pub(super) async fn enqueue(context: SessionRequest, req: Request) -> Result<Res
     .await?
     {
         return Ok(response(result));
+    }
+    // Reading the request and decoding images can overlap a model change.
+    // Keep an existing receipt authoritative, but never redirect a new upload
+    // to a selection the caller did not start with.
+    let current = storage
+        .session_summary(session)
+        .await
+        .map_err(|_| Failure::internal())?
+        .filter(|current| current.project_path == api.0.root)
+        .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+    if current.provider_id != spec.selection.provider_id
+        || current.model != spec.selection.model
+        || current.reasoning != spec.selection.reasoning
+    {
+        return Err(Failure(StatusCode::CONFLICT, "session_changed"));
+    }
+    if !images.is_empty()
+        && !crate::model_resolution::model_supports_vision(
+            &api.0.registry,
+            Some(&api.0.catalog),
+            &summary.provider_id,
+            &summary.model,
+        )
+    {
+        return Ok(error_with(
+            StatusCode::CONFLICT,
+            "image_model_unsupported",
+            &crate::server::images::UnsupportedModel.to_string(),
+            &id.request,
+        ));
     }
     if !storage
         .start_queue_is_fresh(session)
@@ -95,7 +154,7 @@ pub(super) async fn enqueue(context: SessionRequest, req: Request) -> Result<Res
     )
     .await?;
     storage
-        .insert_queued_start(&api.0.root, &entry)
+        .insert_queued_start(&api.0.root, &entry, &images)
         .await
         .map_err(|_| Failure::internal())?;
     let result = crate::server::queue::project(&entry).map_err(|_| Failure::internal())?;
@@ -203,7 +262,7 @@ async fn settle(
     .await?;
     if cancel {
         storage
-            .set_queued_start_state(&entry.id, "cancelled", None, None)
+            .cancel_queued_start(&entry.id, session, &spec.images)
             .await
             .map_err(|_| Failure::internal())?;
     } else {

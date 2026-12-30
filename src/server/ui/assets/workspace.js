@@ -880,6 +880,11 @@ export function createWorkspace({ state, dom, $ }) {
       generation: () => state.selectGeneration,
       search: (query, signal) => state.api.mentions(state.session.id, query, signal),
     });
+    mission.wireDraft({
+      commands, open: (items, scope) => scope === 'Switch model' ? pickModel(true) : palette.open(items, scope),
+      generation: () => state.selectGeneration,
+      search: (query, signal) => state.api.mentions(null, query, signal),
+    });
     chat.wire(views.exportSession);
     window.addEventListener('focus', schedule);
     setInterval(() => {

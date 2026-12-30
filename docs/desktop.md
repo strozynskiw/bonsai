@@ -83,6 +83,12 @@ visible. Choose **Show older** to see more. **New chat** opens the composer
 in the current project. Choose a model, set approvals and send the first
 message to start the agent.
 
+In a trusted project, type `@car` and choose a file to include in the first
+message. Type `/` to see commands available before sending. With an image
+model, attach a screenshot using the paperclip, paste it or drop it on the
+composer. Use the × beside a preview to remove it. Attachments stay in
+memory until you choose **Send** or **Queue**.
+
 Click the project name at the top to find another folder by name or path.
 From the filter, **↓** focuses the first available project and **↑** the last.
 Press **Enter** to open a project or **Esc** to clear the filter.

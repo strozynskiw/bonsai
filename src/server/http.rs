@@ -33,6 +33,8 @@ mod plans;
 mod policy;
 mod providers;
 mod queue;
+#[cfg(test)]
+pub(crate) use queue::QueueAdmissionGate;
 mod routes;
 mod session_mutations;
 mod session_read;
@@ -44,6 +46,7 @@ pub(crate) const BODY_LIMIT: usize = 1024 * 1024;
 pub(crate) struct Api(pub(super) Arc<ApiState>);
 pub(crate) struct ApiState {
     pub(super) mentions: super::mentions::FileIndex,
+    pub registry: Arc<crate::provider::ProviderRegistry>,
     /// Loaded sessions, one controller each (parallel agents).
     pub pool: Arc<AgentPool>,
     pub storage: Storage,
@@ -643,6 +646,8 @@ struct QueueStart {
     request_id: String,
     text: String,
     #[serde(default)]
+    images: Vec<super::images::ImageUpload>,
+    #[serde(default)]
     goal: bool,
     #[serde(default)]
     mode: super::controller::SessionMode,
@@ -1185,7 +1190,7 @@ fn request_body_limit(req: &Request) -> usize {
         .split('/')
         .collect::<Vec<_>>();
     if req.method() == Method::POST
-        && matches!(parts.as_slice(), ["sessions", session, "messages"] if session.parse::<i64>().is_ok_and(|id| id > 0))
+        && matches!(parts.as_slice(), ["sessions", session, "messages" | "queue"] if session.parse::<i64>().is_ok_and(|id| id > 0))
     {
         super::images::MESSAGE_BODY_LIMIT
     } else {
@@ -2077,6 +2082,7 @@ mod contract_tests {
         assert_eq!(queue.mode, super::super::controller::SessionMode::Planning);
         let spec = super::super::queue::StartSpec {
             text: queue.text,
+            images: Vec::new(),
             goal: queue.goal,
             mode: queue.mode,
             isolation: queue.isolation,
