@@ -38,6 +38,10 @@ Use the same Cargo environment for both commands to maximize reuse.
 The default still builds the development binary. Use the release
 build below for latency measurements.
 
+The TUI isolation job in CI uses this pair with the `isolated_verifier`
+filter and four terminal cases. The main Rust job still runs the complete
+`cargo test --locked` suite with its normal profile.
+
 `--jobs` accepts 1 through 8 and defaults to 1. It also works without
 `--quick` and with a list of cases. Isolation runs first. Workers use
 separate evidence roots to keep their retention locks independent.

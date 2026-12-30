@@ -218,6 +218,9 @@ jobs:
   tui-isolation:
     name: TUI isolation
     runs-on: ubuntu-latest
+    # Build the CLI alongside the keyring tests for reuse below.
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/rust-stable
@@ -234,9 +237,9 @@ jobs:
     - name: Verify verifier isolation contract
       run: bash e2e/tests/verifier_isolation.sh
     - name: Verify native keyring isolation
-      run: cargo test --locked isolated_verifier
+      run: scripts/quick-test.sh --all isolated_verifier
     - name: Verify isolated real TUI
-      run: ./e2e/run.sh cases/00_startup.sh cases/01_execution_modes.sh cases/08_state_isolation.sh cases/39_followup_delivery.sh
+      run: ./e2e/run.sh --quick cases/00_startup.sh cases/01_execution_modes.sh cases/08_state_isolation.sh cases/39_followup_delivery.sh
     - name: Retain TUI replay evidence
       if: always()
       uses: actions/upload-artifact@v7.0.2
