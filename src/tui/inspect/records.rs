@@ -499,15 +499,14 @@ impl Catalog {
                         && let Some(command) = args.get("command").and_then(|v| v.as_str())
                     {
                         doc.title = format!("$ {}", single_line(command));
-                        let elapsed =
-                            crate::tui::widgets::transcript::format_duration(tool.duration());
-                        let label = if tool.status == ToolStatus::Succeeded
-                            && matches!(status.as_str(), "exit 0" | "succeeded")
+                        let success = tool.status == ToolStatus::Succeeded
+                            && matches!(status.as_str(), "exit 0" | "succeeded");
+                        let mut label = if success { "✓".to_owned() } else { status };
+                        if let Some(elapsed) = crate::tui::widgets::transcript::tool_duration(tool)
                         {
-                            format!("✓ {elapsed}")
-                        } else {
-                            format!("{status} · {elapsed}")
-                        };
+                            label.push_str(if success { " " } else { " · " });
+                            label.push_str(&elapsed);
+                        }
                         catalog.totals.insert(catalog.docs.len(), label);
                         if !tool.id.is_empty() {
                             // Multiple candidates with the same wire ID must never

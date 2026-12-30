@@ -696,6 +696,7 @@ fn delegated_effect_refinement_only_proves_a_lone_noop() {
         },
         status: crate::output::ToolExecutionStatus::Succeeded,
         targets: MutationTargets::default(),
+        execution: None,
         changes: None,
     };
 
@@ -1828,6 +1829,7 @@ async fn todowrite_only_compacts_receipts_that_echo_the_model_request() {
                     output: ToolOutput::Text(body.to_owned()),
                     status,
                     targets: MutationTargets::default(),
+                    execution: None,
                     changes: None,
                 },
                 &sink,

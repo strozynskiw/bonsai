@@ -754,11 +754,21 @@ cannot drift apart.
 ### Tool results and diffs
 
 `tool_result.timing` matches the recorded `tool_activity.timing`: optional
-`started_at_ms`, `finished_at_ms` and `legacy_duration_ms`. The last field is a
-non-negative duration measured by the recorder's monotonic clock. Use it for
-display when present; wall timestamps can move backwards. Missing durations
-stay unknown rather than being measured from event arrival at the client.
-Older servers may omit the event's `timing` field.
+`started_at_ms`, `finished_at_ms` and `legacy_duration_ms`. This lifecycle
+includes approval waits. The last field uses a monotonic clock, while wall
+timestamps can move backwards. Older servers may omit `timing`.
+
+For foreground commands, `tool_result.result.execution` and the saved
+`tool_result.execution` can carry `{started_at_ms, duration_ms}`. Both are
+non-negative integers. Use `duration_ms` for command time, including a measured
+zero. It covers local spawn through output collection, including failed exits
+and timeouts. Omit the time when execution is absent, as with a denial before
+launch, a cached or shared replay, or an older record.
+
+Within one execution group, merge overlapping command intervals and total
+their lengths to exclude idle gaps. The start coordinate uses a monotonic
+clock anchored to wall time once per process. It is only for comparing
+intervals in that group. Use the invocation timestamps for wall chronology.
 
 Tool rows retain their position from the start callback; results update that
 same row, even when parallel calls finish out of order or follow-ups arrive.

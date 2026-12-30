@@ -741,7 +741,27 @@ for (const ms of [0, 99, 100]) {
   assert.equal(labels(node.all('span')).includes(ms + ' ms'), ms >= 100);
   assert.ok(labels(node.all('span')).includes('Failed'));
 }
-const fastShell = render({kind:'tool',name:'bash',status:'succeeded',timing:{legacy_duration_ms:8}});
+{
+  const timing = {started_at_ms:1000,finished_at_ms:7500,legacy_duration_ms:6500};
+  const command = (start, ms) => ({kind:'tool', key:String(start), name:'bash', status:'succeeded', timing,
+    execution: {started_at_ms:start,duration_ms:ms}});
+  const old = {kind:'tool', name:'bash', status:'succeeded', timing};
+  const span = (node, name) => node.all('span').find(el => el.className === name)?.textContent;
+  const time = item => span(render(item), 'tool-duration');
+  assert.equal(time(old), undefined);
+  assert.equal(time({...old, name:'write', denied:true, status:'failed'}), undefined);
+  assert.equal(time(command(0,0)), '0 ms');
+  const group = (...tools) => {
+    const transcript = new Element('div');
+    renderTranscript(transcript, {items:tools}, new Map());
+    return span(transcript,'group-duration');
+  };
+  assert.equal(group(command(100,250), command(200,350)), '450 ms');
+  assert.equal(group(command(100,250), old), undefined);
+  assert.equal(group(command(100,250), {...old,name:'write',key:'file'}), 'commands 250 ms');
+}
+
+const fastShell = render({kind:'tool',name:'bash',status:'succeeded',execution:{started_at_ms:0,duration_ms:8},timing:{legacy_duration_ms:3808}});
 assert.ok(labels(fastShell.all('span')).includes('8 ms'));
 
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
@@ -782,7 +802,7 @@ assert.deepEqual(labels(streaming.all('pre')), ['begin\n1\n2\n3\n4']);
   const done = render({...log,status:'succeeded',content});
   assert.deepEqual(labels(done.all('pre')), ['$ git status --short',' M calc.py']);
   assert.ok(labels(done.all('div')).includes('exit 0'));
-  const failed = render({...log,status:'failed',args:'{partial',timing:{legacy_duration_ms:1250},
+  const failed = render({...log,status:'failed',args:'{partial',execution:{started_at_ms:12,duration_ms:1250},timing:{legacy_duration_ms:4350},
     content:{...content,stdout:'<script>inert</script>',stderr:'error',exit_code:null,timed_out:true,
       truncation:{original_bytes:100}}});
   assert.deepEqual(labels(failed.all('pre')), ['<script>inert</script>','error']);

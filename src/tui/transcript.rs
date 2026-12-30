@@ -475,6 +475,65 @@ impl ToolActivity {
         }
     }
 
+    pub(crate) fn is_command(&self) -> bool {
+        self.name == "bash"
+            || self.tool_result.as_ref().is_some_and(|result| {
+                matches!(
+                    result.content,
+                    crate::protocol::ToolResultContent::Command { .. }
+                )
+            })
+    }
+
+    /// Only the measured foreground interval is comparable across sibling
+    /// commands. Restored Instants and wall endpoints include approval time.
+    pub(crate) fn command_interval(&self) -> Option<std::ops::Range<u64>> {
+        use crate::protocol::ToolExecutionStatus;
+        let result = self.tool_result.as_deref()?;
+        if self.status == ToolStatus::Running
+            || matches!(
+                result.status,
+                ToolExecutionStatus::Skipped | ToolExecutionStatus::Started
+            )
+            || result.denied_request_id.is_some()
+        {
+            return None;
+        }
+        let execution = result.execution?;
+        let end = execution.started_at_ms.checked_add(execution.duration_ms)?;
+        // Keep the interval representable by the browser's integer clock.
+        (end < 1 << 53).then_some(execution.started_at_ms..end)
+    }
+
+    /// Activity time is meaningful for ordinary local operations and agent
+    /// runs. A permission-gated operation needs a separate execution clock.
+    pub(crate) fn display_duration(&self) -> Option<Duration> {
+        if self.is_command() {
+            let interval = self.command_interval()?;
+            return Some(Duration::from_millis(interval.end - interval.start));
+        }
+        if self
+            .tool_result
+            .as_ref()
+            .is_some_and(|result| result.denied_request_id.is_some())
+            || self.shown_diff().is_some()
+            || self
+                .result
+                .as_deref()
+                .is_some_and(|text| text.starts_with("[authorization]"))
+        {
+            return None;
+        }
+        let timed = match self.name.as_str() {
+            "agent" | "glob" | "symbol_search" | "project_info" | "read_docs" | "todowrite"
+            | "todo_write" => true,
+            "read" | "read_region" | "read_symbol" | "grep" => self.tool_result.is_some(),
+            _ => false,
+        };
+        timed.then(|| self.duration())
+    }
+
+    /// Lifecycle duration for persistence. May include queueing and approval.
     pub fn duration(&self) -> Duration {
         self.finished_at
             .unwrap_or_else(Instant::now)

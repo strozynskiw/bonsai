@@ -72,7 +72,7 @@ use layout::resolved_scroll;
 use message::*;
 use selection::item_selection_state;
 use tool_card::pending_permission_command;
-pub(crate) use tool_card::{compact_call, format_duration, patch_target_paths};
+pub(crate) use tool_card::{compact_call, patch_target_paths, tool_duration};
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     let content_width = area.width.saturating_sub(4).max(20) as usize;

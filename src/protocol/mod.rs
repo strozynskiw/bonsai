@@ -109,12 +109,25 @@ pub enum ToolResultContent {
     },
 }
 
+/// A locally executed foreground process, measured from spawn through collection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandExecution {
+    /// Monotonic coordinate for overlap within one group, anchored to wall
+    /// time once per process. Use the tool chronology for wall timestamps.
+    pub started_at_ms: u64,
+    /// Whole milliseconds of execution, including a possible measured zero.
+    pub duration_ms: u64,
+}
+
 /// One completion delivered once across the output boundary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
     pub status: ToolExecutionStatus,
     pub preview: String,
     pub content: ToolResultContent,
+    /// Absent for unmeasured calls, including denied actions and reused results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<CommandExecution>,
     /// Explicit negative permission response within this invocation, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denied_request_id: Option<u64>,
@@ -160,6 +173,7 @@ impl ToolResult {
     pub fn legacy(preview: String, status: ToolExecutionStatus) -> Self {
         Self {
             status,
+            execution: None,
             content: ToolResultContent::Content {
                 parts: vec![ContentPart::Text {
                     text: preview.clone(),

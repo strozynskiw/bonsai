@@ -3588,6 +3588,7 @@ mod tests {
             subagent_id: None,
             inspection: None,
             denied_request_id: None,
+            execution: None,
             changes: None,
         };
         child.tool_result("same", command.clone());
@@ -3871,6 +3872,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                 subagent_id: None,
                 inspection: None,
                 denied_request_id: None,
+                execution: None,
                 changes: None,
             },
         );

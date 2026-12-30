@@ -69,7 +69,12 @@ async fn task_graph_metadata_survives_active_and_saved_plan_storage() {
 async fn typed_tool_payloads_round_trip_in_legacy_block_metadata() {
     let fixture = TestStorage::new().await;
     let session_id = fixture.start_session().await;
-    let entries = crate::protocol::tests::results()
+    let mut results = crate::protocol::tests::results();
+    let mut command = serde_json::to_value(&results[1]).unwrap();
+    assert!(command.get("execution").is_none());
+    command["execution"] = serde_json::json!({"started_at_ms": 1234, "duration_ms": 0});
+    results[1] = serde_json::from_value(command.clone()).unwrap();
+    let entries = results
         .into_iter()
         .enumerate()
         .map(|(index, result)| {
@@ -110,9 +115,12 @@ async fn typed_tool_payloads_round_trip_in_legacy_block_metadata() {
         .await
         .unwrap()
         .unwrap();
+    let saved = serde_json::to_value(&snapshot.transcript).unwrap();
+    assert_eq!(saved, serde_json::to_value(&transcript).unwrap());
+    assert_eq!(saved[1]["data"]["tool_result"], command);
     assert_eq!(
-        serde_json::to_value(&snapshot.transcript).unwrap(),
-        serde_json::to_value(&transcript).unwrap()
+        saved[entries.len()]["data"]["tools"][1]["tool_result"],
+        command
     );
     let rows = sqlx::query(
         "SELECT kind, body, metadata_json FROM transcript_blocks WHERE session_id = ? ORDER BY seq",

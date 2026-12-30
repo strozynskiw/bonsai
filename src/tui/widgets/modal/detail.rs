@@ -546,13 +546,13 @@ fn tool_page(
     let status = activity
         .failure_label()
         .unwrap_or_else(|| activity.status.label().into());
-    let mut info = vec![
-        Span::styled(status, theme::label(tool_status_color(activity.status))),
-        Span::styled(
-            format!("  {}", transcript::format_duration(activity.duration())),
-            theme::muted(),
-        ),
-    ];
+    let mut info = vec![Span::styled(
+        status,
+        theme::label(tool_status_color(activity.status)),
+    )];
+    if let Some(duration) = transcript::tool_duration(activity) {
+        info.push(Span::styled(format!("  {duration}"), theme::muted()));
+    }
     if activity.name == "bash"
         && (activity.status == ToolStatus::Running || app.modal_ui.paused_output.is_some())
         && tab == ToolTab::Results

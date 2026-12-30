@@ -70,6 +70,8 @@ impl Agent {
         };
         let mut targets = MutationTargets::default();
         let mut changes = None;
+        let command_execution =
+            (tool_call.name == "bash").then(|| Arc::new(std::sync::OnceLock::new()));
         let (mut result, status) = match prepared {
             Err(outcome) => *outcome,
             Ok(PreparedTool {
@@ -93,6 +95,7 @@ impl Agent {
                         .with_started_by(env.tool_decisions.started_by)
                         .with_timing(env.timing);
                 context.preview_lines = preview_lines;
+                context.command_execution = command_execution.clone();
                 if let Some(background_wakes) = env.background_wakes {
                     context = context.with_background_wakes(background_wakes);
                 }
@@ -139,6 +142,7 @@ impl Agent {
             call: tool_call,
             output: result,
             status,
+            execution: command_execution.and_then(|measurement| measurement.get().copied()),
             targets,
             changes,
         }

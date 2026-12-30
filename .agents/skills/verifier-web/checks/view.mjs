@@ -64,16 +64,19 @@ console.log('view checks passed');
 
 // Command previews and metadata are checked on actual cards in console.mjs.
 const { commandDuration } = await import(`${dir}/view.js`);
-assert.equal(commandDuration({legacy_duration_ms:0}), '0 ms');
-assert.equal(commandDuration({legacy_duration_ms:42}), '42 ms');
-assert.equal(commandDuration({legacy_duration_ms:1250}), '1.3 s');
-assert.equal(commandDuration({legacy_duration_ms:62_500}), '1m 2s');
-assert.equal(commandDuration({legacy_duration_ms:3_661_000}), '1h 1m 1s');
-assert.equal(commandDuration({started_at_ms:1000,finished_at_ms:1400}), '400 ms');
-assert.equal(commandDuration({started_at_ms:1400,finished_at_ms:1000,legacy_duration_ms:250}), '250 ms', 'monotonic duration survives a wall-clock adjustment');
-for (const timing of [null, {}, {started_at_ms:1000}, {started_at_ms:1400,finished_at_ms:1000},
-  {legacy_duration_ms:-1}, {legacy_duration_ms:'250'}, {legacy_duration_ms:Infinity}, {legacy_duration_ms:Number.MAX_SAFE_INTEGER+1}]) {
-  assert.equal(commandDuration(timing), null, JSON.stringify(timing));
+const span = (start, ms) => ({started_at_ms:start, duration_ms:ms});
+for (const [ms, label] of [[0,'0 ms'], [42,'42 ms'], [1150,'1.2 s'], [1250,'1.3 s'],
+                           [62_500,'1m 2s'], [3_661_000,'1h 1m 1s']]) {
+  assert.equal(commandDuration([span(0,ms)]), label);
+}
+// Approval gaps do not count. Overlapping workers count once, even out of order.
+assert.equal(commandDuration([span(2400,200),span(0,300),span(100,300),span(140,12)]), '600 ms');
+assert.equal(commandDuration([]), null);
+for (const timing of [null, {}, {started_at_ms:1000}, {started_at_ms:1000,finished_at_ms:1400},
+  {legacy_duration_ms:42}, span(0,-1), span(0,'250'), span(0,Infinity), span(-1,40),
+  span(0.5,50), span(Number.MAX_SAFE_INTEGER,1)]) {
+  assert.equal(commandDuration([timing]), null, JSON.stringify(timing));
+  assert.equal(commandDuration([span(0,45),timing]), null, 'no partial totals');
 }
 
 const { formatCost } = await import(`${dir}/view.js`);

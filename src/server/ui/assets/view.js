@@ -437,9 +437,10 @@ function updateReadSummary(summary, entries) {
   const edits = tools.flatMap(t => editFiles(recordedDiff(t)));
   const files = new Set(edits.map(file => file.path)).size;
   const reads = [];
-  let commands = 0, tasks = 0, other = 0;
+  const commands = [];
+  let tasks = 0, other = 0;
   for (const tool of tools) {
-    if (tool.name === 'bash' || tool.content?.type === 'command') commands++;
+    if (tool.name === 'bash' || tool.content?.type === 'command') commands.push(tool.execution);
     else if (isRead(tool)) reads.push(tool);
     else if (!tool.diff) {
       if (taskTool(tool)) tasks++;
@@ -450,20 +451,16 @@ function updateReadSummary(summary, entries) {
   const label = [
     !tools.length && entries.length + ' one-time approvals',
     summarizeReads(reads),
-    commands && 'Ran ' + plural(commands, 'command'),
+    commands.length && 'Ran ' + plural(commands.length, 'command'),
     files && 'Edited ' + fileSummary(edits, files),
     tasks && plural(tasks, 'task update'),
     other && (agent || plural(other, 'tool call')),
   ].filter(Boolean).join(' · ');
-  summary.dataset.kind = files ? 'edit' : commands ? 'command' : 'read';
-  // Parallel calls overlap. Use the recorded wall-clock span, never a sum.
-  const elapsed = tools.length > 1 && reads.length !== tools.length && commandDuration({
-    started_at_ms: Math.min(...tools.map(t => t.timing?.started_at_ms ?? NaN)),
-    finished_at_ms: Math.max(...tools.map(t => t.timing?.finished_at_ms ?? NaN)),
-  });
+  summary.dataset.kind = files ? 'edit' : commands.length ? 'command' : 'read';
+  const elapsed = tools.length > 1 && commandDuration(commands);
   summary.replaceChildren(el('span', 'group-action', label));
   if (files) summary.append(fileTotals(edits));
-  if (elapsed) summary.append(el('span', 'group-duration', elapsed));
+  if (elapsed) summary.append(el('span', 'group-duration', tools.length === commands.length ? elapsed : 'commands ' + elapsed));
   if (tools.some(tool => activityDetails(tool)?.untrusted)) summary.append(el('span', 'tool-state', 'Untrusted'));
 }
 
@@ -648,7 +645,8 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
     command ? 'Terminal' : tasks ? 'Tasks' : TOOL_TITLES[item.name] ?? item.name,
     taskNotice(item) || summarizeArgs(item),
     waiting ? 'Awaiting approval' : item.denied && !recorded ? 'Denied' : TOOL_STATUS[item.status] ?? item.status,
-    commandDuration(item.timing, command ? 0 : 100));
+    !waiting && !item.denied && (command ? commandDuration([item.execution])
+      : (tasks || Object.hasOwn(READ_ONLY, item.name)) && duration(item.timing?.legacy_duration_ms, 100)));
   const text = item.output || item.preview;
   const live = item.status === 'running';
   // Keep the latest output, such as an MCP task's last step, visible without
@@ -884,17 +882,27 @@ function commandMeta({exit_code, timed_out, truncation}) {
     .filter(Boolean).join(' · ') + (truncation?.path ? '\n' + truncation.path : '');
 }
 
-/** Use the recorded monotonic duration; wall chronology is a legacy fallback. */
-export function commandDuration(timing, minimum = 0) {
-  let ms = timing?.legacy_duration_ms;
-  if (!Number.isSafeInteger(ms) || ms < 0) {
-    const start = timing?.started_at_ms;
-    const end = timing?.finished_at_ms;
-    ms = Number.isSafeInteger(start) && Number.isSafeInteger(end) ? end - start : null;
+/** Union of measured command intervals, excluding idle gaps and approval waits.
+ * Old lifecycle timestamps and partial measurements cannot establish this. */
+export function commandDuration(spans) {
+  if (!spans.length) return null;
+  let total = 0, end = 0;
+  for (const span of spans.slice().sort((a,b) => a?.started_at_ms - b?.started_at_ms)) {
+    const start = span?.started_at_ms;
+    const ms = span?.duration_ms;
+    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(ms) || ms < 0 ||
+        !Number.isSafeInteger(start + ms)) return null;
+    const finish = Math.max(end, start + ms);
+    total += finish - Math.max(start, end);
+    end = finish;
   }
+  return duration(total);
+}
+
+function duration(ms, minimum = 0) {
   if (!Number.isSafeInteger(ms) || ms < minimum) return null;
   if (ms < 1000) return `${ms} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  if (ms < 60_000) return `${(Math.round(ms / 100) / 10).toFixed(1)} s`;
   const seconds = Math.floor(ms / 1000);
   const minutes = Math.floor(seconds / 60);
   return `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ''}${minutes % 60}m ${seconds % 60}s`;

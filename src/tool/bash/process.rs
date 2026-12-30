@@ -4,6 +4,8 @@
 //! and [`CommandSummary`] the adapter renders and the tests assert against.
 
 use std::path::Path;
+use std::sync::LazyLock;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use tokio::time::timeout;
@@ -12,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use super::output::{OutputAccumulators, OutputStream};
 use super::{BashTool, EscapeApproval, SandboxAccess, planning::PlanningCommand};
 use crate::tool::{OutputTruncationContext, ToolExecutionContext};
+use crate::util::time::duration_to_ms;
 use crate::util::utf8::decode_stream_chunk;
 use crate::verification_scheduler::{
     SharedVerification, SharedVerificationOutcome, SharedVerificationPayload,
@@ -21,6 +24,11 @@ use crate::verification_scheduler::{
 /// How long a timed-out command's process group gets after `SIGTERM` before it
 /// is `SIGKILL`ed, so a stuck child can't linger after the command times out.
 const PROCESS_GROUP_KILL_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+
+// Anchor once so clock changes cannot move parallel commands relative to
+// each other and a resumed session does not restart its coordinates at zero.
+static COMMAND_ORIGIN: LazyLock<(Instant, u64)> =
+    LazyLock::new(|| (Instant::now(), crate::util::time::now_ms() as u64));
 
 /// Outcome of running a foreground command. A named struct (vs. a positional
 /// tuple) keeps `stdout`/`stderr` from being transposed at the call site.
@@ -38,6 +46,8 @@ pub(super) struct CommandResult {
     pub(super) exit_code: Option<i32>,
     pub(super) timed_out: bool,
     pub(super) summary: CommandSummary,
+    /// Only the attempt that actually ran here has a local execution interval.
+    pub(super) execution: Option<crate::protocol::CommandExecution>,
     /// Whether the command actually ran under the sandbox. False when the
     /// sandbox was inactive or stepped past via an approved escape; drives the
     /// "retry with escape_sandbox=true" nudge on a confined failure.
@@ -110,6 +120,7 @@ impl CommandResult {
             exit_code: payload.exit_code,
             timed_out: payload.timed_out,
             summary,
+            execution: None,
             confined: payload.confined,
             // Replayed results carry no proof of a network restriction.
             network_denied: false,
@@ -363,7 +374,8 @@ impl BashTool {
             cancellation,
             ..
         } = spec;
-        let started = std::time::Instant::now();
+        let (origin, wall_ms) = *COMMAND_ORIGIN;
+        let started = Instant::now();
         let mut child = cmd.spawn().context("Failed to execute command")?;
         if let Some(context) = &context {
             context.sink().command_spawned(context.tool_call_id());
@@ -398,8 +410,16 @@ impl BashTool {
         let collected = accumulators.finish().await?;
         process_group.disarm();
         let duration = started.elapsed();
+        let started_at_ms = wall_ms.saturating_add(duration_to_ms(started.duration_since(origin)));
 
-        Ok(self.command_result(outcome, collected, timeout_secs, duration, &decision))
+        Ok(self.command_result(
+            outcome,
+            collected,
+            timeout_secs,
+            started_at_ms,
+            duration,
+            &decision,
+        ))
     }
 
     fn command_result(
@@ -407,6 +427,7 @@ impl BashTool {
         outcome: ProcessOutcome,
         collected: super::output::CollectedOutput,
         timeout_secs: u64,
+        started_at_ms: u64,
         duration: std::time::Duration,
         decision: &crate::sandbox::SpawnDecision,
     ) -> CommandResult {
@@ -445,6 +466,10 @@ impl BashTool {
             body = format!("{SHARED_CANCELLATION_NOTE}\n\n{body}");
         }
         CommandResult {
+            execution: Some(crate::protocol::CommandExecution {
+                started_at_ms,
+                duration_ms: duration_to_ms(duration),
+            }),
             stdout: collected.stdout,
             stderr: collected.stderr,
             body,
@@ -715,4 +740,26 @@ async fn terminate_and_reap(child: &mut tokio::process::Child, pid: Option<u32>)
         crate::process_group::force_kill_group(pid);
     }
     exit
+}
+
+#[test]
+fn shared_verification_compute_time_is_not_local_execution() {
+    let result = CommandResult::from_shared(
+        SharedVerificationPayload {
+            exit_code: Some(0),
+            timed_out: false,
+            confined: true,
+            body: "ok".into(),
+            truncated: false,
+        },
+        SharedVerificationProvenance {
+            job_key: "check".into(),
+            state: crate::verification_scheduler::SharedVerificationState::Reused,
+            queue_ms: 500,
+            compute_ms: 180,
+        },
+        30,
+    );
+    assert_eq!(result.summary.duration.as_millis(), 180);
+    assert!(result.execution.is_none());
 }

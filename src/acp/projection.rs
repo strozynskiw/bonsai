@@ -735,7 +735,7 @@ mod tests {
         );
         let event = SessionEvent::ToolResult {
             id: "cancelled".into(),
-            result,
+            result: Box::new(result),
             timing: Default::default(),
         };
         let update = serde_json::to_value(projector.update(&event).unwrap()).unwrap();
@@ -811,7 +811,7 @@ mod tests {
             },
             SessionEvent::ToolResult {
                 id: "call-2".into(),
-                result: crate::server::contract::tests::edit_result(),
+                result: Box::new(crate::server::contract::tests::edit_result()),
                 timing: Default::default(),
             },
             SessionEvent::Todos(vec![crate::todo::TodoItem {

@@ -488,6 +488,24 @@ fn terminal_output_frame_keeps_last_line_reachable() {
 }
 
 #[test]
+fn command_execution_time_in_tool_details_ignores_legacy_waits() {
+    for measured in [Some(207), None] {
+        let mut app = crate::tui::test_utils::app();
+        let tool = crate::tui::test_utils::timed_command(5_000, measured);
+        app.modal = Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::ToolDetail {
+                tool_id: tool.id.clone(),
+            },
+        ));
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+        let text = buffer_text(&render_app_to_buffer(Rect::new(0, 0, 100, 24), &app));
+        assert!(text.contains("Tool: bash"), "{text}");
+        assert_eq!(text.contains("207 ms"), measured.is_some(), "{text}");
+        assert!(!text.contains("11.8"), "{text}");
+    }
+}
+
+#[test]
 fn bash_tool_detail_summarizes_command_arguments() {
     let area = Rect::new(0, 0, 100, 24);
     let arguments = serde_json::json!({

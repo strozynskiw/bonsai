@@ -385,7 +385,7 @@ fn execution_group_summary_reports_summarize_phase() {
 }
 
 #[test]
-fn execution_group_summary_reports_duration_and_edit_summary() {
+fn execution_group_summary_reports_edit_evidence_without_approval_time() {
     let started_at = std::time::Instant::now();
     let mut group = execution_group(
         1,
@@ -453,7 +453,7 @@ fn execution_group_summary_reports_duration_and_edit_summary() {
     assert!(summary.contains("Edit"), "{summary}");
     assert!(summary.contains("edited src/main.rs"), "{summary}");
     assert!(summary.contains("+1 -1"), "{summary}");
-    assert!(summary.contains("750ms"), "{summary}");
+    assert!(!summary.contains("750"), "{summary}");
 }
 
 #[test]
@@ -1173,6 +1173,112 @@ fn running_bash_row_skips_live_truncation_footer() {
 }
 
 #[test]
+fn command_execution_time_ignores_waits_and_footer_text_even_after_reload() {
+    use crate::tui::test_utils::timed_command;
+    for (millis, expected) in [
+        (0, "0 ms"),
+        (207, "207 ms"),
+        (1_250, "1.3 s"),
+        (60_000, "1m 0s"),
+        (3_600_000, "1h 0m 0s"),
+    ] {
+        let mut tool = timed_command(5_000, Some(millis));
+        tool.result = Some(bash_result_with_summary(
+            "ok", "0", false, "9.9s", 2, 0, None,
+        ));
+        let saved = crate::protocol::ToolActivity::from(&tool);
+        assert_eq!(saved.timing.legacy_duration_ms, Some(11_800));
+        for activity in [tool, ToolActivity::from(saved)] {
+            let text = rendered_text(transcript_lines_for_activity(&activity, 100)).join(" ");
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains("9.9") && !text.contains("11.8"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn command_execution_time_preserves_failures_but_never_invents_a_duration() {
+    use crate::tui::test_utils::timed_command;
+    let mut tool = timed_command(50, Some(207));
+    tool.status = ToolStatus::Failed;
+    let report = tool.tool_result.as_mut().unwrap();
+    report.status = crate::protocol::ToolExecutionStatus::Failed;
+    if let crate::protocol::ToolResultContent::Command { exit_code, .. } = &mut report.content {
+        *exit_code = Some(1);
+    }
+    let row =
+        |tool: &ToolActivity| rendered_text(transcript_lines_for_activity(tool, 100)).join(" ");
+    let text = row(&tool);
+    assert!(text.contains("exit 1") && text.contains("207 ms"), "{text}");
+
+    if let crate::protocol::ToolResultContent::Command { timed_out, .. } =
+        &mut tool.tool_result.as_mut().unwrap().content
+    {
+        *timed_out = true;
+    }
+    let text = row(&tool);
+    assert!(
+        text.contains("timed out") && text.contains("207 ms"),
+        "{text}"
+    );
+
+    tool.tool_result.as_mut().unwrap().denied_request_id = Some(1);
+    let text = row(&tool);
+    assert!(
+        text.contains("denied") && !text.contains("207") && !text.contains("11.8"),
+        "{text}"
+    );
+
+    let mut legacy = timed_command(0, None);
+    legacy.timing.finished_at_ms = Some(500);
+    assert_eq!(legacy.timing.signed_duration_ms(), Some(-500));
+    legacy.result = Some(bash_result_with_summary(
+        "ok", "0", false, "9.9s", 2, 0, None,
+    ));
+    for tool in [legacy, timed_command(u64::MAX, Some(207))] {
+        let text = row(&tool);
+        assert!(
+            !text.contains("9.9") && !text.contains("11.8") && !text.contains("207"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn command_execution_time_merges_overlaps_but_excludes_gaps_and_other_tools() {
+    use crate::tui::test_utils::timed_command;
+    let now = std::time::Instant::now();
+    // [100, 420), [1000, 1300). Include a fully nested interval and shuffle.
+    let mut group = execution_group(
+        1,
+        now,
+        vec![
+            timed_command(1_000, Some(300)),
+            timed_command(120, Some(300)),
+            timed_command(250, Some(50)),
+            timed_command(100, Some(200)),
+        ],
+        Some(now),
+    );
+    let (summary, _, _) = execution_group_summary(&group);
+    assert!(summary.contains("620 ms"), "{summary}");
+
+    let mut edit = timed_command(999, None);
+    edit.name = "edit".into();
+    edit.tool_result = None;
+    group.tools.push(edit);
+    let (summary, _, _) = execution_group_summary(&group);
+    assert!(summary.contains("commands 620 ms"), "{summary}");
+
+    group.tools.push(timed_command(900, None));
+    let (summary, _, _) = execution_group_summary(&group);
+    assert!(
+        !summary.contains("620") && !summary.contains("11.8"),
+        "{summary}"
+    );
+}
+
+#[test]
 fn finished_successful_bash_row_shows_command_summary() {
     let now = std::time::Instant::now();
     let activity = ToolActivity {
@@ -1180,7 +1286,7 @@ fn finished_successful_bash_row_shows_command_summary() {
         name: "bash".to_string(),
         arguments: r#"{"command":"cargo test"}"#.to_string(),
         delegated_model: None,
-        tool_result: None,
+        tool_result: crate::tui::test_utils::timed_command(0, Some(1200)).tool_result,
         status: ToolStatus::Succeeded,
         result: Some(bash_result_with_summary(
             "ok",
@@ -1203,8 +1309,8 @@ fn finished_successful_bash_row_shows_command_summary() {
         "finished bash row should use a typed workflow label: {rendered}"
     );
     assert!(
-        rendered.contains("1.2s") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
-        "finished bash row should use the footer summary: {rendered}"
+        rendered.contains("1.2 s") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
+        "finished bash row should use recorded execution time: {rendered}"
     );
 }
 
@@ -1256,7 +1362,7 @@ fn cargo_fmt_bash_row_shows_format_workflow() {
         name: "bash".to_string(),
         arguments: format!(r#"{{"command":"{command}"}}"#),
         delegated_model: None,
-        tool_result: None,
+        tool_result: crate::tui::test_utils::timed_command(0, Some(420)).tool_result,
         status: ToolStatus::Succeeded,
         result: Some(bash_result_with_command_summary(
             command,
@@ -1279,7 +1385,7 @@ fn cargo_fmt_bash_row_shows_format_workflow() {
         "format row should carry a typed workflow label and command: {rendered}"
     );
     assert!(
-        rendered.contains("420ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
+        rendered.contains("420 ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
         "format row should carry a compact status summary: {rendered}"
     );
 }
@@ -1402,7 +1508,7 @@ fn generic_bash_command_keeps_bash_label() {
         name: "bash".to_string(),
         arguments: r#"{"command":"printf ok"}"#.to_string(),
         delegated_model: None,
-        tool_result: None,
+        tool_result: crate::tui::test_utils::timed_command(0, Some(120)).tool_result,
         status: ToolStatus::Succeeded,
         result: Some(bash_result_with_command_summary(
             "printf ok",
@@ -1425,7 +1531,7 @@ fn generic_bash_command_keeps_bash_label() {
         "generic shell commands should keep the bash label: {rendered}"
     );
     assert!(
-        rendered.contains("120ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
+        rendered.contains("120 ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
         "generic shell commands should show elapsed time without byte counts: {rendered}"
     );
 }
@@ -1438,7 +1544,7 @@ fn compound_raw_bash_command_overrides_compact_footer_workflow() {
         name: "bash".to_string(),
         arguments: r#"{"command":"cargo test && cargo fmt"}"#.to_string(),
         delegated_model: None,
-        tool_result: None,
+        tool_result: crate::tui::test_utils::timed_command(0, Some(1200)).tool_result,
         status: ToolStatus::Succeeded,
         result: Some(bash_result_with_command_summary(
             "cargo test",
@@ -1461,11 +1567,11 @@ fn compound_raw_bash_command_overrides_compact_footer_workflow() {
         "compound raw bash commands should keep the generic bash label: {rendered}"
     );
     assert!(
-        rendered.contains("1.2s") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
+        rendered.contains("1.2 s") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
         "compound raw bash commands should show elapsed time without byte counts: {rendered}"
     );
     assert!(
-        !rendered.contains("passed · 1.2s"),
+        !rendered.contains("passed · 1.2"),
         "compacted footer command must not force workflow pass/fail wording: {rendered}"
     );
 }
@@ -1555,7 +1661,7 @@ fn warning_bash_row_keeps_warning_suffix_with_command_summary() {
         name: "bash".to_string(),
         arguments: r#"{"command":"cargo test"}"#.to_string(),
         delegated_model: None,
-        tool_result: None,
+        tool_result: crate::tui::test_utils::timed_command(0, Some(1200)).tool_result,
         status: ToolStatus::Succeeded,
         result: Some(bash_result_with_summary(
             "warning: unused import: Foo\nfinished",
@@ -1574,7 +1680,7 @@ fn warning_bash_row_keeps_warning_suffix_with_command_summary() {
 
     let rendered = rendered_text(transcript_lines_for_activity(&activity, 220)).join("\n");
     assert!(
-        rendered.contains("1.2s") && rendered.contains("warning: unused import: Foo"),
+        rendered.contains("1.2 s") && rendered.contains("warning: unused import: Foo"),
         "warning should remain visible beside the footer summary: {rendered}"
     );
 }
@@ -1587,7 +1693,7 @@ fn bash_row_ignores_command_summary_marker_in_last_output() {
         name: "bash".to_string(),
         arguments: r#"{"command":"printf marker"}"#.to_string(),
         delegated_model: None,
-        tool_result: None,
+        tool_result: crate::tui::test_utils::timed_command(0, Some(120)).tool_result,
         status: ToolStatus::Succeeded,
         result: Some(bash_result_with_command_summary(
             "printf marker",
@@ -1606,7 +1712,7 @@ fn bash_row_ignores_command_summary_marker_in_last_output() {
 
     let rendered = rendered_text(transcript_lines_for_activity(&activity, 180)).join("\n");
     assert!(
-        rendered.contains("120ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
+        rendered.contains("120 ms") && !rendered.contains("err 0B") && !rendered.contains("exit 0"),
         "literal footer markers in command output should not hide the real summary: {rendered}"
     );
 }

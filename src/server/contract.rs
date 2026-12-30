@@ -544,7 +544,7 @@ pub(crate) mod tests {
             transcript_item(&group),
             event(&SessionEvent::ToolResult {
                 id: "call".into(),
-                result,
+                result: Box::new(result),
                 timing: Default::default(),
             }),
             event(&SessionEvent::InspectionUpdated(inspection)),
@@ -656,7 +656,7 @@ pub(crate) mod tests {
             SessionEvent::ResyncRequired,
             SessionEvent::ToolResult {
                 id: "call-1".into(),
-                result: edit_result(),
+                result: Box::new(edit_result()),
                 timing: crate::protocol::ToolCallTiming {
                     started_at_ms: Some(1_700_000_000_000),
                     finished_at_ms: Some(1_700_000_001_250),
@@ -824,7 +824,7 @@ pub(crate) mod tests {
             },
             SessionEvent::ToolResult {
                 id: "call-1".into(),
-                result: edit_result(),
+                result: Box::new(edit_result()),
                 timing: Default::default(),
             },
             SessionEvent::Usage {

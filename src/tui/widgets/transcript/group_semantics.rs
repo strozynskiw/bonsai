@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use crate::tui::app::{ExecutionGroup, ToolActivity, ToolStatus};
 
 use super::{
-    CommandWorkflow, bash_command_from_args, classify_command_workflow, meaningful_duration,
+    CommandWorkflow, bash_command_from_args, classify_command_workflow, format_command_duration,
     primary_arg_value, tool_activity_display_name,
 };
 
@@ -188,7 +189,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         command_labels,
         added_lines: totals.added,
         removed_lines: totals.removed,
-        duration: group_duration(group).and_then(meaningful_duration),
+        duration: group_duration(group),
     }
 }
 
@@ -247,18 +248,32 @@ fn path_arg(arguments: &str) -> Option<String> {
     None
 }
 
-fn group_duration(group: &ExecutionGroup) -> Option<Duration> {
-    let started_at = group
-        .tools
-        .iter()
-        .map(|activity| activity.started_at)
-        .min()?;
-    let finished_at = group
-        .tools
-        .iter()
-        .map(|activity| activity.finished_at.unwrap_or_else(Instant::now))
-        .max()?;
-    Some(finished_at.saturating_duration_since(started_at))
+/// Wall spans include gaps and approval waits. A sum double-counts concurrent
+/// commands. Count only the union of the recorded command intervals.
+fn group_duration(group: &ExecutionGroup) -> Option<String> {
+    let mut intervals = Vec::new();
+    for tool in &group.tools {
+        if tool.is_command() {
+            intervals.push(tool.command_interval()?);
+        }
+    }
+    if intervals.is_empty() {
+        return None;
+    }
+    let mixed = intervals.len() != group.tools.len();
+    intervals.sort_unstable_by_key(|interval| interval.start);
+    let mut through = 0;
+    let mut millis = 0;
+    for interval in intervals {
+        millis += interval.end.saturating_sub(interval.start.max(through));
+        through = through.max(interval.end);
+    }
+    let duration = format_command_duration(millis);
+    Some(if mixed {
+        format!("commands {duration}")
+    } else {
+        duration
+    })
 }
 
 /// The simple commands of a shell chain or pipeline, split on `&&`, `||`,
@@ -489,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_subsecond_group_duration() {
+    fn command_execution_time_excludes_legacy_read_groups() {
         let started_at = Instant::now();
         let group = ExecutionGroup {
             id: 1,
@@ -511,7 +526,7 @@ mod tests {
 
         let summary = summarize_group(&group).summary(0);
 
-        assert!(summary.contains("250ms"), "{summary}");
+        assert!(!summary.contains("250"), "{summary}");
     }
 
     #[test]
@@ -537,6 +552,6 @@ mod tests {
 
         let summary = summarize_group(&group).summary(0);
 
-        assert!(!summary.contains("20ms"), "{summary}");
+        assert!(!summary.contains("20"), "{summary}");
     }
 }

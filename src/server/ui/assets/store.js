@@ -264,6 +264,7 @@ function toolFromActivity(session, activity) {
 function setToolResult(session, item, result, activity) {
   item.preview = result?.preview ?? activity?.result ?? '';
   item.content = result?.content ?? null;
+  item.execution = result?.execution;
   const denial = result?.denied_request_id;
   item.denied = item.status === 'failed' && result?.status === 'failed' && Number.isSafeInteger(denial) && denial > 0;
   item.inspection = result?.inspection ?? item.inspection;

@@ -4,7 +4,7 @@ const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/
 const { emptySession, applyEvent, applySnapshot, prependTranscript } = await import(`${dir}/store.js`);
 const { commandDuration } = await import(`${dir}/view.js`);
 const commandDetails = item => ({
-  content: item.content, args: item.args, duration: commandDuration(item.timing),
+  content: item.content, args: item.args, duration: commandDuration([item.execution]),
 });
 
 // The live sink emits replacement previews, including its rolling head/tail.
@@ -26,18 +26,23 @@ applyEvent(live, { kind: 'tool_output', id: 'missing', text: 'unmatched' });
 assert.equal(live.items.length, 1);
 
 const timing = {started_at_ms:1700000000000,finished_at_ms:1700000001250,legacy_duration_ms:1250};
-const result = {status:'succeeded',content:{type:'command',stdout:'passed',stderr:'',exit_code:0}};
+const result = {status:'succeeded',execution:{started_at_ms:2300,duration_ms:175},content:{type:'command',stdout:'passed',stderr:'',exit_code:0}};
 applyEvent(live, {kind:'tool_result',id:'terminal',result,timing});
 const transcript = [{type:'execution_group',data:{tools:[{id:'terminal',name:'bash',arguments:'{}',status:'succeeded',tool_result:result,timing}]}}];
 const saved = applySnapshot(emptySession(4), {transcript});
 assert.deepEqual(commandDetails(live.items[0]), commandDetails(saved.items[0]), 'live and reconnected commands show the same duration');
-assert.equal(commandDetails(saved.items[0]).duration, '1.3 s');
+assert.equal(commandDetails(saved.items[0]).duration, '175 ms');
+assert.deepEqual(saved.items[0].timing, timing, 'retain lifecycle chronology');
+const single = applySnapshot(emptySession(4), {transcript:[
+  {type:'tool_activity',data:transcript[0].data.tools[0]},
+]});
+assert.equal(commandDetails(single.items[0]).duration,'175 ms');
 const paged = emptySession(4);
 prependTranscript(paged, transcript, 0);
 assert.deepEqual(commandDetails(paged.items[0]), commandDetails(saved.items[0]), 'older pages preserve command chronology');
 applyEvent(live, {kind:'tool_started',id:'terminal',name:'bash',arguments:'{}'});
 assert.equal(live.items[1].timing, null, 'a reused provider call id cannot inherit the prior duration');
-applyEvent(live, {kind:'tool_result',id:'terminal',result});
+applyEvent(live, {kind:'tool_result',id:'terminal',result:{...result,execution:undefined},timing});
 assert.equal(commandDetails(live.items[1]).duration, null, 'older live servers do not fabricate elapsed time');
 // A command that rewrote files keeps its output and carries their diffs.
 const changes = {path:'a.py',status:'modified',added_lines:2,removed_lines:1,hunks:[],

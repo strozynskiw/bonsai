@@ -1240,6 +1240,15 @@ impl BashTool {
         let result = self
             .run_foreground(&prepared, escape, context.clone())
             .await?;
+        // A scheduler error can discard a produced attempt and retry locally.
+        // Report only the attempt supplying this result, never a shared replay.
+        if let Some(execution) = result.execution
+            && let Some(measurement) = context
+                .as_ref()
+                .and_then(|ctx| ctx.command_execution.as_ref())
+        {
+            let _ = measurement.set(execution);
+        }
         let output = self
             .finish_foreground(
                 &prepared,
@@ -1304,6 +1313,7 @@ impl BashTool {
             mut exit_code,
             timed_out,
             mut summary,
+            execution: _,
             confined,
             network_denied,
             cargo_output,
@@ -3927,22 +3937,27 @@ mod tests {
             fixture.interaction.clone(),
         );
 
-        let first = rendered_command_output(
-            tool.execute(json!({"command": "cargo check --offline 2>&1 | head -30"}))
+        let run = async |command: &str| {
+            let mut context =
+                ToolExecutionContext::new(command.into(), Arc::new(crate::output::StdoutSink));
+            let measurement = Arc::new(std::sync::OnceLock::new());
+            context.command_execution = Some(measurement.clone());
+            let output = tool
+                .execute_with_context(json!({"command": command}), context)
                 .await
-                .unwrap(),
-        );
+                .unwrap();
+            (rendered_command_output(output), measurement.get().copied())
+        };
+        let (first, execution) = run("cargo check --offline 2>&1 | head -30").await;
+        assert!(execution.is_some());
         assert!(first.contains("No diagnostics found."), "{first}");
         assert!(
             first.contains("[Executed command: cargo check --offline"),
             "{first}"
         );
 
-        let cached = rendered_command_output(
-            tool.execute(json!({"command": "cargo check --offline | head -80"}))
-                .await
-                .unwrap(),
-        );
+        let (cached, execution) = run("cargo check --offline | head -80").await;
+        assert!(execution.is_none(), "a cache hit did not run a command");
         assert!(cached.contains("verification cache hit"), "{cached}");
         assert!(
             cached.contains("Current request: cargo check --offline | head -80"),

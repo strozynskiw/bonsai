@@ -289,7 +289,7 @@ fn execution_group_summary_with_hidden(
             }
             ToolStatus::Succeeded => {}
         }
-        if let Some(duration) = meaningful_duration(agent.duration()) {
+        if let Some(duration) = meaningful_duration(agent) {
             parts.push(duration);
         }
         return (parts.join(" · "), accent, bg);
@@ -685,7 +685,7 @@ fn append_tool_timing(
             Style::default().fg(theme::palette().muted),
         ));
     }
-    if let Some(duration) = meaningful_duration(activity.duration()) {
+    if let Some(duration) = meaningful_duration(activity) {
         // Sub-100ms local tools (plan edits, todowrite) finish faster than a
         // human notices; their `<1ms` stamp is pure noise, so only slow calls
         // earn a duration. The signal becomes "this one took a moment".
@@ -734,20 +734,21 @@ fn shell_rows(
     let footer = (status == ToolStatus::Succeeded)
         .then(|| command_summary_footer(raw))
         .flatten();
-    let duration = footer
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("duration: ")))
-        .filter(|s| s.len() <= 12 && s.chars().all(|c| c.is_ascii_digit() || ".ms<".contains(c)))
-        .map(str::to_owned)
-        .unwrap_or_else(|| format_duration(activity.duration()));
-    let detail = if pending {
+    let mut detail = if pending {
         "awaiting permission".to_owned()
     } else if let Some(reason) = activity.failure_label() {
-        format!("{reason}  {duration}")
+        reason
     } else if status == ToolStatus::Running {
-        format!("live  {duration}")
+        "live".into()
     } else {
-        duration
+        String::new()
     };
+    if !pending && let Some(duration) = tool_duration(activity) {
+        if !detail.is_empty() {
+            detail.push_str("  ");
+        }
+        detail.push_str(&duration);
+    }
     let prefix = format!("{}{} {name}  ", if focused { "> " } else { "  " }, glyph);
     let label = if prefix.width() + detail.width() + 6 <= width {
         prefix
@@ -1497,7 +1498,34 @@ pub(super) fn tool_status_style(status: ToolStatus) -> (Color, Color) {
     (accent, theme::palette().tool_block)
 }
 
-pub(crate) fn format_duration(duration: std::time::Duration) -> String {
+/// Match the web command card, including a real zero and half-up tenths.
+fn format_command_duration(millis: u64) -> String {
+    if millis < 1_000 {
+        return format!("{millis} ms");
+    }
+    if millis < 60_000 {
+        let tenths = (millis + 50) / 100;
+        return format!("{}.{} s", tenths / 10, tenths % 10);
+    }
+    let seconds = millis / 1_000;
+    let minutes = seconds / 60;
+    let tail = format!("{}m {}s", minutes % 60, seconds % 60);
+    if minutes >= 60 {
+        format!("{}h {tail}", minutes / 60)
+    } else {
+        tail
+    }
+}
+
+pub(crate) fn tool_duration(activity: &ToolActivity) -> Option<String> {
+    let duration = activity.display_duration()?;
+    if activity.is_command() {
+        return Some(format_command_duration(duration.as_millis() as u64));
+    }
+    Some(format_duration(duration))
+}
+
+fn format_duration(duration: std::time::Duration) -> String {
     let millis = duration.as_millis();
     if duration > std::time::Duration::ZERO && millis == 0 {
         "<1ms".to_string()
@@ -1513,7 +1541,11 @@ pub(crate) fn format_duration(duration: std::time::Duration) -> String {
 /// Duration worth showing on a tool row: `None` below 100ms (instant local
 /// tools whose `<1ms`/`12ms` stamps only add noise), the formatted string
 /// otherwise. Slow calls keep their duration so a long-running tool still reads.
-pub(super) fn meaningful_duration(duration: std::time::Duration) -> Option<String> {
+fn meaningful_duration(activity: &ToolActivity) -> Option<String> {
+    if activity.is_command() {
+        return tool_duration(activity);
+    }
+    let duration = activity.display_duration()?;
     (duration >= std::time::Duration::from_millis(100)).then(|| format_duration(duration))
 }
 

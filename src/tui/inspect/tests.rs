@@ -503,6 +503,19 @@ fn work_only_cycles_populated_sections_without_consuming_the_queue() {
 }
 
 #[test]
+fn command_execution_time_in_work_history_omits_legacy_waits() {
+    for measured in [Some(207), None] {
+        let mut app = crate::tui::test_utils::app();
+        let tool = crate::tui::test_utils::timed_command(5_000, measured);
+        app.transcript.push(TranscriptItem::ToolActivity(tool));
+        let data = Catalog::from_session(&app, None, false);
+        let label = &data.totals[&0];
+        assert_eq!(label.contains("207 ms"), measured.is_some(), "{label}");
+        assert!(!label.contains("11.8"), "{label}");
+    }
+}
+
+#[test]
 fn check_requires_unique_matching_command_and_separates_historical_pass() {
     use crate::verification::{
         VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,

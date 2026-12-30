@@ -82,3 +82,34 @@ pub(crate) fn model_option(provider_id: &str, provider_label: &str, model: &str)
         unverified: false,
     }
 }
+
+/// Saved command with an 11.8 s lifecycle and independent execution evidence.
+/// The wire fixture also deserializes as a pre-measurement legacy result.
+pub(crate) fn timed_command(start: u64, duration: Option<u64>) -> crate::tui::app::ToolActivity {
+    use crate::tui::app::{ToolActivity, ToolStatus};
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut tool = ToolActivity::new(
+        format!("call-{start}"),
+        "bash".into(),
+        r#"{"command":"cargo test"}"#.into(),
+        now,
+    );
+    tool.status = ToolStatus::Succeeded;
+    tool.finished_at = Some(now + Duration::from_millis(11_800));
+    tool.timing.started_at_ms = Some(1_000);
+    tool.timing.finished_at_ms = Some(12_800);
+    tool.result = Some("ok".into());
+    let mut report = serde_json::json!({
+        "status": "succeeded", "preview": "ok",
+        "content": {
+            "type": "command", "rendered": "ok", "stdout": "ok",
+            "stderr": "", "exit_code": 0, "timed_out": false
+        }
+    });
+    if let Some(duration) = duration {
+        report["execution"] = serde_json::json!({"started_at_ms":start, "duration_ms":duration});
+    }
+    tool.tool_result = Some(Box::new(serde_json::from_value(report).unwrap()));
+    tool
+}

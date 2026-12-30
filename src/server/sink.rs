@@ -57,7 +57,7 @@ pub(crate) enum SessionEvent {
     Completion(Box<crate::completion_report::CompletionReport>),
     ToolResult {
         id: String,
-        result: ToolResult,
+        result: Box<ToolResult>,
         timing: crate::protocol::ToolCallTiming,
     },
     InspectionUpdated(ToolInspection),
@@ -815,7 +815,7 @@ impl SessionSink {
                     &self.events,
                     SessionEvent::ToolResult {
                         id: activity.id,
-                        result: *result,
+                        result,
                         timing: activity.timing,
                     },
                 );
@@ -1028,7 +1028,7 @@ impl OutputSink for SessionSink {
             &self.events,
             SessionEvent::ToolResult {
                 id: id.into(),
-                result,
+                result: Box::new(result),
                 timing,
             },
         );

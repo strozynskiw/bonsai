@@ -267,6 +267,7 @@ impl ToolOutput {
             status,
             preview,
             content,
+            execution: None,
             background_task_id: match self {
                 Self::BackgroundTaskStarted { task_id, .. } => Some(task_id.clone()),
                 _ => None,
@@ -1321,6 +1322,9 @@ pub trait Tool: Send + Sync {
 #[derive(Clone)]
 pub struct ToolExecutionContext {
     tool_call_id: String,
+    /// Shared only by clones of one bash invocation. Replays never spawn a
+    /// foreground process and leave the measurement empty.
+    pub(crate) command_execution: Option<Arc<OnceLock<crate::protocol::CommandExecution>>>,
     /// Per-file ceiling fixed before hooks for a bounded grouped preview.
     pub(crate) preview_lines: Option<usize>,
     sink: SharedSink,
@@ -1356,6 +1360,7 @@ impl ToolExecutionContext {
     pub fn new(tool_call_id: String, sink: SharedSink) -> Self {
         Self {
             tool_call_id,
+            command_execution: None,
             preview_lines: None,
             sink,
             origin: None,

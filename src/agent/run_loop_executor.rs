@@ -253,6 +253,7 @@ pub(super) fn report_tool_completion(
     status: crate::output::ToolExecutionStatus,
     denied_request_id: Option<u64>,
     changes: Option<&crate::diff::FileDiff>,
+    execution: Option<crate::protocol::CommandExecution>,
 ) {
     let preview = match result {
         ToolOutput::BackgroundTaskStarted { message, .. }
@@ -276,6 +277,9 @@ pub(super) fn report_tool_completion(
         report.denied_request_id = denied_request_id;
     }
     report.changes = changes.cloned().map(Box::new);
+    if matches!(result, ToolOutput::Command { .. }) {
+        report.execution = execution;
+    }
     sink.tool_result(&tool_call.id, report);
 }
 
@@ -320,6 +324,7 @@ pub(super) struct ToolCallResult {
     pub(super) output: ToolOutput,
     pub(super) status: crate::output::ToolExecutionStatus,
     pub(super) targets: MutationTargets,
+    pub(super) execution: Option<crate::protocol::CommandExecution>,
     /// What a lone foreground command did to the project.
     pub(super) changes: Option<Box<CommandChanges>>,
 }
@@ -338,7 +343,15 @@ impl ToolCallResult {
             .changes
             .as_deref()
             .and_then(|changes| changes.diff.as_ref());
-        report_tool_completion(sink, &self.call, &self.output, self.status, denial, changes);
+        report_tool_completion(
+            sink,
+            &self.call,
+            &self.output,
+            self.status,
+            denial,
+            changes,
+            self.execution,
+        );
     }
 }
 
@@ -355,6 +368,7 @@ fn unexecuted_calls(
             output: ToolOutput::Text(message.to_owned()),
             status,
             targets: MutationTargets::default(),
+            execution: None,
             changes: None,
         })
         .collect()
@@ -736,6 +750,7 @@ mod tests {
             &tool_call,
             &output,
             crate::output::ToolExecutionStatus::Succeeded,
+            None,
             None,
             None,
         );

@@ -1,5 +1,6 @@
 //! `!command` from the composer: the same `bash` gates, no model turn.
 use super::*;
+use crate::interaction::InteractionService;
 use crate::output::ToolExecutionStatus;
 use crate::permissions::PermissionManager;
 use crate::tool::{ApprovalLevel, BashTool};
@@ -12,12 +13,16 @@ struct Harness {
 }
 
 fn harness(level: ApprovalLevel) -> Harness {
+    harness_with_interaction(level, Arc::new(InteractionService::noninteractive()))
+}
+
+fn harness_with_interaction(level: ApprovalLevel, interaction: Arc<InteractionService>) -> Harness {
     let fixture = TestFixture::new();
     let bash = BashTool::with_background_tasks_and_yolo_mode(
         fixture.project_root.clone(),
         PermissionManager::memory_only(),
         fixture.read_tracker.clone(),
-        Arc::new(crate::interaction::InteractionService::noninteractive()),
+        interaction,
         Arc::new(BackgroundTaskRegistry::new()),
         YoloMode::with_level(level),
         crate::sandbox::CommandSandbox::disabled(),
@@ -46,6 +51,70 @@ fn harness(level: ApprovalLevel) -> Harness {
         agent,
         requests,
     }
+}
+
+#[tokio::test]
+async fn command_execution_excludes_approval_and_is_absent_on_denial() {
+    use crate::interaction::PermissionDecision::{AllowOnce, Deny};
+    use crate::interaction::{InteractionOutcome, InteractionRequest};
+    use ToolExecutionStatus::{Failed, Succeeded};
+
+    #[derive(Default)]
+    struct Sink(StdMutex<Option<serde_json::Value>>);
+
+    impl OutputSink for Sink {
+        fn tool_result(&self, _: &str, result: crate::protocol::ToolResult) {
+            *self.0.lock().unwrap() = Some(serde_json::to_value(result).unwrap());
+        }
+    }
+
+    let (interaction, mut prompts) = InteractionService::new();
+    let interaction = Arc::new(interaction);
+    let Harness {
+        fixture, mut agent, ..
+    } = harness_with_interaction(ApprovalLevel::Ask, interaction.clone());
+    let sink = Arc::new(Sink::default());
+    let mut previous_end = 0;
+    for (command, decision, expected) in [
+        ("touch ok", AllowOnce, Succeeded),
+        ("touch missing/file", AllowOnce, Failed),
+        ("touch denied", Deny, Failed),
+    ] {
+        let denied = matches!(decision, Deny);
+        let run = agent.run_user_command(command, CancellationToken::new(), sink.clone());
+        let approve = async {
+            let Some(InteractionRequest::Permission { request_id, .. }) = prompts.recv().await
+            else {
+                panic!("expected an approval for {command}");
+            };
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let answered = std::time::Instant::now();
+            interaction
+                .respond(request_id, InteractionOutcome::Permission(decision))
+                .await
+                .unwrap();
+            (request_id, answered)
+        };
+        let (status, (id, answered)) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(run, approve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(status.unwrap(), expected);
+        let result = sink.0.lock().unwrap().take().unwrap();
+        if denied {
+            assert_eq!(result["denied_request_id"], id);
+            assert!(result.get("execution").is_none());
+            continue;
+        }
+        let start = result["execution"]["started_at_ms"].as_u64().unwrap();
+        let duration = result["execution"]["duration_ms"].as_u64().unwrap();
+        assert!(start >= previous_end);
+        assert!(duration <= crate::util::time::duration_to_ms(answered.elapsed()));
+        previous_end = start + duration;
+    }
+    assert!(fixture.project_root.join("ok").exists());
+    assert!(!fixture.project_root.join("denied").exists());
 }
 
 async fn run(agent: &mut Agent, command: &str) -> ToolExecutionStatus {
