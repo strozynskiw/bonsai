@@ -58,7 +58,9 @@ export async function* readEvents(body) {
       scanned = Math.max(0, buffer.length - 1);
     }
   } finally {
-    reader.releaseLock();
+    // On resync, cancel the private decoder so its pipe releases the fetch
+    // body. Releasing just the reader lock leaves the old stream open.
+    await reader.cancel().catch(() => {});
   }
 }
 

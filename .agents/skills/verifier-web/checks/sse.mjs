@@ -45,3 +45,26 @@ const pieces = [];
 for (let i = 0; i < big.length; i += 4096) pieces.push(big.slice(i, i + 4096));
 const [snap] = await parse(['data: ', ...pieces, '\n\n']);
 assert.equal(snap.data.length, big.length);
+
+// A discarded attempt can move the page boundary. The console then
+// reconnects without a cursor while the old response is still streaming.
+const { applyEvent, applySnapshot, emptySession } = await import(`${dir}/store.js`);
+const session = applySnapshot(emptySession(7), {
+  state: 'running', run_id: 'r', offset: 3, attempt_start: 1,
+  transcript: [{ type: 'assistant_message', data: { text: 'partial' } }],
+});
+let cancelled = 0;
+const body = new ReadableStream({
+  start(controller) {
+    controller.enqueue(new TextEncoder().encode('event: event\nid: 4\ndata: {"kind":"attempt_discarded"}\n\n'));
+  },
+  cancel() { cancelled++; },
+});
+for await (const event of readEvents(body)) {
+  applyEvent(session, JSON.parse(event.data));
+  if (session.needsSnapshot) break;
+}
+assert.equal(session.needsSnapshot, true);
+await new Promise(setImmediate); // Let the decoder propagate cancellation upstream.
+assert.equal(cancelled, 1, 'reconnecting must cancel the old response body');
+assert.equal(body.locked, false);
