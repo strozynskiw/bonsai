@@ -395,7 +395,7 @@ async fn bind_inputs(
         // Version the file comparison itself so Finish, cross-run comparisons
         // and shared jobs all invalidate older results, even in a clean tree.
         tracked_worktree_digest: digest_serializable(&(
-            "bonsai:verification:workspace-inputs:v2",
+            "bonsai:verification:workspace-inputs:v3",
             tracked_worktree_digest,
         ))?,
         untracked_inputs,
@@ -795,14 +795,20 @@ pub(in crate::agent) fn is_relevant_verification_input(path: &str, command: &str
 // Include all source formats supported by symbol search as well as common
 // inputs to other toolchains. Keep data formats scoped to named manifests.
 fn verification_extension(extension: &str) -> bool {
+    // Match source extensions like symbol search, keeping the exact path as the key.
+    let lowercase = extension
+        .bytes()
+        .any(|byte| byte.is_ascii_uppercase())
+        .then(|| extension.to_ascii_lowercase());
+    let extension = lowercase.as_deref().unwrap_or(extension);
     crate::symbol::SYMBOL_EXTENSIONS.contains(&extension)
         || matches!(
             extension,
-            "c" | "C" | "cc" | "cpp" | "cxx" | "cppm" | "cmake" | "mk"
+            "c" | "cc" | "cpp" | "cxx" | "cppm" | "cmake" | "mk"
         )
         || matches!(
             extension,
-            "h" | "H" | "hh" | "hpp" | "hxx" | "inl" | "ipp" | "tpp"
+            "h" | "hh" | "hpp" | "hxx" | "inl" | "ipp" | "tpp"
         )
         || matches!(extension, "m" | "mm" | "swift")
         || matches!(extension, "java" | "kt" | "kts" | "proto" | "sql")
@@ -1982,6 +1988,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn language_inputs_keep_mixed_case_source_extensions() {
+        for path in [
+            r"Price Rules\Export.Py",
+            "lib/Tax Rules.JS",
+            "tools/Build.PS1",
+            "tools/Check.CmD",
+            "tools/Setup.BAT",
+            "app/Total.CsProj",
+            "docs/example/Calc.CS",
+        ] {
+            assert!(is_relevant_verification_input(path, "./check"), "{path}");
+            assert!(tracked_change_is_relevant(path, "./check"), "{path}");
+        }
+        for path in ["manual.MD", "notes.JSON", "lib/Tax Rules.JS.bak"] {
+            assert!(!is_relevant_verification_input(path, "./check"), "{path}");
+        }
+    }
+
     async fn check_text_input_identity(mode: WorkspaceCapture) {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("app");
@@ -2061,7 +2086,7 @@ mod tests {
 
     async fn check_language_inputs(mode: WorkspaceCapture) {
         let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("app");
+        let project = root.path().join("Example Project");
         std::fs::create_dir_all(project.join("lib")).unwrap();
         std::fs::create_dir(project.join("dist")).unwrap();
         if mode == WorkspaceCapture::Git {
@@ -2079,6 +2104,7 @@ mod tests {
         );
         std::fs::write(root.path().join("other.mjs"), "sibling").unwrap();
         std::fs::write(project.join("dist/bundle.mjs"), "compiled").unwrap();
+        std::fs::write(project.join("dist/Generated.JS"), "ignored").unwrap();
         std::fs::write(project.join("README.md"), "prose").unwrap();
         assert_eq!(before, capture().await.unwrap());
 
@@ -2090,6 +2116,24 @@ mod tests {
             "{mode:?}"
         );
         assert!(after.untracked_inputs.contains_key("lib/total.mjs"));
+
+        let relative = "lib/Tax Rules.JS";
+        let rules = project.join(relative);
+        std::fs::write(&rules, "module.exports = 42;\r\n").unwrap();
+        let passing = capture().await.unwrap();
+        std::fs::write(&rules, "module.exports = 43;\r\n").unwrap();
+        assert!(!passing.same_files(&capture().await.unwrap()), "{mode:?}");
+
+        // A v2 pass omitted the module, so deleting it could appear unchanged.
+        let mut legacy = passing;
+        assert!(legacy.untracked_inputs.remove(relative).is_some());
+        let old_digest = match mode {
+            WorkspaceCapture::Git => NO_RELEVANT_TRACKED_INPUTS.into(),
+            WorkspaceCapture::FilesOnly => digest_serializable(&legacy.untracked_inputs).unwrap(),
+        };
+        legacy.tracked_worktree_digest =
+            digest_serializable(&("bonsai:verification:workspace-inputs:v2", old_digest)).unwrap();
+        assert!(!legacy.same_files(&after), "invalidate a v2 pass");
 
         #[cfg(unix)]
         {
