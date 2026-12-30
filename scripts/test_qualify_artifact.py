@@ -20,18 +20,25 @@ def read_toml(name):
 
 
 class QualificationTests(unittest.TestCase):
-    def test_linux_dbus_clients_have_the_unknown_header_fix(self):
-        # RUSTSEC-2026-0724. Updating notifications alone leaves the keyring
-        # and the desktop single-instance handler on a second copy of zbus.
+    def test_linux_dbus_clients_use_patched_zbus(self):
+        # RUSTSEC-2026-0740. Check every copy, including the keyring,
+        # notifications and the desktop single-instance handler.
         for lock in ("Cargo.lock", "desktop/Cargo.lock"):
             packages = read_toml(lock)["package"]
-            for package in packages:
-                if package["name"] == "zbus":
-                    version = package["version"]
-                    with self.subTest(lock=lock, version=version):
-                        numeric = tuple(map(int, version.split("-")[0].split(".")))
-                        self.assertGreaterEqual(numeric, (6, 9, 0))
-                        self.assertFalse(version.startswith("6.9.0-"))
+            versions = [p["version"] for p in packages if p["name"] == "zbus"]
+            with self.subTest(lock=lock):
+                self.assertTrue(versions, "expected Linux D-Bus clients")
+            for version in versions:
+                with self.subTest(lock=lock, version=version):
+                    numeric = tuple(map(int, version.split("-")[0].split(".")))
+                    self.assertGreaterEqual(numeric, (6, 10, 0))
+                    self.assertFalse(version.startswith("6.10.0-"))
+
+    def test_chat_types_do_not_pull_in_a_second_streaming_client(self):
+        # Bonsai parses provider streams itself. RUSTSEC-2026-0733 affects
+        # the optional eventsource-stream dependency of async-openai.
+        for package in read_toml("Cargo.lock")["package"]:
+            self.assertNotEqual(package["name"], "eventsource-stream")
 
     def test_locks_exclude_unmaintained_ttf_parser(self):
         for lock in ("Cargo.lock", "desktop/Cargo.lock"):
