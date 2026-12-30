@@ -194,6 +194,7 @@ impl driver::TuiLoop {
         self.goal_service = runtime.agent.goal.clone();
         self.app.sandbox = Some(runtime.agent.sandbox());
         self.app.read_folders = runtime.agent.read_folders().clone();
+        self.subagent_runner = runtime.agent.subagent_runner_handle();
         self.agent = Arc::new(Mutex::new(runtime.agent));
         self.registry = runtime.registry;
         self.model_catalog = runtime.model_catalog;

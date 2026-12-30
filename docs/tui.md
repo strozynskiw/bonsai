@@ -331,11 +331,18 @@ brackets mark the current value. Changes apply immediately.
   foreground turn and sends the queued messages in order. Detached subagents
   keep running. In the sidebar or plan canvas, `Esc` returns to the composer.
   `Esc` never submits the live draft and does not stop a run when no message
-  is queued. `Ctrl+C` cancels the whole run tree.
+  is queued. If you press `Ctrl+C` after steering but before the replacement
+  starts, the steered messages stay unsent. Press `F3` on an empty composer
+  to restore the latest available draft.
   Withdraw a pending message with `Up` on an empty composer, or cancel a focused
   pending item with `Delete`. Busy-incompatible slash commands open the
   busy-command modal
   ([details](slash-commands.md#behavior-while-the-agent-is-running)).
+- **Stop work and exit** — press `Ctrl+C` once to stop the run and its
+  subagents, detached subagents still working, or a running command (including
+  `!`). To exit, press `Ctrl+C` again, then confirm with one more `Ctrl+C`
+  within three seconds. This works even if cancellation hangs. When idle,
+  only the two exit presses are needed.
 
 ### Vim mode
 
@@ -411,7 +418,7 @@ These are the defaults. You can change most of them in
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+C` | staged: cancel the run tree → arm exit → confirm exit |
+| `Ctrl+C` | stop work → arm exit → confirm within three seconds |
 | `Ctrl+Q` | quit |
 | `Enter` while running | add the draft to the running turn, read at the agent's next step |
 | `!` at the start of a draft | run it as a [shell command](#shell-commands) |

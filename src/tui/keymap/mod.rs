@@ -343,7 +343,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+C",
         action: None,
-        help: "cancel run; again to exit",
+        help: "stop work, then press twice to exit",
         intent: |_| KeyIntent::CancelOrQuit,
     },
     GlobalChord {

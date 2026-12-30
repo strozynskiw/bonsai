@@ -23,7 +23,7 @@ impl CtrlCExitPromptKind {
     pub(super) fn notice(self) -> &'static str {
         match self {
             Self::Exit => "Ctrl+C again to exit",
-            Self::Cancelling => "Cancelling... Ctrl+C again to exit",
+            Self::Cancelling => "Cancelling...",
         }
     }
 }
@@ -31,30 +31,31 @@ impl CtrlCExitPromptKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CtrlCAction {
     ArmExit,
-    CancelRunAndArm,
-    CancelSubagentsAndArm,
-    CancelCommandAndArm,
-    CancelShellAndArm,
+    CancelRun,
+    CancelPending,
+    CancelCommand,
+    CancelShell,
     ConfirmExit,
 }
 
 pub(super) fn next_ctrl_c_action(
     task_state: TaskState,
-    has_running_subagents: bool,
+    has_pending_work: bool,
     prompt: Option<CtrlCExitPrompt>,
     now: Instant,
 ) -> CtrlCAction {
-    if prompt.is_some_and(|prompt| prompt.expires_at > now) {
-        return CtrlCAction::ConfirmExit;
+    if let Some(prompt) = prompt.filter(|prompt| prompt.expires_at > now) {
+        return match prompt.kind {
+            CtrlCExitPromptKind::Exit => CtrlCAction::ConfirmExit,
+            CtrlCExitPromptKind::Cancelling => CtrlCAction::ArmExit,
+        };
     }
 
     match task_state {
-        TaskState::Running => CtrlCAction::CancelRunAndArm,
-        TaskState::Command => CtrlCAction::CancelCommandAndArm,
-        TaskState::Shell => CtrlCAction::CancelShellAndArm,
-        TaskState::Idle | TaskState::Cancelling if has_running_subagents => {
-            CtrlCAction::CancelSubagentsAndArm
-        }
+        TaskState::Running => CtrlCAction::CancelRun,
+        TaskState::Command => CtrlCAction::CancelCommand,
+        TaskState::Shell => CtrlCAction::CancelShell,
+        TaskState::Idle | TaskState::Cancelling if has_pending_work => CtrlCAction::CancelPending,
         TaskState::Idle | TaskState::Cancelling => CtrlCAction::ArmExit,
         TaskState::Exiting => CtrlCAction::ConfirmExit,
     }
@@ -81,14 +82,20 @@ pub(super) fn clear_ctrl_c_prompt(app: &mut AppState, prompt: &mut Option<CtrlCE
     }
 }
 
-pub(super) fn clear_expired_ctrl_c_prompt(
+pub(super) fn clear_stale_ctrl_c_prompt(
     app: &mut AppState,
     prompt: &mut Option<CtrlCExitPrompt>,
     now: Instant,
-) {
-    if prompt.is_some_and(|prompt| prompt.expires_at <= now) {
+) -> bool {
+    let stale = prompt.is_some_and(|prompt| {
+        prompt.expires_at <= now
+            || (prompt.kind == CtrlCExitPromptKind::Cancelling
+                && !matches!(app.task_state, TaskState::Cancelling | TaskState::Shell))
+    });
+    if stale {
         clear_ctrl_c_prompt(app, prompt);
     }
+    stale
 }
 
 /// A keystroke intent that should disarm the armed "Ctrl+C again to exit"

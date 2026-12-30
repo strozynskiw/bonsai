@@ -746,6 +746,12 @@ impl Agent {
             .is_some_and(|runner| runner.has_active_runs())
     }
 
+    /// The UI must be able to stop detached children while an interrupted
+    /// turn still holds the parent agent lock. Clones share the active runs.
+    pub(crate) fn subagent_runner_handle(&self) -> Option<SubagentRunner> {
+        self.subagent_runner.clone()
+    }
+
     pub(crate) fn cancel_running_subagents(&self) {
         if let Some(runner) = &self.subagent_runner {
             runner.cancel_all_running();

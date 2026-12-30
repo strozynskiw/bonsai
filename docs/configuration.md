@@ -134,7 +134,8 @@ Write a shortcut as `ctrl+x`, `alt+x`, `alt+enter`, `shift+tab` or `f1` to
 
 - `/config validate` reports unknown actions, shortcuts that cannot be used and
   two actions on one shortcut. Such an entry keeps its default.
-- `Ctrl+C` always stops the run, and quits when pressed twice.
+- `Ctrl+C` stops work. To exit, press it twice more within three seconds.
+  When idle, the two exit presses are enough.
 - `Enter`, `Esc`, `Tab`, `Backspace` and the arrow keys keep their meaning.
 - Approval prompts and other dialogs keep their own keys.
 - A project's `[keys]` section is ignored.

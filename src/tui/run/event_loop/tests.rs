@@ -2268,7 +2268,7 @@ fn ctrl_c_timeout_clears_armed_prompt() {
         CtrlCExitPromptKind::Exit.notice().to_string(),
     ))));
 
-    clear_expired_ctrl_c_prompt(&mut app, &mut prompt, now + Duration::from_millis(1));
+    clear_stale_ctrl_c_prompt(&mut app, &mut prompt, now + Duration::from_millis(1));
 
     assert!(prompt.is_none());
     assert!(app.notices.shutdown.is_none());
@@ -2279,43 +2279,152 @@ fn ctrl_c_timeout_clears_armed_prompt() {
 }
 
 #[test]
-fn ctrl_c_running_first_press_cancels_and_second_press_exits() {
+fn ctrl_c_stopping_work_requires_a_separate_exit_confirmation() {
     let now = Instant::now();
     assert_eq!(
         next_ctrl_c_action(TaskState::Running, false, None, now),
-        CtrlCAction::CancelRunAndArm
+        CtrlCAction::CancelRun
     );
-    let prompt = CtrlCExitPrompt {
-        kind: CtrlCExitPromptKind::Cancelling,
-        expires_at: now + CTRL_C_EXIT_WINDOW,
-    };
+    let mut app = app();
+    let mut prompt = None;
+    set_ctrl_c_prompt(&mut app, &mut prompt, CtrlCExitPromptKind::Cancelling, now);
 
-    assert_eq!(
-        next_ctrl_c_action(
-            TaskState::Cancelling,
-            false,
-            Some(prompt),
-            now + Duration::from_secs(1)
-        ),
-        CtrlCAction::ConfirmExit
-    );
+    let second = now + Duration::from_secs(2);
+    for (state, detached) in [
+        (TaskState::Cancelling, false),
+        (TaskState::Cancelling, true),
+        (TaskState::Shell, false),
+        (TaskState::Idle, true),
+        (TaskState::Idle, false),
+    ] {
+        assert_eq!(
+            next_ctrl_c_action(state, detached, prompt, second),
+            CtrlCAction::ArmExit,
+            "{state:?} with detached={detached}"
+        );
+    }
+    assert_eq!(app.notices.shutdown.as_deref(), Some("Cancelling..."));
+
+    // Even a hung cancellation can be exited, with a fresh window from the second press.
+    set_ctrl_c_prompt(&mut app, &mut prompt, CtrlCExitPromptKind::Exit, second);
+    let third = second + Duration::from_secs(2);
+    for state in [TaskState::Idle, TaskState::Cancelling, TaskState::Shell] {
+        assert_eq!(
+            next_ctrl_c_action(state, false, prompt, third),
+            CtrlCAction::ConfirmExit
+        );
+    }
 }
 
 #[test]
-fn ctrl_c_command_aborts_and_arms() {
+fn ctrl_c_stopped_work_clears_cancelling_but_keeps_an_explicit_exit_prompt() {
+    let now = Instant::now();
+    let mut app = app();
+    let mut prompt = None;
+    for state in [TaskState::Cancelling, TaskState::Shell] {
+        app.task_state = state;
+        set_ctrl_c_prompt(&mut app, &mut prompt, CtrlCExitPromptKind::Cancelling, now);
+        clear_stale_ctrl_c_prompt(&mut app, &mut prompt, now);
+        assert!(prompt.is_some());
+        app.task_state = TaskState::Idle;
+        clear_stale_ctrl_c_prompt(&mut app, &mut prompt, now);
+        assert!(app.notices.shutdown.is_none());
+        assert!(prompt.is_none());
+        assert_eq!(
+            next_ctrl_c_action(app.task_state, false, prompt, now),
+            CtrlCAction::ArmExit
+        );
+    }
+
+    set_ctrl_c_prompt(&mut app, &mut prompt, CtrlCExitPromptKind::Exit, now);
+    clear_stale_ctrl_c_prompt(&mut app, &mut prompt, now);
+    assert_eq!(
+        app.notices.shutdown.as_deref(),
+        Some("Ctrl+C again to exit")
+    );
+}
+
+#[tokio::test]
+async fn ctrl_c_pending_children_keep_exit_responsive_with_busy_parent() {
+    let (sender, _rx) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(sender);
+    let mut app = app();
+    app.task_state = TaskState::Cancelling;
+    let subagents = crate::subagent::SubagentRegistry::new();
+    subagents.register("explore", "inspect", true);
+    let mut prompt = None;
+    let agent = test_agent(Box::new(CompleteProvider));
+    let runner = agent.lock().await.subagent_runner_handle();
+    let _busy_parent = agent.lock().await;
+    for exit in [false, false, true] {
+        assert_eq!(
+            handle_ctrl_c(
+                &mut app,
+                &mut tasks,
+                &mut prompt,
+                &subagents,
+                runner.as_ref()
+            ),
+            exit
+        );
+    }
+    assert_eq!(app.task_state, TaskState::Exiting);
+}
+
+#[test]
+fn ctrl_c_aborting_a_command_does_not_arm_exit() {
+    let mut app = app();
+    app.task_state = TaskState::Command;
+    let (sender, _receiver) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(sender);
+    let mut prompt = None;
+    let subagents = crate::subagent::SubagentRegistry::new();
+    assert!(!handle_ctrl_c(
+        &mut app,
+        &mut tasks,
+        &mut prompt,
+        &subagents,
+        None
+    ));
+    assert_eq!(app.task_state, TaskState::Idle);
+    assert!(app.notices.shutdown.is_none());
+    assert!(prompt.is_none());
+    assert!(!handle_ctrl_c(
+        &mut app,
+        &mut tasks,
+        &mut prompt,
+        &subagents,
+        None
+    ));
+    assert_eq!(
+        app.notices.shutdown.as_deref(),
+        Some("Ctrl+C again to exit")
+    );
+    assert!(handle_ctrl_c(
+        &mut app,
+        &mut tasks,
+        &mut prompt,
+        &subagents,
+        None
+    ));
+    assert_eq!(app.task_state, TaskState::Exiting);
+}
+
+#[test]
+fn ctrl_c_command_aborts() {
     let now = Instant::now();
     assert_eq!(
         next_ctrl_c_action(TaskState::Command, false, None, now),
-        CtrlCAction::CancelCommandAndArm
+        CtrlCAction::CancelCommand
     );
 }
 
 #[test]
-fn ctrl_c_stops_a_shell_command_and_arms() {
+fn ctrl_c_stops_a_shell_command() {
     let now = Instant::now();
     assert_eq!(
         next_ctrl_c_action(TaskState::Shell, false, None, now),
-        CtrlCAction::CancelShellAndArm
+        CtrlCAction::CancelShell
     );
 }
 
@@ -2333,7 +2442,7 @@ fn ctrl_c_cancelling_after_escape_stops_remaining_subagents() {
     let now = Instant::now();
     assert_eq!(
         next_ctrl_c_action(TaskState::Cancelling, true, None, now),
-        CtrlCAction::CancelSubagentsAndArm
+        CtrlCAction::CancelPending
     );
 }
 
@@ -2342,7 +2451,7 @@ fn ctrl_c_idle_with_running_subagents_cancels_them() {
     let now = Instant::now();
     assert_eq!(
         next_ctrl_c_action(TaskState::Idle, true, None, now),
-        CtrlCAction::CancelSubagentsAndArm
+        CtrlCAction::CancelPending
     );
 }
 
@@ -3088,6 +3197,129 @@ async fn running_escape_without_queued_message_keeps_foreground_active() {
     assert!(app.queue.queued_inputs.is_empty());
     assert!(tasks.is_busy());
     tasks.abort();
+}
+
+#[tokio::test]
+async fn ctrl_c_pending_steer_cannot_restart_across_the_old_completion() {
+    for after_completion in [false, true] {
+        for detached in [true, false] {
+            let (mut tasks, mut runtime_rx) = running_tasks().await;
+            let mut app = app();
+            app.task_state = TaskState::Running;
+            let registry = ProviderRegistry::default_registry();
+            for text in ["first", "correction"] {
+                app.composer.set_text(text.into());
+                assert!(enqueue_running_follow_up(
+                    &mut app,
+                    &tasks,
+                    FollowUpDelivery::Queue,
+                    &registry,
+                    None,
+                ));
+            }
+            app.composer.set_text("private draft".into());
+            assert!(steer_active_run(&mut app, &tasks));
+            let subagents = crate::subagent::SubagentRegistry::new();
+            if detached {
+                subagents.register("explore", "inspect", true);
+            }
+            let agent = test_agent(Box::new(CompleteProvider));
+            let mut prompt = None;
+            // Stop on either side of the old run's Finished event, before idle dispatch.
+            if !after_completion {
+                assert!(!handle_ctrl_c(
+                    &mut app,
+                    &mut tasks,
+                    &mut prompt,
+                    &subagents,
+                    None
+                ));
+            }
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let event = runtime_rx.recv().await.expect("old foreground run");
+                    if matches!(event, RuntimeEvent::Run(RunEvent::Finished(_))) {
+                        app.reduce(AppAction::Core(CoreAction::Runtime(event)));
+                        break;
+                    }
+                }
+                while !reap_finished_task(&mut app, &mut tasks).await {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("foreground interruption should complete");
+            assert_eq!(app.task_state, TaskState::Idle);
+            if after_completion {
+                assert!(!handle_ctrl_c(
+                    &mut app,
+                    &mut tasks,
+                    &mut prompt,
+                    &subagents,
+                    None
+                ));
+            }
+
+            assert!(app.first_queued_input().is_none());
+            assert_eq!(app.input(), "private draft");
+            assert!(
+                !start_pending_queued_run_if_idle(
+                    &mut app,
+                    &mut tasks,
+                    agent,
+                    Arc::new(NullSink),
+                    &mut empty_repo_map_injector(),
+                    &registry,
+                    &test_model_catalog(),
+                )
+                .await
+            );
+            assert_eq!(
+                next_ctrl_c_action(TaskState::Idle, false, prompt, Instant::now()),
+                CtrlCAction::ArmExit
+            );
+            app.composer.clear_content();
+            app.reduce(AppAction::Input(InputAction::RestoreUnsent));
+            assert_eq!(app.input(), "correction");
+        }
+    }
+}
+
+#[test]
+fn ctrl_c_pending_steer_preserves_work_added_after_escape() {
+    let (sender, _rx) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(sender);
+    let mut app = app();
+    let registry = ProviderRegistry::default_registry();
+    let subagents = crate::subagent::SubagentRegistry::new();
+    subagents.register("explore", "inspect", true);
+    for text in ["correction", "later"] {
+        app.composer.set_text(text.into());
+        assert!(enqueue_running_follow_up(
+            &mut app,
+            &tasks,
+            FollowUpDelivery::Queue,
+            &registry,
+            None,
+        ));
+        if text == "correction" {
+            app.task_state = TaskState::Running;
+            assert!(steer_active_run(&mut app, &tasks));
+        }
+    }
+    app.task_state = TaskState::Idle;
+    let mut prompt = None;
+    assert!(!handle_ctrl_c(
+        &mut app,
+        &mut tasks,
+        &mut prompt,
+        &subagents,
+        None
+    ));
+    assert!(matches!(
+        app.queue.queued_inputs.as_slice(),
+        [QueuedInput { text, .. }] if text == "later"
+    ));
 }
 
 #[tokio::test]

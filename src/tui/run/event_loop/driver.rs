@@ -55,6 +55,7 @@ pub(super) struct TuiLoop {
     pub(super) background_tasks: Arc<BackgroundTaskRegistry>,
     pub(super) terminals: Arc<TerminalRegistry>,
     pub(super) subagents: Arc<crate::subagent::SubagentRegistry>,
+    pub(super) subagent_runner: Option<crate::tool::SubagentRunner>,
     pub(super) peer_bus: Arc<crate::peer::PeerBus>,
     pub(super) project_root: std::path::PathBuf,
     pub(super) session_project_root: std::path::PathBuf,
@@ -176,7 +177,7 @@ impl TuiLoop {
     }
 
     /// Restores raw mode, reaps a finished snapshot flush, and handles
-    /// termination, Ctrl+C expiry and selection auto-scroll.
+    /// termination and selection auto-scroll.
     async fn begin_frame(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
         // Avoid drawing, restoring raw mode or reading EOF during debounce.
         #[cfg(unix)]
@@ -246,7 +247,6 @@ impl TuiLoop {
             prepare_termination_shutdown(&mut self.app);
             return Ok(Some(Flow::Exit));
         }
-        clear_expired_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt, Instant::now());
         if let Some(pending) = self.pending_selection_auto_scroll
             && self.app.selection.pointer_selecting
             && Instant::now() >= pending.due_at
@@ -276,6 +276,9 @@ impl TuiLoop {
         self.drain_ui_and_echoes(frame);
         self.drain_task_events(frame).await;
         self.drain_runtime(frame).await;
+        // A stopped run must lose its cancellation notice on the first idle draw.
+        frame.needs_redraw |=
+            clear_stale_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt, Instant::now());
         // Exit the loop as soon as a runtime event (e.g. a CommandFinished
         // with quit:true from /quit, or the runtime-reducer arm) flips us to
         // Exiting, so we skip one final draw before breaking below.
@@ -692,7 +695,9 @@ impl TuiLoop {
                     .tasks
                     .session_active_budget_exhausted(activity.active_run_ms)
             {
-                self.agent.lock().await.cancel_running_subagents();
+                if let Some(runner) = &self.subagent_runner {
+                    runner.cancel_all_running();
+                }
                 frame.needs_redraw = true;
             }
             if activity.active {
@@ -946,10 +951,8 @@ impl TuiLoop {
                     &mut self.tasks,
                     &mut self.ctrl_c_prompt,
                     &self.subagents,
-                    &self.agent,
-                )
-                .await
-                {
+                    self.subagent_runner.as_ref(),
+                ) {
                     return Ok(Some(Flow::Exit));
                 }
             }

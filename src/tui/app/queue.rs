@@ -313,9 +313,15 @@ impl AppState {
     /// Only the visible label survives restart for pasted content. The in-memory
     /// history still owns the original chip payload.
     pub(crate) fn interrupt_queued_input(&mut self) {
+        self.interrupt_queued_prefix(self.queue.queued_inputs.len());
+    }
+
+    /// Keep later inputs runnable if they were added after a pending steer.
+    pub(crate) fn interrupt_queued_prefix(&mut self, count: usize) {
         use crate::protocol::{FollowUpMessage, FollowUpState};
         let run_id = format!("tui-{}", uuid::Uuid::now_v7());
-        for queued in self.queue.queued_inputs.drain(..) {
+        let count = count.min(self.queue.queued_inputs.len());
+        for queued in self.queue.queued_inputs.drain(..count) {
             let Some(index) = self.transcript.iter().position(|item| {
                 matches!(
                     item, TranscriptItem::QueuedUserMessage { id, .. } if *id == queued.id

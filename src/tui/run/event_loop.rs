@@ -2,7 +2,7 @@
 use super::ctrl_c::CTRL_C_EXIT_WINDOW;
 use super::ctrl_c::{
     CtrlCAction, CtrlCExitPrompt, CtrlCExitPromptKind, clear_ctrl_c_prompt,
-    clear_expired_ctrl_c_prompt, clears_ctrl_c_prompt, next_ctrl_c_action, set_ctrl_c_prompt,
+    clear_stale_ctrl_c_prompt, clears_ctrl_c_prompt, next_ctrl_c_action, set_ctrl_c_prompt,
 };
 use crate::tui::event::{
     CommandEvent, PeerEvent, ResolvedSubmission, RunEvent, SubmissionRoute, SubmissionSource,
@@ -834,23 +834,26 @@ async fn reap_finished_task(app: &mut AppState, tasks: &mut TaskController) -> b
     true
 }
 
-/// The Ctrl+C state machine for one keypress: confirm-exit, cancel a running
-/// turn / background subagents / a command and arm the exit prompt, or just arm
-/// it. Returns `true` when the caller should break the run loop (confirmed
-/// exit). Extracted from `run`'s key dispatch; the `break 'run` stays in `run`.
-async fn handle_ctrl_c(
+/// Each Ctrl+C performs one step. Stop work, arm exit, then confirm.
+/// Returns true only on confirmation, when the caller should leave the loop.
+fn handle_ctrl_c(
     app: &mut AppState,
     tasks: &mut TaskController,
     ctrl_c_prompt: &mut Option<CtrlCExitPrompt>,
     subagents: &crate::subagent::SubagentRegistry,
-    agent: &Arc<Mutex<Agent>>,
+    runner: Option<&crate::tool::SubagentRunner>,
 ) -> bool {
     let now = Instant::now();
-    let has_running_subagents = subagents
-        .list_detached()
+    let has_running_subagents = subagents.has_active_detached();
+    // Esc promotes the last entry and takes all older entries with it. The
+    // old run can already be idle before that replacement starts.
+    let pending_steer = app
+        .queue
+        .queued_inputs
         .iter()
-        .any(|subagent| !subagent.status.is_finished());
-    match next_ctrl_c_action(app.task_state, has_running_subagents, *ctrl_c_prompt, now) {
+        .rposition(|input| input.delivery == FollowUpDelivery::Steer);
+    let has_pending_work = has_running_subagents || pending_steer.is_some();
+    match next_ctrl_c_action(app.task_state, has_pending_work, *ctrl_c_prompt, now) {
         CtrlCAction::ConfirmExit => {
             tracing::info!(
                 task_state = ?app.task_state,
@@ -864,7 +867,7 @@ async fn handle_ctrl_c(
             )));
             return true;
         }
-        action @ (CtrlCAction::CancelRunAndArm | CtrlCAction::CancelShellAndArm) => {
+        action @ (CtrlCAction::CancelRun | CtrlCAction::CancelShell) => {
             let queued_ids = app.queued_input_ids();
             if !queued_ids.is_empty() {
                 push_command_message(
@@ -881,23 +884,31 @@ async fn handle_ctrl_c(
             }
             app.interrupt_queued_input();
             tasks.cancel();
-            tracing::info!("ctrl+c: cancelling running task; exit armed");
+            tracing::info!("ctrl+c: cancelling running task");
             // A shell command keeps its state until it reports back, so it
             // never marks the session's last agent run as interrupted.
-            if action == CtrlCAction::CancelRunAndArm {
+            if action == CtrlCAction::CancelRun {
                 app.reduce(AppAction::Core(CoreAction::SetTaskState(
                     TaskState::Cancelling,
                 )));
             }
             set_ctrl_c_prompt(app, ctrl_c_prompt, CtrlCExitPromptKind::Cancelling, now);
         }
-        CtrlCAction::CancelSubagentsAndArm => {
+        CtrlCAction::CancelPending => {
             tasks.cancel();
-            agent.lock().await.cancel_running_subagents();
-            tracing::info!("ctrl+c: cancelling background subagents; exit armed");
+            if let Some(last) = pending_steer {
+                app.interrupt_queued_prefix(last + 1);
+                app.set_session_toast(
+                    "Steering cancelled. Press F3 to restore the latest unsent draft.",
+                );
+            }
+            if has_running_subagents && let Some(runner) = runner {
+                runner.cancel_all_running();
+            }
+            tracing::info!("ctrl+c: cancelling pending work");
             set_ctrl_c_prompt(app, ctrl_c_prompt, CtrlCExitPromptKind::Cancelling, now);
         }
-        CtrlCAction::CancelCommandAndArm => {
+        CtrlCAction::CancelCommand => {
             tasks.abort();
             // Invalidate any command spawned on a raw `tokio::spawn`
             // (auth/model/local-model): `abort` doesn't reach those, so bump the
@@ -906,7 +917,7 @@ async fn handle_ctrl_c(
             app.invalidate_pending_commands();
             app.clear_run_timer();
             app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
-            set_ctrl_c_prompt(app, ctrl_c_prompt, CtrlCExitPromptKind::Exit, now);
+            clear_ctrl_c_prompt(app, ctrl_c_prompt);
         }
         CtrlCAction::ArmExit => {
             tracing::info!(task_state = ?app.task_state, "ctrl+c: armed exit prompt");
@@ -2699,6 +2710,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     // A fresh window has no usage to restore. Warm its local tokenizer on
     // the blocking pool without holding the agent lock across the first frame.
     let initial_tokenizer = resume.is_none().then(|| agent.warm_local_tokenizer());
+    let subagent_runner = agent.subagent_runner_handle();
     let agent = Arc::new(Mutex::new(agent));
     let sink: SharedSink = Arc::new(TuiSink {
         sender: ui_sender.clone(),
@@ -2885,6 +2897,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         background_tasks,
         terminals,
         subagents,
+        subagent_runner,
         peer_bus,
         project_root,
         session_project_root,
