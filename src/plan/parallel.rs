@@ -249,6 +249,22 @@ several independent parts does not make those tasks depend on each other. Avoid 
     )
 }
 
+const SHARED_REQUEST: &str = "\nWhat the user asked for, in their own words. Your part of it is your task; where the \
+plan decides otherwise, the plan counts.\n\n";
+
+impl ParallelTask {
+    /// The generated shared block follows all task-specific instructions.
+    /// Ambiguous boundaries, including quoted copies, stay verbatim.
+    pub(crate) fn split_handoff(prompt: &str) -> Option<(&str, &str)> {
+        // Never elide or extract text inside an untrusted-content frame.
+        if prompt.contains("<<<") {
+            return None;
+        }
+        let (own, shared) = prompt.split_once(SHARED_REQUEST)?;
+        (!shared.is_empty() && !shared.contains(SHARED_REQUEST)).then_some((own, shared))
+    }
+}
+
 fn prompt(
     task: &PlanTask,
     id: &PlanTaskId,
@@ -274,10 +290,9 @@ can and say what is missing.\n",
         text.push('\n');
     }
     if let Some(request) = request {
-        text.push_str(&format!(
-            "\nWhat the user asked for, in their own words. Your part of it is your task; where the \
-plan decides otherwise, the plan counts.\n\n{request}\n"
-        ));
+        text.push_str(SHARED_REQUEST);
+        text.push_str(request);
+        text.push('\n');
     }
     if !plan.is_empty() {
         text.push_str("\nThe plan for this repository:\n\n");
@@ -346,6 +361,15 @@ mod tests {
     fn after(tasks: &[ParallelTask], name: &str) -> Vec<String> {
         let task = tasks.iter().find(|task| task.id == id(name)).unwrap();
         task.after.iter().map(|id| id.as_str().to_owned()).collect()
+    }
+
+    #[test]
+    fn batch_history_keeps_ambiguous_or_framed_handoffs_verbatim() {
+        let prompt = format!("Own work{SHARED_REQUEST}Reject blank rows.");
+        let framed = crate::tool::wrap_untrusted_content("test", &prompt);
+        for text in [framed, prompt.repeat(2), "No shared handoff".to_owned()] {
+            assert_eq!(ParallelTask::split_handoff(&text), None);
+        }
     }
 
     #[test]

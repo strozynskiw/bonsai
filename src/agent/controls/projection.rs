@@ -153,6 +153,7 @@ pub(in crate::agent) enum ContextProjectionTransform {
     SmolSummarized,
     SmolCapped,
     DuplicateCommandTail,
+    SharedBatchHandoff,
 }
 
 struct WireEstimateOutput<'a> {
@@ -222,6 +223,15 @@ impl Agent {
                 {
                     text.truncate(end);
                     rows.items[index].transform = ContextProjectionTransform::DuplicateCommandTail;
+                } else if self.execution_lane.kind == ExecutionLaneKind::Parent
+                    && rows.items[index].lifecycle == ContextProjectionLifecycle::Recent
+                    && let ChatCompletionRequestMessage::Assistant(assistant) = message
+                    && let Some([ChatCompletionMessageToolCalls::Function(call)]) =
+                        assistant.tool_calls.as_deref_mut()
+                    && let Some(arguments) = shared_batch_handoff(call)
+                {
+                    call.function.arguments = arguments;
+                    rows.items[index].transform = ContextProjectionTransform::SharedBatchHandoff;
                 }
             }
         }
@@ -597,6 +607,42 @@ impl ProjectionRows {
         *source_tokens = source_tokens.saturating_add(tokens);
         Some(source_index)
     }
+}
+
+/// The coordinator executes each complete task locally. Only a later
+/// parent request can refer to an exact duplicate in the same assistant row.
+fn shared_batch_handoff(call: &ChatCompletionMessageToolCall) -> Option<String> {
+    use crate::plan::ParallelTask;
+
+    // Provider calls have canonical call_ IDs, even if a provider uses
+    // batch_ on its wire. Only a plan with a shared request has batch_goal_.
+    let id = call.id.strip_prefix("batch_goal_")?;
+    if call.function.name != "agent"
+        || id.len() != 32
+        || uuid::Uuid::parse_str(id).ok()?.get_version_num() != 7
+    {
+        return None;
+    }
+    let mut args: serde_json::Value = serde_json::from_str(&call.function.arguments).ok()?;
+    let tasks = args.get_mut("tasks")?.as_array_mut()?;
+    if tasks.iter().any(|task| {
+        task.get("folder").is_some()
+            || task["agent"] != crate::subagent::BuiltinSubagentId::Batch.as_str()
+    }) {
+        return None;
+    }
+    let (first, rest) = tasks.split_first_mut()?;
+    let (_, shared) = ParallelTask::split_handoff(first["prompt"].as_str()?)?;
+    let mut changed = false;
+    for task in rest {
+        let (own, suffix) = ParallelTask::split_handoff(task["prompt"].as_str()?)?;
+        if suffix == shared {
+            task["prompt"] =
+                format!("{own}\n[Same user request and context as the first task.]").into();
+            changed = true;
+        }
+    }
+    changed.then(|| args.to_string())
 }
 
 /// Only a Bash footer outside the complete captured stream can be redundant.

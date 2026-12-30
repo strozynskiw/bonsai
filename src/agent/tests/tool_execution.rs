@@ -1228,6 +1228,95 @@ async fn repeated_inspection_loop_rejects_noop_coding_batch() {
     assert!(rejected.contains("take a concrete next step"));
 }
 
+#[tokio::test]
+async fn batch_history_shares_only_the_identical_handoff_on_the_parent_wire() {
+    use crate::plan::{PlanDoc, PlanPhase, PlanTask};
+
+    let task = |id: &str| PlanTask {
+        id: Some(id.to_owned().try_into().unwrap()),
+        files: vec![format!("src/{id}.py")],
+        ..PlanTask::new(format!("Check {id} first"))
+    };
+    let plan = PlanDoc {
+        title: "Importer".into(),
+        tasks: vec![task("parse"), task("report")],
+        phases: vec![PlanPhase {
+            name: "Integration".into(),
+            tasks: vec![task("confirm")],
+        }],
+        ..Default::default()
+    };
+    let goal = "Support legacy CSV and preserve β";
+    let jobs = plan.parallel_tasks_in(None, Some(goal)).unwrap();
+    let tasks = jobs
+        .iter()
+        .map(|job| {
+            serde_json::json!({
+                "id": job.id, "agent": "batch", "prompt": job.prompt, "paths": job.paths,
+                "after": job.after
+            })
+        })
+        .collect::<Vec<_>>();
+    let args = serde_json::json!({"tasks":tasks}).to_string();
+    assert_eq!(args.matches(goal).count(), 3);
+    let id = format!("batch_goal_{}", uuid::Uuid::now_v7().simple());
+    let fixture = TestFixture::new();
+    let mut agent = review_agent(&fixture, String::new());
+    let row = agent.push_model_response_message(
+        assistant_tool_call_message(&id, "agent", &args),
+        crate::provider::ResponseId::new(),
+    );
+    agent.push_message(tool_result_message(&id, "Held for review"));
+    let stored = serde_json::to_value(agent.context_messages()).unwrap();
+    let wire = |agent: &Agent| {
+        serde_json::to_value(agent.outgoing_messages_for(agent.context_messages())).unwrap()
+    };
+    let mut expected = stored.clone();
+    let mut compact: serde_json::Value = serde_json::from_str(&args).unwrap();
+    let (own, _) = jobs[1]
+        .prompt
+        .split_once("\nWhat the user asked for")
+        .unwrap();
+    compact["tasks"][1]["prompt"] =
+        format!("{own}\n[Same user request and context as the first task.]").into();
+    let index = agent.messages.len() - 2;
+    expected[index]["tool_calls"][0]["function"]["arguments"] = compact.to_string().into();
+    assert_eq!(wire(&agent), expected);
+    assert_eq!(wire(&agent), expected, "retry");
+    assert_eq!(
+        serde_json::to_value(agent.context_messages()).unwrap(),
+        stored
+    );
+    assert!(agent.apply_context_control_action(&row, ContextControlAction::TogglePin));
+    assert_eq!(wire(&agent), stored);
+    assert!(agent.apply_context_control_action(&row, ContextControlAction::TogglePin));
+    agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+    assert_eq!(wire(&agent), stored);
+    // Put these calls after the system row. A call tested as the very
+    // first row is mandatory and would never exercise the ID or scope guards.
+    let legacy = format!("batch_{}", uuid::Uuid::now_v7().simple());
+    let mut scoped: serde_json::Value = serde_json::from_str(&args).unwrap();
+    scoped["tasks"][1]["folder"] = "elsewhere".into();
+    let scoped = scoped.to_string();
+    for (call_id, arguments) in [
+        ("call_original", args.as_str()),
+        (legacy.as_str(), args.as_str()),
+        (id.as_str(), scoped.as_str()),
+    ] {
+        let mut parent = review_agent(&fixture, String::new());
+        parent.push_user_message_raw("Carry out the approved tasks.");
+        parent.push_model_response_message(
+            assistant_tool_call_message(call_id, "agent", arguments),
+            crate::provider::ResponseId::new(),
+        );
+        parent.push_message(tool_result_message(call_id, "Held for review"));
+        assert_eq!(
+            wire(&parent),
+            serde_json::to_value(parent.context_messages()).unwrap()
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_command_tail_keeps_the_real_diagnostics_and_history() {

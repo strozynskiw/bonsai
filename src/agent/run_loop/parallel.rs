@@ -56,8 +56,15 @@ impl Agent {
         self.open_episode_for_seeded_message(started);
         self.last_retryable_turn = false;
 
+        // A later projection can identify generated request blocks without
+        // guessing from task prose in an ordinary plan or a legacy session.
+        let prefix = if request.is_some() {
+            "batch_goal"
+        } else {
+            "batch"
+        };
         let call = ToolCall {
-            id: format!("batch_{}", uuid::Uuid::now_v7().simple()),
+            id: format!("{prefix}_{}", uuid::Uuid::now_v7().simple()),
             name: "agent".to_string(),
             arguments: batch_arguments(&tasks).to_string(),
         };
