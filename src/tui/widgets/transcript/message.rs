@@ -1,5 +1,5 @@
 use super::markdown::*;
-use super::selection::line_grapheme_count;
+use super::selection::{line_grapheme_count, positioned_rows};
 use super::tool_card::*;
 use super::*;
 
@@ -23,7 +23,7 @@ pub(super) fn render_transcript_item(
     let report_card = |title: &str, text: &str, accent: Color, bg: Color| {
         render_block_lines(
             title,
-            report_lines(text),
+            report_lines(text, width.saturating_sub(4).max(8)),
             BlockStyle {
                 accent,
                 body_style: theme::block(palette.text, bg),
@@ -160,29 +160,30 @@ fn standard_card(
 
 /// Reports already have a layout. Markdown joins decision rows and can
 /// hide punctuation in commands and filenames.
-pub(super) fn report_lines(text: &str) -> Vec<Line<'static>> {
+pub(super) fn report_lines(text: &str, width: usize) -> Vec<BodyRow> {
     text.lines()
-        .map(|line| Line::from(line.to_owned()))
+        .flat_map(|line| plain_rows(&Line::from(line.to_owned()), width))
         .collect()
 }
 
 /// What the user typed, line for line. Markdown would join the lines of a
 /// pasted log or snippet and drop their indentation. Closed code fences still
 /// render as code.
-pub(super) fn user_text_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+pub(super) fn user_text_lines(text: &str, width: usize) -> Vec<BodyRow> {
     let source: Vec<&str> = text.lines().collect();
     let mut lines = Vec::with_capacity(source.len());
     let mut index = 0;
     while index < source.len() {
         if let Some(length) = closed_fence_length(&source[index..]) {
             let block = source[index..index + length].join("\n");
-            lines.extend(render_markdown(&block, width));
+            lines.extend(markdown_rows(&block, width));
             index += length;
         } else {
-            lines.push(Line::from(Span::styled(
+            let line = Line::from(Span::styled(
                 source[index].to_owned(),
                 super::markdown::md(theme::palette().text),
-            )));
+            ));
+            lines.extend(plain_rows(&line, width));
             index += 1;
         }
     }
@@ -292,24 +293,13 @@ const REASONING_PREVIEW_ROWS: usize = 6;
 /// Tail of the rendered reasoning, plus how much the card folded away.
 pub(super) struct ReasoningPreview {
     /// Visible wrapped rows and their grapheme offsets in the full rendered body.
-    pub(super) rows: Vec<(Line<'static>, usize)>,
+    pub(super) rows: Vec<(BodyRow, usize)>,
     /// Rows folded above `rows`; `0` when the whole reasoning fits.
     pub(super) folded_rows: usize,
 }
 
 pub(super) fn folded_reasoning_preview(text: &str, width: usize) -> ReasoningPreview {
-    let mut rows = Vec::new();
-    let mut offset = 0;
-    for (index, line) in render_markdown(text, width).into_iter().enumerate() {
-        if index > 0 {
-            offset += 1;
-        }
-        for wrapped in wrap_card_line(&line, width) {
-            let length = line_grapheme_count(&wrapped);
-            rows.push((wrapped, offset));
-            offset += length;
-        }
-    }
+    let mut rows: Vec<_> = positioned_rows(markdown_rows(text, width)).collect();
     let folded_rows = rows.len().saturating_sub(REASONING_PREVIEW_ROWS);
     rows.drain(..folded_rows);
     ReasoningPreview { rows, folded_rows }
@@ -377,7 +367,7 @@ fn render_reasoning_preview(
         theme::block(theme::palette().dim, bg)
     };
     for (line, offset) in preview.rows {
-        let line = apply_range_selection(&line, selected, offset);
+        let line = line.selected(selected, offset);
         lines.push(card_line(
             &line,
             inner_width,
@@ -444,13 +434,13 @@ fn render_linear_transcript_item(
                 CommandOutputKind::CompactionStatus => "Context compacted",
                 CommandOutputKind::Error => "Command error",
             };
-            linear_block_lines(label, report_lines(text), width, options)
+            linear_block_lines(label, report_lines(text, width), width, options)
         }
         TranscriptItem::CompletionReport(report) => {
             let label = linear_completion_label(report.status);
             linear_block_lines(
                 label,
-                report_lines(&report.render_compact()),
+                report_lines(&report.render_compact(), width),
                 width,
                 options,
             )
@@ -539,12 +529,7 @@ fn render_linear_tool(
     }
     // Source and command output are literal. A Markdown paragraph would
     // collapse newlines and a code fence would introduce decorative borders.
-    linear_block_lines(
-        &label,
-        body.lines().map(|line| Line::from(line.to_string())),
-        width,
-        options,
-    )
+    linear_block_lines(&label, report_lines(&body, width), width, options)
 }
 
 fn linear_block(
@@ -553,7 +538,7 @@ fn linear_block(
     width: usize,
     options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
-    linear_block_lines(label, render_markdown(body, width), width, options)
+    linear_block_lines(label, markdown_rows(body, width), width, options)
 }
 
 fn linear_user_block(
@@ -567,7 +552,7 @@ fn linear_user_block(
 
 fn linear_block_lines(
     label: &str,
-    body: impl IntoIterator<Item = Line<'static>>,
+    body: Vec<BodyRow>,
     width: usize,
     options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
@@ -589,20 +574,13 @@ fn linear_block_lines(
         }
     }));
 
-    let mut selection_cursor = 0usize;
-    for (line_index, line) in body.into_iter().enumerate() {
-        if line_index > 0 {
-            selection_cursor += 1;
-        }
-        for wrapped in wrap_card_line(&line, width) {
-            let line = apply_range_selection(&wrapped, options.selected, selection_cursor);
-            selection_cursor += line_grapheme_count(&wrapped);
-            lines.push(if let Some(style) = whole_style {
-                line.style(style)
-            } else {
-                line
-            });
-        }
+    for (row, offset) in positioned_rows(body) {
+        let line = row.selected(options.selected, offset);
+        lines.push(if let Some(style) = whole_style {
+            line.style(style)
+        } else {
+            line
+        });
     }
     lines
 }
@@ -654,7 +632,11 @@ fn render_serenity_reasoning_summary(
         let mut lines = vec![Line::from("")];
         lines.extend(render_block_lines(
             "",
-            vec![serenity_thinking_line(options.tick)],
+            plain_rows(
+                &serenity_thinking_line(options.tick),
+                width.saturating_sub(4).max(8),
+            )
+            .collect(),
             BlockStyle {
                 accent: theme::palette().progress,
                 body_style: theme::block(theme::palette().muted, theme::palette().thinking_block),
@@ -786,7 +768,7 @@ pub(super) fn render_block(
         block_bg,
     } = style;
     let inner_width = width.saturating_sub(4).max(8);
-    let body_lines = render_markdown(body, inner_width);
+    let body_lines = markdown_rows(body, inner_width);
     render_block_lines(
         title,
         body_lines,
@@ -889,7 +871,7 @@ pub(super) fn queued_title_line(
 /// background (diff rows) keep it; everything else gets the card background.
 pub(super) fn render_block_lines(
     title: &str,
-    body_lines: Vec<Line<'static>>,
+    body_lines: Vec<BodyRow>,
     style: BlockStyle,
     width: usize,
     selected: ItemSelection,
@@ -945,25 +927,15 @@ pub(super) fn render_block_lines(
         body_style
     };
 
-    let mut selection_cursor = 0usize;
-    for (line_index, line) in body_lines.into_iter().enumerate() {
-        if line_index > 0 {
-            // Match the newline retained by `selection_text_for` between
-            // distinct rendered lines.
-            selection_cursor += 1;
-        }
-        for wrapped in wrap_card_line(&line, card_width) {
-            let styled_wrapped = apply_range_selection(&wrapped, selected, selection_cursor);
-            selection_cursor += line_grapheme_count(&wrapped);
-            lines.push(card_line(
-                &styled_wrapped,
-                card_width,
-                effective_body_style,
-                body_bg,
-                accent,
-                focused,
-            ));
-        }
+    for (row, offset) in positioned_rows(body_lines) {
+        lines.push(card_line(
+            &row.selected(selected, offset),
+            card_width,
+            effective_body_style,
+            body_bg,
+            accent,
+            focused,
+        ));
     }
     lines
 }
@@ -1056,6 +1028,7 @@ mod tests {
         let full = super::super::selection::selection_text_for(&item, 2);
         for (row, offset) in preview.rows {
             let visible = row
+                .line
                 .spans
                 .iter()
                 .map(|span| span.content.as_ref())
@@ -1063,7 +1036,7 @@ mod tests {
             assert_eq!(
                 full.graphemes(true)
                     .skip(offset)
-                    .take(line_grapheme_count(&row))
+                    .take(line_grapheme_count(&row.line))
                     .collect::<String>(),
                 visible
             );
@@ -1110,6 +1083,7 @@ mod tests {
         let full = super::super::selection::selection_text_for(&item, 40);
         let (last, offset) = preview.rows.last().unwrap();
         let visible: String = last
+            .line
             .spans
             .iter()
             .map(|span| span.content.as_ref())

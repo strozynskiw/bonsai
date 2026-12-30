@@ -866,6 +866,54 @@ mod tests {
     }
 
     #[test]
+    fn hanging_indent_drag_copies_only_the_selected_text_after_resize() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let token = format!("Q{}界e\u{301}Z", "inside ".repeat(36));
+        let text = format!("> - Parent\n>   - **{token}**");
+        for linear in [false, true] {
+            let mut app = app_with_focus();
+            let (clipboard, copied) = crate::copy::test_support::fake_clipboard();
+            app.set_clipboard(clipboard);
+            app.modes.screen_reader_mode = linear;
+            app.transcript
+                .push(TranscriptItem::AssistantMessage { text: text.clone() });
+            for width in [80, 120, 220, 80] {
+                app.selection.last_click = None;
+                let area = Rect::new(0, 0, width, 36);
+                let mut terminal = Terminal::new(TestBackend::new(width, area.height)).unwrap();
+                let frame = terminal.draw(|f| crate::tui::view::draw(f, &app)).unwrap();
+                let find = |letter: &str| {
+                    (0..area.height)
+                        .find_map(|y| {
+                            (0..width)
+                                .find(|&x| frame.buffer[(x, y)].symbol() == letter)
+                                .map(|x| (x, y))
+                        })
+                        .unwrap()
+                };
+                let (left, first) = find("Q");
+                let (right, last) = find("Z");
+                assert!(first < last);
+                assert_eq!(left, if linear { 12 } else { 14 });
+                assert_eq!(frame.buffer[(left - 10, last)].symbol(), "│");
+                for (kind, x, y) in [
+                    (MouseEventKind::Down(MouseButton::Left), left, first),
+                    (MouseEventKind::Drag(MouseButton::Left), right + 1, last),
+                    (MouseEventKind::Up(MouseButton::Left), right + 1, last),
+                ] {
+                    let action = map_mouse(mouse(kind, x, y), &app, area).unwrap();
+                    app.reduce(action);
+                }
+                assert_eq!(
+                    copied.lock().unwrap().take().as_deref(),
+                    Some(token.as_str())
+                );
+            }
+        }
+    }
+
+    #[test]
     fn table_mouse_drag_copies_every_wrapped_row_on_release_after_resize() {
         use ratatui::{Terminal, backend::TestBackend};
 

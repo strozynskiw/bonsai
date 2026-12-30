@@ -1,37 +1,76 @@
 use super::*;
 
 pub(crate) fn render_markdown(body: &str, width: usize) -> Vec<Line<'static>> {
-    render_markdown_with_depth(body, width, 0)
+    markdown_rows(body, width)
+        .into_iter()
+        .map(|row| row.line)
+        .collect()
 }
 
-pub(super) fn render_markdown_with_depth(
-    body: &str,
-    width: usize,
-    depth: usize,
-) -> Vec<Line<'static>> {
-    let mut document = MarkdownDocument::new(depth);
-    // Plain-text CLI examples must survive rendering and copying verbatim.
-    let options = Options::all() - Options::ENABLE_SMART_PUNCTUATION;
-    for event in Parser::new_ext(body, options) {
-        document.consume(event);
+/// One terminal row. A continuation adds no newline to copied text.
+/// The indicated graphemes are layout only, such as a repeated quote bar.
+pub(super) struct BodyRow {
+    pub line: Line<'static>,
+    pub continued: bool,
+    pub decoration: std::ops::Range<usize>,
+}
+
+impl BodyRow {
+    fn prepend(&mut self, text: String, decoration: std::ops::Range<usize>) {
+        self.line
+            .spans
+            .insert(0, Span::styled(text, md(theme::palette().muted)));
+        self.decoration = decoration;
     }
-    document.flush_paragraph();
-    render_blocks(document.blocks, width, depth)
+
+    fn plain(line: Line<'static>) -> Self {
+        Self {
+            line,
+            continued: false,
+            decoration: 0..0,
+        }
+    }
+}
+
+pub(super) fn plain_rows(
+    line: &Line<'static>,
+    width: usize,
+) -> impl Iterator<Item = BodyRow> + use<> {
+    super::message::wrap_card_line(line, width)
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| BodyRow {
+            continued: index > 0,
+            ..BodyRow::plain(line)
+        })
+}
+
+pub(super) fn markdown_rows(body: &str, width: usize) -> Vec<BodyRow> {
+    let mut document = MarkdownDocument::new(0);
+    document.parse(body);
+    render_blocks(document.blocks, width)
 }
 
 #[derive(Default)]
 struct MarkdownDocument {
     depth: usize,
-    blocks: Vec<Block>,
+    blocks: Vec<(Prefix, Block)>,
     spans: Vec<Span<'static>>,
     code: Option<CodeBuffer>,
     quote_depth: usize,
-    lists: Vec<Option<u64>>,
+    quote_start: usize,
+    lists: Vec<List>,
+    indent: usize,
     marker: Option<String>,
     style: Style,
     styles: Vec<Style>,
     link: Option<String>,
     table: Option<MarkdownTable>,
+}
+
+struct List {
+    next: Option<u64>,
+    parent_indent: usize,
 }
 
 struct CodeBuffer {
@@ -48,17 +87,34 @@ impl MarkdownDocument {
         }
     }
 
+    fn parse(&mut self, body: &str) {
+        // Plain-text CLI examples must survive rendering and copying verbatim.
+        let options = Options::all() - Options::ENABLE_SMART_PUNCTUATION;
+        for event in Parser::new_ext(body, options) {
+            self.consume(event);
+        }
+        self.flush_paragraph();
+    }
+
+    fn push_block(&mut self, block: Block) {
+        let marker = self.marker.take();
+        let prefix = Prefix {
+            quote_depth: self.quote_depth,
+            continues_quote: self.blocks.len() > self.quote_start,
+            indent: self.indent - marker.as_deref().map_or(0, UnicodeWidthStr::width),
+            marker,
+        };
+        self.blocks.push((prefix, block));
+    }
+
     fn flush_paragraph(&mut self) {
         if !self.spans.is_empty() {
-            self.blocks
-                .push(Block::Paragraph(std::mem::take(&mut self.spans)));
+            let spans = std::mem::take(&mut self.spans);
+            self.push_block(Block::Paragraph(spans));
         }
     }
 
     fn styled(&mut self, text: impl Into<String>, style: Style) {
-        if self.table.is_none() {
-            push_block_prefix(&mut self.spans, self.quote_depth, &mut self.marker);
-        }
         self.spans.push(Span::styled(text.into(), style));
     }
 
@@ -84,7 +140,7 @@ impl MarkdownDocument {
             Event::SoftBreak | Event::HardBreak => self.spans.push(Span::raw(" ")),
             Event::Rule => {
                 self.flush_paragraph();
-                self.blocks.push(Block::Rule);
+                self.push_block(Block::Rule);
             }
             Event::Html(html) | Event::InlineHtml(html) => {
                 self.spans.push(Span::styled(html.to_string(), self.style));
@@ -95,7 +151,6 @@ impl MarkdownDocument {
                 // instead of following it: `[x] done`, not `•   [x] done`.
                 if self.marker.as_deref() == Some(BULLET_MARKER) {
                     self.marker = Some(checkbox.to_string());
-                    push_block_prefix(&mut self.spans, self.quote_depth, &mut self.marker);
                 } else {
                     self.styled(checkbox, md(theme::palette().muted));
                 }
@@ -130,18 +185,26 @@ impl MarkdownDocument {
             }
             Tag::BlockQuote(_) => {
                 self.flush_paragraph();
+                if self.quote_depth == 0 {
+                    self.quote_start = self.blocks.len();
+                }
                 self.quote_depth += 1;
             }
             Tag::List(start) => {
                 self.flush_paragraph();
-                self.lists.push(start);
+                self.lists.push(List {
+                    next: start,
+                    parent_indent: self.indent,
+                });
             }
             Tag::Item => {
                 self.flush_paragraph();
-                self.marker = Some(match self.lists.last().copied().flatten() {
+                let marker = match self.lists.last().and_then(|list| list.next) {
                     Some(next) => format!("{next:>2}. "),
                     None => BULLET_MARKER.to_string(),
-                });
+                };
+                self.indent += marker.width();
+                self.marker = Some(marker);
             }
             Tag::CodeBlock(kind) => {
                 self.flush_paragraph();
@@ -174,8 +237,11 @@ impl MarkdownDocument {
             TagEnd::Paragraph => self.flush_paragraph(),
             TagEnd::Heading(_) => {
                 if !self.spans.is_empty() {
-                    self.blocks
-                        .push(Block::Heading(self.style, std::mem::take(&mut self.spans)));
+                    for span in &mut self.spans {
+                        span.style = self.style.patch(span.style).add_modifier(Modifier::BOLD);
+                    }
+                    self.spans.insert(0, Span::styled("▎ ", self.style));
+                    self.flush_paragraph();
                 }
                 self.pop_style();
             }
@@ -190,15 +256,18 @@ impl MarkdownDocument {
             }
             TagEnd::Item => {
                 self.flush_paragraph();
-                if let Some(Some(next)) = self.lists.last_mut() {
-                    *next += 1;
+                if let Some(list) = self.lists.last_mut() {
+                    self.indent = list.parent_indent;
+                    if let Some(next) = &mut list.next {
+                        *next += 1;
+                    }
                 }
                 self.marker = None;
             }
             TagEnd::CodeBlock => self.finish_code(),
             TagEnd::Table => {
                 if let Some(table) = self.table.take() {
-                    self.blocks.push(Block::Table(table));
+                    self.push_block(Block::Table(table));
                 }
             }
             TagEnd::Emphasis | TagEnd::Strong => self.pop_style(),
@@ -247,120 +316,139 @@ impl MarkdownDocument {
                 nested_markdown_fence_body(&code)
             };
             if let Some(markdown) = nested {
-                self.blocks.push(Block::NestedMarkdown(markdown));
+                let mut nested = Self::new(self.depth + 1);
+                nested.indent = self.indent;
+                nested.quote_depth = self.quote_depth;
+                nested.marker = self.marker.take();
+                nested.parse(&markdown);
+                self.blocks.extend(nested.blocks);
                 return;
             }
         }
         if lines.iter().any(|line| !line.is_empty()) {
-            self.blocks.push(Block::CodeBlock { lang, body: lines });
+            self.push_block(Block::Code { lang, body: lines });
         }
     }
 }
 
-fn render_blocks(blocks: Vec<Block>, width: usize, depth: usize) -> Vec<Line<'static>> {
+fn render_blocks(blocks: Vec<(Prefix, Block)>, width: usize) -> Vec<BodyRow> {
     let mut lines = Vec::new();
     let mut previous_was_item = false;
-    for block in blocks {
-        let is_item = matches!(&block, Block::Paragraph(spans) if starts_with_list_marker(spans));
-        let group = render_block(block, width, depth);
+    for (prefix, block) in blocks {
+        let is_item = prefix.marker.is_some();
+        let quote_gap = prefix.continues_quote && prefix.quote_depth > 0;
+        let group = prefix.wrap(block, width);
         if group.is_empty() {
             continue;
         }
         // Continuations stay with their paragraph. Only adjacent list items
         // share a group without an intervening blank line.
         if !(lines.is_empty() || is_item && previous_was_item) {
-            lines.push(Line::from(""));
+            let mut gap = BodyRow::plain(Line::from(""));
+            if quote_gap && width >= 2 {
+                gap.prepend("│ ".into(), 0..2);
+            }
+            lines.push(gap);
         }
         previous_was_item = is_item;
         lines.extend(group);
     }
-    let empty = |line: &Line<'static>| line.spans.iter().all(|s| s.content.is_empty());
+    let empty = |row: &BodyRow| row.line.spans.iter().all(|s| s.content.is_empty());
     let leading = lines.iter().take_while(|line| empty(line)).count();
     lines.drain(..leading);
     while lines.last().is_some_and(empty) {
         lines.pop();
     }
     if lines.is_empty() {
-        lines.push(Line::from(Span::styled(
+        lines.push(BodyRow::plain(Line::from(Span::styled(
             "(empty)",
             md(theme::palette().dim),
-        )));
+        ))));
     }
     lines
 }
 
-fn render_block(block: Block, width: usize, depth: usize) -> Vec<Line<'static>> {
-    match block {
-        Block::Paragraph(spans) => vec![Line::from(spans)],
-        Block::Heading(style, spans) => {
-            let mut heading = Vec::with_capacity(spans.len() + 1);
-            heading.push(Span::styled("▎ ", style));
-            for mut span in spans {
-                span.style = style.patch(span.style).add_modifier(Modifier::BOLD);
-                heading.push(span);
-            }
-            vec![Line::from(heading)]
-        }
-        Block::Rule => vec![Line::from(Span::styled(
-            "─".repeat(width.min(64)),
-            md(theme::palette().dim),
-        ))],
-        Block::CodeBlock { lang, body } => render_code_block(&lang, &body, width),
-        Block::NestedMarkdown(md) => render_markdown_with_depth(&md, width, depth + 1),
-        Block::Table(table) => render_table(&table, width),
-    }
+enum Block {
+    Paragraph(Vec<Span<'static>>),
+    Rule,
+    Code { lang: String, body: Vec<String> },
+    Table(MarkdownTable),
 }
 
-#[expect(
-    clippy::enum_variant_names,
-    reason = "variant names like CodeBlock mirror the Markdown block vocabulary they model; renaming to satisfy the lint would obscure the domain terms"
-)]
-pub(super) enum Block {
-    Paragraph(Vec<Span<'static>>),
-    Heading(Style, Vec<Span<'static>>),
-    Rule,
-    CodeBlock { lang: String, body: Vec<String> },
-    NestedMarkdown(String),
-    Table(MarkdownTable),
+impl Block {
+    fn rows(self, width: usize) -> Vec<BodyRow> {
+        match self {
+            Self::Paragraph(spans) => plain_rows(&Line::from(spans), width).collect(),
+            Self::Rule => vec![BodyRow::plain(Line::styled(
+                "─".repeat(width.min(64)),
+                md(theme::palette().dim),
+            ))],
+            Self::Code { lang, body } => render_code_block(&lang, &body, width)
+                .iter()
+                .flat_map(|line| plain_rows(line, width))
+                .collect(),
+            Self::Table(table) => render_table(&table, width)
+                .into_iter()
+                .map(BodyRow::plain)
+                .collect(),
+        }
+    }
 }
 
 /// Unordered list item marker; task items swap it for their checkbox.
 const BULLET_MARKER: &str = "•   ";
 
-/// True when a paragraph's leading span (after an optional quote bar) is a
-/// bullet or ordered-list marker emitted by [`push_block_prefix`].
-fn starts_with_list_marker(spans: &[Span<'static>]) -> bool {
-    let is_marker = |text: &str| {
-        matches!(text, BULLET_MARKER | "[x] " | "[ ] ")
-            || (text.ends_with(". ")
-                && text[..text.len() - 2]
-                    .trim_start()
-                    .chars()
-                    .all(|c| c.is_ascii_digit())
-                && text.trim_start().len() > 2)
-    };
-    spans
-        .iter()
-        .take(2)
-        .any(|span| is_marker(span.content.as_ref()))
+/// Keep parsed structure separate from literal text that resembles a bullet.
+struct Prefix {
+    quote_depth: usize,
+    continues_quote: bool,
+    indent: usize,
+    marker: Option<String>,
 }
 
-pub(super) fn push_block_prefix(
-    spans: &mut Vec<Span<'static>>,
-    quote_depth: usize,
-    marker: &mut Option<String>,
-) {
-    if !spans.is_empty() {
-        return;
-    }
-    if quote_depth > 0 {
-        spans.push(Span::styled(
-            format!("│ {}", "  ".repeat(quote_depth - 1)),
-            md(theme::palette().muted),
-        ));
-    }
-    if let Some(marker) = marker.take() {
-        spans.push(Span::styled(marker, md(theme::palette().muted)));
+impl Prefix {
+    fn wrap(self, block: Block, width: usize) -> Vec<BodyRow> {
+        if self.indent == 0 && self.quote_depth == 0 && self.marker.is_none() {
+            return block.rows(width);
+        }
+        let marker = self.marker.unwrap_or_default();
+        let marker_width = marker.width();
+        // Keep room for a double-width glyph. On very narrow screens,
+        // reduce the indent before sacrificing a marker or a quote rail.
+        let room = width.saturating_sub(2);
+        let quote_width = (2 * self.quote_depth).min(room.saturating_sub(marker_width));
+        let quote = if quote_width > 0 {
+            format!("│{}", " ".repeat(quote_width - 1))
+        } else {
+            String::new()
+        };
+        let fixed = quote_width + marker_width;
+        if fixed > room {
+            let mut lines: Vec<_> =
+                plain_rows(&Line::styled(marker, md(theme::palette().muted)), width).collect();
+            let mut rows = block.rows(width);
+            if let Some(first) = rows.first_mut() {
+                first.continued = true;
+            }
+            lines.extend(rows);
+            return lines;
+        }
+        let indent = self.indent.min(room - fixed);
+        let mut rows = block.rows(width - fixed - indent);
+        for (index, row) in rows.iter_mut().enumerate() {
+            if index == 0 {
+                row.prepend(
+                    format!("{quote}{}{marker}", " ".repeat(indent)),
+                    quote_width..quote_width + indent,
+                );
+            } else {
+                row.prepend(
+                    format!("{quote}{}", " ".repeat(indent + marker_width)),
+                    0..fixed + indent,
+                );
+            }
+        }
+        rows
     }
 }
 

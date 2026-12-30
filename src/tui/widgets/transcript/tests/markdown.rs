@@ -509,3 +509,90 @@ fn inline_code_is_distinct_from_bold_text() {
     };
     assert_ne!(style_of("two"), style_of("Err"));
 }
+
+#[test]
+fn hanging_indent_wraps_lists_and_quotes_without_changing_copied_text() {
+    let repeated = "abcde ".repeat(45);
+    for (markdown, first, continuation, copied) in [
+        ("- ", "•   ", "    ", "•   "),
+        ("109. ", "109. ", "     ", "109. "),
+        ("> ", "│ ", "│ ", "│ "),
+        ("> - ", "│ •   ", "│     ", "│ •   "),
+        ("- Parent\n  - ", "    •   ", "        ", "•   Parent\n•   "),
+        (
+            "- Parent\n  - Child\n    - [x] ",
+            "        [x] ",
+            "            ",
+            "•   Parent\n•   Child\n[x] ",
+        ),
+    ] {
+        let text = format!("{markdown}**{repeated}last**");
+        for width in [80, 120, 220] {
+            let item = TranscriptItem::AssistantMessage { text: text.clone() };
+            assert_eq!(
+                selection_text_for(&item, width),
+                format!("{copied}{repeated}last")
+            );
+            let rows = rendered_text(render_markdown(&text, width));
+            let parts: Vec<_> = rows
+                .iter()
+                .filter(|row| row.contains("abcde") || row.contains("last"))
+                .collect();
+            assert!(parts.len() >= 2, "{width}: {parts:?}");
+            assert!(parts[0].starts_with(&format!("{first}abcde")));
+            for row in &parts[1..] {
+                assert!(row.starts_with(continuation), "{width}: {row:?}");
+                assert!(!row[continuation.len()..].starts_with(' '));
+            }
+            assert!(rows.iter().all(|row| row.width() <= width));
+        }
+    }
+}
+
+#[test]
+fn hanging_indent_never_widens_a_narrow_card() {
+    let body = "- first\n  - second\n    - third\n      - fourth 界界界界界界";
+    for width in [8, 12, 16, 20] {
+        let lines = render_markdown(body, width);
+        assert!(lines.iter().all(|line| line.width() <= width));
+    }
+}
+
+#[test]
+fn hanging_indent_follows_the_parent_marker_width_and_resets() {
+    let source = "109. Item\n\n     More\n\n     - Child\n110. End\n\nOutside";
+    let rows = rendered_text(render_markdown(source, 40));
+    let visible: Vec<_> = rows.into_iter().filter(|row| !row.is_empty()).collect();
+    assert_eq!(
+        visible,
+        [
+            "109. Item",
+            "     More",
+            "     •   Child",
+            "110. End",
+            "Outside"
+        ]
+    );
+}
+
+#[test]
+fn hanging_indent_uses_markdown_structure_and_keeps_user_text_literal() {
+    let text = "│ •   pretend this is a very long list\n> - this is a pasted command";
+    let pasted = TranscriptItem::UserMessage { text: text.into() };
+    assert_eq!(selection_text_for(&pasted, 16), text);
+    let literal = "│ •   pretend this is a very long list";
+    let rows = rendered_text(render_markdown(literal, 16));
+    assert_eq!(rows.concat(), literal);
+}
+
+#[test]
+fn hanging_indent_quotes_keep_the_rail_between_blocks() {
+    let body = "> **First**\n>\n> | A | B |\n> |---|---|\n> | 1 | abcdefghijklmnop |\n>\n> ```rust\n> fn example() {}\n> ```";
+    let rows = rendered_text(render_markdown(body, 19));
+    assert!(
+        rows.iter()
+            .all(|row| row.starts_with("│ ") && row.width() <= 19),
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|row| row.contains("│ ┌")));
+}

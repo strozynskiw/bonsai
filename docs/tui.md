@@ -178,6 +178,9 @@ with syntax-highlighted code fences), reasoning summaries, tool cards,
 execution groups, command output, diffs/edit cards, todo updates, completion
 reports, errors, and blue peer-message cards.
 
+- **Lists and quotes** in replies keep their indentation when you resize
+  the terminal. Wrapped lines align with the item text, and each quoted
+  line carries the quote bar. Copying a selection omits the extra padding.
 - **Tool cards** show a status glyph (`?` awaiting permission, spinner,
   `✓`/`✗`), per-tool argument previews, live durations, and workflow
   classification (format/lint/test/build/check/git). Consecutive successful edits to

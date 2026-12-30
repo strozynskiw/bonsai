@@ -1,3 +1,4 @@
+use super::markdown::{BodyRow, markdown_rows};
 use super::message::*;
 use super::*;
 
@@ -136,7 +137,7 @@ pub(super) fn resolve_position_in_item(
                 (column as i32 - area.x as i32 - body_col_offset as i32).max(0) as usize;
             return TranscriptPosition {
                 item: item_index,
-                grapheme: offset + cells_to_grapheme_index(line, local_col),
+                grapheme: offset + line.hit(local_col),
                 width: inner_width,
             };
         }
@@ -148,7 +149,9 @@ pub(super) fn resolve_position_in_item(
     }
     let local_col = (column as i32 - area.x as i32 - body_col_offset as i32).max(0) as usize;
     let lines = selection_lines(item, inner_width);
-    let grapheme = line_hit_offset(&lines, inner_width, row_in_item, local_col)
+    let grapheme = positioned_rows(lines)
+        .nth(row_in_item - 2)
+        .map(|(row, offset)| offset + row.hit(local_col))
         .unwrap_or_else(|| selection_graphemes(item, inner_width));
     TranscriptPosition {
         item: item_index,
@@ -157,42 +160,57 @@ pub(super) fn resolve_position_in_item(
     }
 }
 
-fn line_hit_offset(
-    body_lines: &[Line<'static>],
-    inner_width: usize,
-    row_in_item: usize,
-    local_col: usize,
-) -> Option<usize> {
-    // Walk lines (post-wrap). Each line is at most `inner_width` cells.
-    // Item rows: 0=spacer, 1=title, 2+=body lines.
-    let mut grapheme_offset = 0usize;
-    let mut rendered_line_idx = 2usize; // spacer=0, title=1, body starts at 2
-    for (line_index, line) in body_lines.iter().enumerate() {
-        if line_index > 0 {
-            // Rendered block lines are distinct visible lines. Count their
-            // newline in the selection stream even though it occupies no
-            // cell inside either line.
-            grapheme_offset += 1;
+/// A hard line break consumes a grapheme. Visual indents and soft wraps do not.
+pub(super) fn positioned_rows(rows: Vec<BodyRow>) -> impl Iterator<Item = (BodyRow, usize)> {
+    let mut offset = 0;
+    rows.into_iter().enumerate().map(move |(index, row)| {
+        if index > 0 && !row.continued {
+            offset += 1;
         }
-        let wrapped = wrap_card_line(line, inner_width);
-        for sub in &wrapped {
-            if rendered_line_idx == row_in_item {
-                let grapheme_in_sub = cells_to_grapheme_index(sub, local_col);
-                return Some(grapheme_offset + grapheme_in_sub);
-            }
-            grapheme_offset += line_grapheme_count(sub);
-            rendered_line_idx += 1;
-        }
+        let start = offset;
+        offset += line_grapheme_count(&row.line) - row.decoration.len();
+        (row, start)
+    })
+}
+
+impl BodyRow {
+    fn hit(&self, column: usize) -> usize {
+        let index = cells_to_grapheme_index(&self.line, column);
+        index
+            - index
+                .saturating_sub(self.decoration.start)
+                .min(self.decoration.len())
     }
-    None
+
+    pub(super) fn selected(self, selection: ItemSelection, offset: usize) -> Line<'static> {
+        let ItemSelection::Range { start, end } = selection else {
+            return self.line;
+        };
+        let boundary = offset + self.decoration.start;
+        let size = self.decoration.len();
+        let start = start.max(offset);
+        let range = ItemSelection::Range {
+            start: if start >= boundary {
+                start.saturating_add(size)
+            } else {
+                start
+            },
+            end: if end > boundary {
+                end.saturating_add(size)
+            } else {
+                end
+            },
+        };
+        apply_range_selection(&self.line, range, offset)
+    }
 }
 
 /// Hit testing and copying must use the same visible lines as the renderer.
-fn selection_lines(item: &TranscriptItem, width: usize) -> Vec<Line<'static>> {
+fn selection_lines(item: &TranscriptItem, width: usize) -> Vec<BodyRow> {
     let body = crate::copy::body_text_for(item);
     match item {
         TranscriptItem::CommandOutput { .. } | TranscriptItem::CompletionReport(_) => {
-            report_lines(&body)
+            report_lines(&body, width)
         }
         TranscriptItem::UserMessage { .. }
         | TranscriptItem::UserImageMessage { .. }
@@ -200,19 +218,33 @@ fn selection_lines(item: &TranscriptItem, width: usize) -> Vec<Line<'static>> {
         | TranscriptItem::FollowUpMessage(_)
         | TranscriptItem::QueuedUserMessage { .. } => user_text_lines(&body, width),
         TranscriptItem::ReasoningSummary { .. } => {
-            render_markdown(&strip_html_comments(&body), width)
+            markdown_rows(&strip_html_comments(&body), width)
         }
-        _ => render_markdown(&body, width),
+        _ => markdown_rows(&body, width),
     }
 }
 
 /// Plain text with a newline between visible rows and none at soft wraps.
 pub(crate) fn selection_text_for(item: &TranscriptItem, width: usize) -> String {
-    selection_lines(item, width.max(8))
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut body = String::new();
+    for (index, row) in selection_lines(item, width.max(8)).into_iter().enumerate() {
+        if index > 0 && !row.continued {
+            body.push('\n');
+        }
+        if row.decoration.is_empty() {
+            for span in row.line.spans {
+                body.push_str(&span.content);
+            }
+        } else {
+            use unicode_segmentation::UnicodeSegmentation;
+            for (index, part) in line_text(&row.line).graphemes(true).enumerate() {
+                if !row.decoration.contains(&index) {
+                    body.push_str(part);
+                }
+            }
+        }
+    }
+    body
 }
 
 fn selection_graphemes(item: &TranscriptItem, width: usize) -> usize {
@@ -308,6 +340,7 @@ mod reasoning_preview_tests {
             let position = resolve_position_in_item(&item, 0, row + 2, 4, area, true, false);
             assert_eq!(position.grapheme, *expected_offset);
             let expected: String = line
+                .line
                 .spans
                 .iter()
                 .map(|span| span.content.as_ref())
