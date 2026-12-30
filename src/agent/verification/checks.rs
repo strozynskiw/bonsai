@@ -350,13 +350,13 @@ pub(super) fn configured_check_before_diff<'a>(
         return None;
     }
     // A configured compound command is a separate check in its own right.
-    let full = normalize_verification_command(command);
+    let full = command_key(command);
     if config
         .test
         .iter()
         .chain(&config.build)
         .flatten()
-        .any(|entry| normalize_verification_command(entry) == full)
+        .any(|entry| command_key(entry) == full)
     {
         return None;
     }
@@ -609,7 +609,7 @@ pub(in crate::agent) fn command_has_cargo_check(command: &str, expected: &str) -
 /// notation. Anything that may select other tests or another build is another
 /// check.
 pub(super) fn is_pass_of(passed: &str, required: &str, workspace: DefaultMembers) -> bool {
-    if normalize_verification_command(passed) == normalize_verification_command(required) {
+    if command_key(passed) == command_key(required) {
         return true;
     }
     // Parsing drops assignments, and `RUSTFLAGS=…` makes another build.
@@ -638,7 +638,7 @@ pub(super) fn is_pass_of(passed: &str, required: &str, workspace: DefaultMembers
 /// Whether `command` runs `required` and no other check, so that a failure is
 /// one of `required` as well.
 pub(super) fn is_run_of(command: &str, required: &str, workspace: DefaultMembers) -> bool {
-    if normalize_verification_command(command) == normalize_verification_command(required) {
+    if command_key(command) == command_key(required) {
         return true;
     }
     let checks = verification_segments(command).map_or(0, |shell| {
@@ -1986,6 +1986,47 @@ mod tests {
                 Pending,
                 "{output}"
             );
+        }
+    }
+
+    #[test]
+    fn an_escaped_final_space_matches_the_equivalent_quoted_argument() {
+        let required = r"cargo test -- invoice\ ";
+        assert!(is_pass_of(
+            "cargo test -- 'invoice '",
+            required,
+            DefaultMembers::Some
+        ));
+        assert!(!is_pass_of(
+            "cargo test -- invoice",
+            required,
+            DefaultMembers::Some
+        ));
+        // Custom project scripts need the original command, even when two
+        // spellings appear to pass equivalent arguments.
+        assert!(!is_pass_of(
+            "python verify.py 'invoice '",
+            r"python verify.py invoice\ ",
+            DefaultMembers::Some
+        ));
+    }
+
+    #[test]
+    fn results_keep_significant_whitespace_distinct() {
+        for (observed, required) in [
+            (r"python verify.py invoice\", r"python verify.py invoice\ "),
+            (r"python verify.py a\ b", r"python verify.py a\  b"),
+            ("python verify.py one two", "python verify.py one\ntwo"),
+        ] {
+            assert!(
+                !is_pass_of(observed, required, DefaultMembers::Some),
+                "{required:?}"
+            );
+            assert!(
+                !is_run_of(observed, required, DefaultMembers::Some),
+                "{required:?}"
+            );
+            assert!(is_pass_of(required, required, DefaultMembers::Some));
         }
     }
 

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::{VerificationCheck, normalize_verification_command};
+use super::{VerificationCheck, command_key};
 
 /// The latest runs of a check that count.
 const RECENT: usize = 20;
@@ -69,9 +69,7 @@ impl CheckHistory {
     pub(crate) fn new(checks: impl IntoIterator<Item = PastCheck>) -> Self {
         let mut recent: HashMap<String, Vec<PastCheck>> = HashMap::new();
         for check in checks {
-            let runs = recent
-                .entry(normalize_verification_command(&check.command))
-                .or_default();
+            let runs = recent.entry(command_key(&check.command)).or_default();
             if runs.len() < RECENT {
                 runs.push(check);
             }
@@ -81,7 +79,7 @@ impl CheckHistory {
 
     fn runs(&self, command: &str) -> &[PastCheck] {
         self.recent
-            .get(&normalize_verification_command(command))
+            .get(&command_key(command))
             .map_or(&[], Vec::as_slice)
     }
 

@@ -8,8 +8,7 @@ use crate::verification::{
     CheckHistory, Instability, VerificationBinding, VerificationCheck, VerificationCheckRecord,
     VerificationCheckStatus, VerificationKind, VerificationProfile,
     VerificationReasoningEscalation, VerificationRunRecord, VerificationRunStatus,
-    VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit,
-    normalize_verification_command,
+    VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit, command_key,
 };
 pub(crate) use checks::checkout_check_status;
 #[cfg(test)]
@@ -324,7 +323,7 @@ impl Agent {
         {
             return Some((check.to_owned(), CheckSource::BeforeDiff));
         }
-        Some((command.trim().to_owned(), CheckSource::Command))
+        Some((command.to_owned(), CheckSource::Command))
     }
 
     pub(super) async fn capture_pending_verification_bindings(
@@ -958,7 +957,7 @@ impl Agent {
     }
 
     pub(super) fn verification_kind_for_command(&self, command: &str) -> Option<VerificationKind> {
-        let normalized = normalize_verification_command(command);
+        let normalized = command_key(command);
         let active_kind = self
             .active_record_index_for(command)
             .and_then(|index| self.verification.verification_runs.get(index))
@@ -970,9 +969,7 @@ impl Agent {
                     .test
                     .as_deref()
                     .is_some_and(|checks| {
-                        checks
-                            .iter()
-                            .any(|check| normalize_verification_command(check) == normalized)
+                        checks.iter().any(|check| command_key(check) == normalized)
                     })
                     .then_some(VerificationKind::Test)
             })
@@ -982,9 +979,7 @@ impl Agent {
                     .build
                     .as_deref()
                     .is_some_and(|checks| {
-                        checks
-                            .iter()
-                            .any(|check| normalize_verification_command(check) == normalized)
+                        checks.iter().any(|check| command_key(check) == normalized)
                     })
                     .then_some(VerificationKind::Build)
             })
@@ -1001,10 +996,10 @@ impl Agent {
         if !matches!(binding, VerificationBinding::Bound { .. }) {
             return false;
         }
-        let normalized = normalize_verification_command(command);
+        let normalized = command_key(command);
         self.verification.verification_runs.iter().any(|run| {
             run.checks.iter().any(|check| {
-                normalize_verification_command(&check.command) == normalized
+                command_key(&check.command) == normalized
                     && check.binding.as_ref() == Some(binding)
                     && check.terminal_reason_kind
                         == Some(VerificationTerminalReason::RepeatedDeterministicFailure)
@@ -1421,7 +1416,7 @@ impl Agent {
         let first_attempt = self
             .verification
             .observed_verification_run_indices
-            .get(&normalize_verification_command(command))
+            .get(&command_key(command))
             .and_then(|index| self.verification.verification_runs.get(*index))
             .and_then(|run| run.checks.first())
             .is_some_and(|check| check.attempt_count == 1);
@@ -1773,7 +1768,7 @@ impl Agent {
         binding: VerificationBinding,
     ) -> Option<&mut VerificationRunRecord> {
         let kind = self.verification_kind_for_call(command, &tool_call.arguments)?;
-        let normalized = normalize_verification_command(command);
+        let normalized = command_key(command);
         let check_name = self.observed_check_name(kind, &normalized);
         let (check_status, exit_code) = outcome;
         let binding_blocker = binding_terminal_reason(&binding);
@@ -1871,7 +1866,7 @@ impl Agent {
         profile
             .checks(kind)
             .iter()
-            .find(|check| normalize_verification_command(&check.command) == normalized)
+            .find(|check| command_key(&check.command) == normalized)
             .map(|check| check.name.clone())
             .unwrap_or_else(|| format!("Observed {} command", kind.label()))
     }
@@ -1887,7 +1882,7 @@ impl Agent {
                     .get(*index)
                     .is_some_and(|run| {
                         run.checks.len() == 1
-                            && normalize_verification_command(&run.checks[0].command) == normalized
+                            && command_key(&run.checks[0].command) == normalized
                             && run.checks[0].binding.as_ref() == Some(binding)
                     })
             })

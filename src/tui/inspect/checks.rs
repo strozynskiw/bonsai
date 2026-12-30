@@ -124,7 +124,8 @@ impl Catalog {
             }
             let hint = if let Some(id) = check.call.as_deref()
                 && let Some(Some((doc, command))) = commands.get(id)
-                && command.trim() == check.command.trim()
+                && crate::verification::command_key(command)
+                    == crate::verification::command_key(&check.command)
             {
                 self.check_outputs.insert(index, *doc);
                 "o  Open recorded command output"

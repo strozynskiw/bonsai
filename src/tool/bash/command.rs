@@ -1316,7 +1316,8 @@ fn normalize_verification_segment(segment: &str) -> Option<Vec<String>> {
     {
         prefix
     } else {
-        trimmed
+        // The tokenizer handles trailing separators and escaped spaces.
+        segment
     };
     normalize_verification_command(command)
 }

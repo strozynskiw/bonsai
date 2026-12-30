@@ -509,6 +509,13 @@ fn check_requires_unique_matching_command_and_separates_historical_pass() {
         );
         assert_eq!(data.docs[id].summary, "passed");
     }
+    run.checks[0].command = r"python verify.py invoice\ ".into();
+    let map = std::collections::BTreeMap::from([(
+        "check1",
+        Some((0, r"python verify.py invoice\".to_owned())),
+    )]);
+    let id = data.add_checks(checks::project(&run), &map)[0];
+    assert!(!data.check_outputs.contains_key(&id));
 }
 
 #[test]

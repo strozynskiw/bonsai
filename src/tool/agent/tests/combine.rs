@@ -686,6 +686,41 @@ async fn batch_check_rewrites_during_replay_keep_the_unverified_part_separate() 
     assert_eq!(project.file("three.txt"), "third\n");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn batch_final_check_keeps_significant_whitespace() {
+    // The title check only fails if the final argument still ends with a space.
+    let command = r"sh verify.sh invoice\ ";
+    let project = Project::new(&format!("[verification]\ntest = ['{command}']\n")).await;
+    let report = project
+        .combine(vec![
+            task(
+                "title",
+                "writer",
+                &[],
+                vec![write("title.txt", "invoice \n")],
+            ),
+            task(
+                "check",
+                "writer",
+                &[],
+                vec![write("verify.sh", "test \"$(cat title.txt)\" != \"$1\"\n")],
+            ),
+        ])
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(
+        combined.outcome,
+        Some(CheckoutOutcome::Failed),
+        "{}",
+        report.text
+    );
+    assert_eq!(report.status, ToolExecutionStatus::Failed);
+    assert_eq!(combined.checks.len(), 1);
+    assert_eq!(combined.checks[0].command, command);
+    assert_eq!(combined.checks[0].result, FinalResult::Failed);
+}
+
 #[tokio::test]
 async fn failing_project_checks_are_reported_with_the_result() {
     // Nobody runs the check alone, so only the final run can find it.

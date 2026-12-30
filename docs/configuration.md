@@ -205,6 +205,12 @@ noninteractive surfaces. In headless mode, `bonsai -p /test` or
 `-p /build` expands to the same bounded workflow, and stale, failed,
 interrupted, or incomplete verification exits non-zero.
 
+Blank entries in a test or build list are ignored. Bonsai keeps significant
+spaces when selecting a configured command, including a final escaped
+space. For readability, quote arguments such as `'invoice '` in the
+command so the last space is visible. This applies to the combined
+project checks in `/batch` and to `bonsai recheck` as well.
+
 For a Make project, ask the agent to run `make test` from the project root.
 Bonsai can use that exact command as test evidence when it runs on the
 delivered files and exits successfully. A Makefile alone selects no test

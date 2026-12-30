@@ -375,7 +375,7 @@ impl Delivery {
             crate::config::load_without_project_config(&project, storage.home_dir())
         };
         let checks = if trusted {
-            let profile = VerificationProfile::for_recheck(&project, &config.verification);
+            let profile = VerificationProfile::resolve(&project, &config.verification);
             profile.builds.into_iter().chain(profile.tests).collect()
         } else {
             Vec::new()

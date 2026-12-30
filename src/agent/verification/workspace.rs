@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
 use crate::verification::{
-    VerificationBinding, VerificationTerminalReason, VerificationWorkspaceIdentity,
-    normalize_verification_command,
+    VerificationBinding, VerificationTerminalReason, VerificationWorkspaceIdentity, command_key,
 };
 use crate::workspace_trust::WorkspaceTrust;
 
@@ -387,7 +386,7 @@ async fn bind_inputs(
     } = inputs;
     let environment = verification_environment();
     let command_config = verification_command_config(project_root, command_cwd, command).await?;
-    let command_fingerprint = digest_serializable(&(normalize_command(command), command_config))?;
+    let command_fingerprint = digest_serializable(&(command_key(command), command_config))?;
     let toolchain = verification_toolchain_fingerprint(project_root, command_cwd, command).await?;
     let toolchain_environment_fingerprint = digest_serializable(&(environment, toolchain))?;
 
@@ -586,7 +585,7 @@ async fn verification_command_config(
         .strip_prefix(&root)
         .map_err(std::io::Error::other)?
         .to_path_buf();
-    let command = normalize_command(command);
+    let command = command_key(command);
     tokio::task::spawn_blocking(move || {
         let mut files = ProjectFiles::new(&root)?;
         let mut inputs = BTreeMap::new();
@@ -635,10 +634,6 @@ async fn verification_command_config(
     })
     .await
     .map_err(std::io::Error::other)?
-}
-
-fn normalize_command(command: &str) -> String {
-    normalize_verification_command(command)
 }
 
 /// Cap on the pathspec bytes passed to one Git invocation. Beyond it the

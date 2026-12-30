@@ -540,33 +540,6 @@ impl VerificationRunRecord {
     }
 }
 
-pub(crate) fn normalize_verification_command(command: &str) -> String {
-    let mut normalized = String::with_capacity(command.len());
-    let mut quote = None;
-    let mut pending_space = false;
-    for character in command.trim().chars() {
-        if character.is_whitespace() && quote.is_none() {
-            pending_space = !normalized.is_empty();
-            continue;
-        }
-        if pending_space {
-            normalized.push(' ');
-            pending_space = false;
-        }
-        if matches!(character, '\'' | '"') {
-            quote = if quote == Some(character) {
-                None
-            } else if quote.is_none() {
-                Some(character)
-            } else {
-                quote
-            };
-        }
-        normalized.push(character);
-    }
-    normalized
-}
-
 impl VerificationWorkflow {
     /// Run `check` before the others.
     pub(crate) fn put_first(&mut self, check: VerificationCheck) {
@@ -592,23 +565,10 @@ fn checks_prompt(kind: VerificationKind, checks: &[VerificationCheck]) -> String
 
 impl VerificationProfile {
     pub(crate) fn resolve(project_root: &Path, config: &VerificationConfig) -> Self {
-        Self::resolve_with(project_root, config, str::trim)
-    }
-
-    /// Keep even trailing escaped spaces when running a configured check directly.
-    pub(crate) fn for_recheck(project_root: &Path, config: &VerificationConfig) -> Self {
-        Self::resolve_with(project_root, config, |command| command)
-    }
-
-    fn resolve_with(
-        project_root: &Path,
-        config: &VerificationConfig,
-        spelling: fn(&str) -> &str,
-    ) -> Self {
         let detected = Self::detect(project_root, config.test.is_none());
         Self {
-            tests: configured_checks(config.test.as_deref(), detected.tests, "test", spelling),
-            builds: configured_checks(config.build.as_deref(), detected.builds, "build", spelling),
+            tests: configured_checks(config.test.as_deref(), detected.tests, "test"),
+            builds: configured_checks(config.build.as_deref(), detected.builds, "build"),
             after_edit: config.after_edit,
         }
     }
@@ -784,7 +744,6 @@ fn configured_checks(
     configured: Option<&[String]>,
     detected: Vec<VerificationCheck>,
     kind: &str,
-    spelling: fn(&str) -> &str,
 ) -> Vec<VerificationCheck> {
     let Some(configured) = configured else {
         return detected;
@@ -795,7 +754,9 @@ fn configured_checks(
         .enumerate()
         .map(|(index, command)| VerificationCheck {
             name: format!("Configured {kind} {}", index + 1),
-            command: spelling(command).to_owned(),
+            // Whitespace can belong to the last argument. Trim only to
+            // recognize blank entries, never to prepare a command.
+            command: command.clone(),
         })
         .collect()
 }
@@ -883,6 +844,23 @@ mod tests {
         assert_eq!(profile.tests[0].command, "cargo test --locked");
         assert_eq!(profile.builds[0].command, "cargo build --locked");
         assert_eq!(profile.after_edit, VerifyAfterEdit::Off);
+    }
+
+    #[test]
+    fn configured_checks_keep_significant_whitespace_and_skip_blank_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let command = r"python verify.py invoice\ ";
+        let config = VerificationConfig {
+            test: Some(vec!["   ".into(), command.into()]),
+            build: Some(vec![command.into(), "\t".into()]),
+            ..VerificationConfig::default()
+        };
+        let profile = VerificationProfile::resolve(root.path(), &config);
+        for kind in [VerificationKind::Test, VerificationKind::Build] {
+            let workflow = profile.check_run(Some(kind)).unwrap();
+            assert_eq!(workflow.checks.len(), 1);
+            assert_eq!(workflow.checks[0].command, command);
+        }
     }
 
     #[test]
