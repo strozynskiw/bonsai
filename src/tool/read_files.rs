@@ -16,7 +16,9 @@ pub(crate) const WAVE_SIZE: usize = 4;
 const MAX_FILES: usize = 2 * WAVE_SIZE;
 const PREVIEW_LINES: usize = LINES / 2;
 const MAX_PATH: usize = 512;
-pub(super) const LINES: usize = 100;
+const LINES: usize = 100;
+// The smallest wide group still has WAVE_SIZE other paths.
+pub(super) const MAX_PRIMARY_LINES: usize = (MAX_FILES - WAVE_SIZE) * PREVIEW_LINES;
 
 #[derive(Debug)]
 pub(super) struct ReadFiles(pub(super) DiscoveryMode);
@@ -73,20 +75,21 @@ impl ReadFiles {
 
     pub(super) fn expand(&self, call: &ToolCall) -> Option<Vec<ToolCall>> {
         let files = paths(serde_json::from_str(&call.arguments).ok()?).ok()?;
-        // The first file often holds the task or split contract. Spend
-        // one unused 50-line slot on it without exceeding 400 lines total.
         let wide = files.len() > WAVE_SIZE;
-        let prioritize_first = self.prioritizes_first() && files.len() < MAX_FILES;
+        let per_file = if wide { PREVIEW_LINES } else { LINES };
+        // Reserve every other path's share before spending the rest of the
+        // 400-line budget on the batch's first file, often its contract.
+        let first = if wide && self.prioritizes_first() {
+            (MAX_FILES + 1 - files.len()) * PREVIEW_LINES
+        } else {
+            per_file
+        };
         Some(
             files
                 .into_iter()
                 .enumerate()
                 .map(|(i, path)| {
-                    let lines = if !wide || (prioritize_first && i == 0) {
-                        LINES
-                    } else {
-                        PREVIEW_LINES
-                    };
+                    let lines = if i == 0 { first } else { per_file };
                     ToolCall {
                         id: if i == 0 {
                             call.id.clone()
@@ -110,7 +113,7 @@ impl Tool for ReadFiles {
 
     fn description(&self) -> &str {
         if self.prioritizes_first() {
-            return "Call alone with 2–8 known relative text paths. Up to 4: first 100 lines each. For 5–8: 12 KiB/file, first 50 lines each (100 for the first path in groups of 5–7). Read larger files separately.";
+            return "Call alone with 2–8 known relative text paths. Up to 4: first 100 lines each. For 5–8: 12 KiB/file, first 50 lines each. Put the contract first. The first path gets 200, 150 or 100 lines in groups of 5, 6 or 7. Read larger files separately.";
         }
         "Call alone with 2–8 known relative text paths. Up to 4 files: first 100 lines each. For 5–8 small files: first 50 lines each, 12 KiB per file. Read larger files separately."
     }
@@ -168,8 +171,10 @@ mod tests {
                     assert_eq!(args["path"], path.as_str());
                     assert_eq!(args["start_line"], 1);
                     let lines = match (mode, n, i) {
-                        (_, 2..=4, _)
-                        | (DiscoveryMode::BatchDraft | DiscoveryMode::BatchWriter, 5..=7, 0) => 100,
+                        (_, 2..=4, _) => 100,
+                        (DiscoveryMode::BatchDraft | DiscoveryMode::BatchWriter, 5, 0) => 200,
+                        (DiscoveryMode::BatchDraft | DiscoveryMode::BatchWriter, 6, 0) => 150,
+                        (DiscoveryMode::BatchDraft | DiscoveryMode::BatchWriter, 7, 0) => 100,
                         _ => 50,
                     };
                     assert_eq!(args["end_line"], lines);
@@ -182,7 +187,7 @@ mod tests {
 
     #[test]
     fn read_files_describes_the_primary_preview_for_both_batch_roles() {
-        let detail = "100 for the first path in groups of 5–7";
+        let detail = "first path gets 200, 150 or 100 lines in groups of 5, 6 or 7";
         for mode in [DiscoveryMode::BatchDraft, DiscoveryMode::BatchWriter] {
             assert!(ReadFiles(mode).description().contains(detail), "{mode:?}");
         }

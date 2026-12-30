@@ -531,7 +531,7 @@ async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
     use crate::tool::Tool;
 
     let fixture = TestFixture::new();
-    fixture.create_file("contract.md", &("rule\n".repeat(99) + "FINAL_REQUIREMENT"));
+    fixture.create_file("contract.md", &("rule\n".repeat(199) + "FINAL_REQUIREMENT"));
     fixture.create_file("other.rs", &("line\n".repeat(50) + "UNREAD_SECOND_TAIL"));
     for file in ["left.rs", "right.rs", "check.sh"] {
         fixture.create_file(file, "sample");
@@ -592,7 +592,7 @@ async fn read_files_for_batch_writers_keeps_each_files_write_preconditions() {
             .any(|name| name == "read_files")
     );
     let follow_up = serde_json::to_string(&requests.lock().await[1]).unwrap();
-    assert!(follow_up.contains("100: FINAL_REQUIREMENT"));
+    assert!(follow_up.contains("200: FINAL_REQUIREMENT"));
     assert!(!follow_up.contains("UNREAD_SECOND_TAIL"));
     let rewrite =
         |file: &str| write.execute(serde_json::json!({"path":file,"content":"replacement\n"}));
@@ -728,6 +728,50 @@ async fn read_files_wide_draft_can_finish_the_primary_file_in_one_inspection() {
             .was_fully_read(&other.canonicalize().unwrap())
             .await
     );
+}
+
+#[tokio::test]
+async fn read_files_wide_draft_limits_primary_coverage_and_preserves_byte_caps() {
+    let fixture = TestFixture::new();
+    let partial = fixture.create_file("design.md", &("step\n".repeat(150) + "HIDDEN_TAIL"));
+    let large = fixture.create_file("large.md", &("item\n".repeat(100) + &"x".repeat(12 * 1024)));
+    let escaped = fixture.create_file(
+        "escaped.md",
+        &("rule\n".repeat(100) + &"\u{1}".repeat(3000)),
+    );
+    for path in ["a", "b", "c", "d", "e"] {
+        fixture.create_file(path, "example");
+    }
+    for (name, tail) in [
+        ("design.md", "150: step"),
+        ("large.md", "too large"),
+        ("escaped.md", "too large"),
+    ] {
+        let agent = inspect_fixture(
+            &fixture,
+            vec![test_tool_call(
+                "inspect",
+                "read_files",
+                &serde_json::json!({"paths":[name, "a", "b", "c", "d", "e"]}).to_string(),
+            )],
+            None,
+        )
+        .await;
+        let wire = serde_json::to_string(&agent.outgoing_messages_for(&agent.messages)).unwrap();
+        assert!(wire.contains(tail), "{name}");
+        assert!(!wire.contains("HIDDEN_TAIL"));
+    }
+    let path = partial.canonicalize().unwrap();
+    assert!(fixture.read_tracker.is_read(&path).await);
+    assert!(!fixture.read_tracker.was_fully_read(&path).await);
+    for path in [large, escaped] {
+        assert!(
+            !fixture
+                .read_tracker
+                .is_read(&path.canonicalize().unwrap())
+                .await
+        );
+    }
 }
 
 #[tokio::test]

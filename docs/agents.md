@@ -255,14 +255,15 @@ the planner involved. Review the scope and dependencies before starting.
 The planner and built-in writers can use `read_files` to inspect two to
 eight named text files in one turn. For up to four files it requests the
 first 100 lines of each. For five to eight files it skips files over 12 KiB
-and previews up to 50 lines each. In groups of five to seven files, the
-planner and batch writers get up to 100 lines of the first file. Put a
-longer contract first to read it alongside its tests. Bonsai checks permissions and
-records coverage separately for each file. A missing or denied file stays
-visible in the result. A writer can follow up with `read` or `read_region`
-for more detail. Reading the start of a long file does not authorize
-replacing the whole file. Each writer must read the files it wants to
-edit in its own checkout.
+and previews 50 lines per file. Put the shared requirements first. The
+planner and batch writers can read up to 200 lines of that first file in
+a group of five, 150 in a group of six, or 100 in a group of seven. A
+group of eight gets 50 lines each. The total stays within 400 lines.
+Bonsai checks permissions and records coverage separately for each file.
+A missing or denied file stays visible in the result. A writer can follow
+up with `read` or `read_region` for more detail. Reading the start of a
+long file does not authorize replacing it. Each writer must read the files
+it wants to edit in its own checkout.
 
 - **One agent per task.** Each reads your request and its own assignment.
   In a single project without package scopes, agents also get the shared

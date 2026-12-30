@@ -198,7 +198,7 @@ impl ReadRegionTool {
         // A hook rewrite must not widen a preview into an unbounded scan.
         if let Some(limit) = preview_lines {
             anyhow::ensure!(
-                limit <= super::read_files::LINES && args.end_line <= limit,
+                limit <= super::read_files::MAX_PRIMARY_LINES && args.end_line <= limit,
                 "Grouped previews cover only the first {limit} lines."
             );
         }
