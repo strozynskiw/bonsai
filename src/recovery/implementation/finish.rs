@@ -188,7 +188,7 @@ pub(super) async fn tree_of(repository: &Path, commit: &str) -> Result<String> {
 pub(crate) async fn preview_worktree(
     storage: &Storage,
     id: &RecoveryId,
-    title: &str,
+    changes: crate::finish::SessionChanges,
     session_branch: Option<&str>,
 ) -> Result<FinishPreview> {
     static PREVIEWS: AtomicU64 = AtomicU64::new(0);
@@ -212,7 +212,9 @@ pub(crate) async fn preview_worktree(
             owned: true,
         })
         .collect();
-    let (message, suggested_branch) = draft(&replay.checkout, title, &files).await?;
+    let changes = changes.in_checkout(&replay.checkout);
+    let (suggestion, alternatives) =
+        draft(&replay.checkout, &changes, &files, FinishSource::Worktree).await?;
     Ok(FinishPreview {
         source: FinishSource::Worktree,
         revision: replay.revision(),
@@ -237,8 +239,9 @@ pub(crate) async fn preview_worktree(
             .collect(),
         branch: replay.checkout.branch,
         files,
-        message,
-        suggested_branch,
+        message: suggestion.message,
+        suggested_branch: suggestion.suggested_branch,
+        alternatives,
     })
 }
 

@@ -559,6 +559,52 @@ const to = { revision: 'p1', branch: saved.branch, commit: saved.commit, remote:
   assert.ok(!ids({ ...idle, running: true }).includes('finish'));
   assert.ok(ids({ ...idle, worktree: true }).includes('finish'));
 }
+
+// Selecting another topic updates both untouched fields. An explicit edit to
+// either field survives selection changes and a refreshed checkout.
+{
+  const parser = { message: 'Strip thousands separators before parsing values in parse_amount', suggested_branch: 'bonsai/strip-thousands-separators' };
+  const guide = { message: 'Add a usage guide', suggested_branch: 'bonsai/add-a-usage-guide-2' };
+  const mixed = { message: 'update selected files', suggested_branch: 'bonsai/update-selected-files' };
+  const all = { message: 'add 2 files', suggested_branch: 'bonsai/add-2-files' };
+  const shown = { ...preview, ...all, files: [file('parser.py', true), file('usage.md', true), file('local', false)],
+    alternatives: { files: [parser, guide, { message: 'update local', suggested_branch: 'bonsai/update-local' }], mixed } };
+  const panel = new FinishPanel({ load: async () => shown, rerender() {} });
+  async function load(key) {
+    panel.sync(42, key);
+    await new Promise(resolve => setTimeout(resolve));
+    return panel.render(42, ready);
+  }
+  let form = await load('later plan');
+  const field = key => form.field('finish:' + key);
+  function toggle(path) {
+    const box = field('file:' + path);
+    box.checked = !box.checked;
+    box.dispatchEvent(new Event('change'));
+  }
+  function check({message, suggested_branch}) {
+    assert.equal(field('message').value, message);
+    assert.equal(field('branch').value, suggested_branch);
+  }
+  check(all);
+  toggle('usage.md');
+  check(parser);
+  toggle('local');
+  check(mixed);
+  toggle('local');
+  toggle('usage.md');
+  toggle('parser.py');
+  check(guide);
+  field('message').value = 'My changes';
+  field('message').dispatchEvent(new Event('input'));
+  toggle('parser.py');
+  check({ ...all, message: 'My changes' });
+  field('branch').value = 'my-branch';
+  field('branch').dispatchEvent(new Event('input'));
+  toggle('usage.md');
+  form = await load('renamed session');
+  check({ message: 'My changes', suggested_branch: 'my-branch' });
+}
 console.log('finish checks passed');
 
 assert.match(finishError({code:'workspace_untrusted'}), /bonsai trust.*retry/i);

@@ -168,20 +168,21 @@ impl Storage {
         Ok(Some((summary, transcript)))
     }
 
-    /// Paths a session changed, from its saved transcript and the ledger
-    /// that live surfaces keep.
+    /// Combine saved and live edits, preserving the turn behind each path.
     ///
     /// # Errors
     ///
     /// Fails when storage cannot be read.
-    pub(crate) async fn session_changed_paths(
+    pub(crate) async fn session_changes(
         &self,
         session_id: SessionId,
-    ) -> Result<std::collections::BTreeSet<String>> {
-        let transcript = self.load_transcript_items(session_id).await?;
-        let mut paths = crate::finish::changed_paths(&transcript);
-        paths.extend(self.recent_session_file_changes(session_id, 4096).await?);
-        Ok(paths)
+        mut changes: crate::finish::SessionChanges,
+    ) -> Result<crate::finish::SessionChanges> {
+        changes.observe(&self.load_transcript_items(session_id).await?);
+        changes
+            .ledger
+            .extend(self.recent_session_file_changes(session_id, 4096).await?);
+        Ok(changes)
     }
 
     pub(super) async fn load_transcript_items(

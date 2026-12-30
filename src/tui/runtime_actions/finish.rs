@@ -39,20 +39,15 @@ impl Work {
         RecoveryWorkspace::waiting(&self.storage, &self.project, self.session).await
     }
 
-    async fn files(
-        &self,
-        mut owned: std::collections::BTreeSet<String>,
-    ) -> anyhow::Result<FinishFiles> {
-        let title = match &self.repair {
-            Some(repair) => repair.title.clone(),
-            None => self
-                .storage
-                .session_summary(self.session)
-                .await?
-                .map(|summary| summary.summary)
-                .unwrap_or_default(),
-        };
+    async fn files(&self, live: crate::finish::SessionChanges) -> anyhow::Result<FinishFiles> {
         let waiting = self.waiting().await?;
+        let mut changes = if matches!(waiting, Some(Waiting::Combined(_))) {
+            // Parent-session edits do not describe the combined checkout.
+            crate::finish::SessionChanges::default()
+        } else {
+            self.storage.session_changes(self.session, live).await?
+        };
+        changes.repair = self.repair.as_ref().map(|repair| repair.title.clone());
         let checks = if let Some(Waiting::Combined(point)) = &waiting {
             let checkout = self.storage.subagent_checkout(&point.id).await?;
             let checks = checkout.map(|checkout| checkout.checks).unwrap_or_default();
@@ -73,13 +68,12 @@ impl Work {
             crate::recovery::preview_worktree(
                 &self.storage,
                 &waiting.point().id,
-                &title,
+                changes,
                 session_branch.as_deref(),
             )
             .await?
         } else {
-            owned.extend(self.storage.session_changed_paths(self.session).await?);
-            crate::finish::preview(self.storage.home_dir(), &self.root, &owned, &title).await?
+            crate::finish::preview(self.storage.home_dir(), &self.root, changes).await?
         };
         Ok(FinishFiles {
             preview,
@@ -330,21 +324,30 @@ fn open(
 }
 
 /// Paths this session changed that may not be saved yet.
-fn unsaved_paths(app: &AppState) -> std::collections::BTreeSet<String> {
+fn unsaved_changes(app: &AppState) -> crate::finish::SessionChanges {
     let items: Vec<_> = app
         .transcript
         .iter()
         .filter(|item| {
             matches!(
                 item,
-                TranscriptItem::ToolActivity(_)
+                TranscriptItem::UserMessage { .. }
+                    | TranscriptItem::UserImageMessage { .. }
+                    | TranscriptItem::ReviewMessage { .. }
+                    | TranscriptItem::QueuedUserMessage { .. }
+                    | TranscriptItem::FollowUpMessage(_)
+                    | TranscriptItem::PeerMessage { .. }
+                    | TranscriptItem::Error { .. }
+                    | TranscriptItem::ToolActivity(_)
                     | TranscriptItem::ExecutionGroup(_)
                     | TranscriptItem::CompletionReport(_)
             )
         })
         .map(crate::protocol::TranscriptItem::from)
         .collect();
-    crate::finish::changed_paths(&items)
+    let mut changes = crate::finish::SessionChanges::default();
+    changes.observe(&items);
+    changes
 }
 
 /// `/finish`: opens the form and lists what can be committed.
@@ -356,9 +359,9 @@ pub(in crate::tui) fn open_finish(
     let Some(work) = open(app, deps, session, "Checking for uncommitted files…") else {
         return;
     };
-    let owned = unsaved_paths(app);
+    let live = unsaved_changes(app);
     spawn_panicked(async move {
-        let result = work.files(owned).await;
+        let result = work.files(live).await;
         work.send(FinishUpdate::Files(Box::new(
             result.map_err(|error| reason(&error)),
         )));
@@ -395,7 +398,6 @@ async fn apply(
     session: SessionId,
     input: FinishInput,
 ) {
-    let owned = unsaved_paths(app);
     let busy = app.task_state.is_busy();
     let has_draft = !app.composer.text.trim().is_empty();
     let coding = app.active_mode() == crate::agent::AgentMode::Coding;
@@ -433,6 +435,7 @@ async fn apply(
     }
     let request_id = form.request_id;
     let lifetime = Arc::downgrade(&form.lifetime);
+    let live = unsaved_changes(app);
     let work = work(app, deps, session, request_id, agent.verification_config());
     spawn_panicked(async move {
         let held = agent;
@@ -457,7 +460,7 @@ async fn apply(
             }
             FinishEffect::ReadConflicts => match work.conflicts().await {
                 Ok(None) => {
-                    let files = work.files(owned).await.map_err(|error| reason(&error));
+                    let files = work.files(live).await.map_err(|error| reason(&error));
                     work.send(FinishUpdate::Files(Box::new(files)));
                 }
                 Ok(Some(set)) => {
@@ -484,7 +487,7 @@ async fn apply(
                     // Show what is there now, under the reason.
                     work.send(FinishUpdate::Conflicts(Box::new(Ok(ConflictsFound(set)))));
                 } else if (done && !ask) || moved {
-                    let files = work.files(owned).await.map_err(|error| reason(&error));
+                    let files = work.files(live).await.map_err(|error| reason(&error));
                     work.send(FinishUpdate::Files(Box::new(files)));
                 }
             }
@@ -503,7 +506,7 @@ async fn apply(
                 });
                 if let Some(expected) = expected {
                     work.destination(Some(&expected)).await;
-                } else if moved && let Ok(files) = work.files(owned).await {
+                } else if moved && let Ok(files) = work.files(live).await {
                     // Show what is there now, under the reason.
                     work.send(FinishUpdate::Files(Box::new(Ok(files))));
                 }

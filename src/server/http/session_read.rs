@@ -163,8 +163,7 @@ pub(super) async fn finish_preview(context: SessionRequest) -> Result<Response> 
     // not enough.
     authorize(api, &context.request.id, "read", None).await?;
     require_trust(api).await?;
-    let title = &context.summary.summary;
-    let preview = match api.0.pool.finish_preview(context.sid, title).await {
+    let preview = match api.0.pool.finish_preview(context.sid).await {
         Ok(preview) => preview,
         Err(PoolError::Failed(error)) => {
             let detail = format!("{error:#}");

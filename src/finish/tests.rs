@@ -69,9 +69,16 @@ impl Repo {
 
     async fn preview(&self, owned: &[&str]) -> FinishPreview {
         let owned = owned.iter().map(|path| path.to_string()).collect();
-        preview(&self.home(), &self.root(), &owned, "Add review example")
-            .await
-            .unwrap()
+        preview(
+            &self.home(),
+            &self.root(),
+            SessionChanges {
+                ledger: owned,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
     }
 
     async fn commit(
@@ -309,9 +316,16 @@ async fn a_project_inside_a_repository_sees_only_its_own_files() {
     repo.write("app/main.rs", "fn main() {}\n");
     repo.write("elsewhere.txt", "not this project\n");
     let owned = BTreeSet::from(["main.rs".to_string()]);
-    let shown = preview(&repo.home(), &repo.root().join("app"), &owned, "")
-        .await
-        .unwrap();
+    let shown = preview(
+        &repo.home(),
+        &repo.root().join("app"),
+        SessionChanges {
+            ledger: owned,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(shown.files.len(), 1);
     assert_eq!(shown.files[0].path, "app/main.rs");
     assert!(shown.files[0].owned);
@@ -409,10 +423,10 @@ async fn suggested_branches_are_valid_and_unused() {
     assert_eq!(branch_for("Zażółć"), "bonsai/za");
     assert_eq!(branch_for(""), "bonsai/work");
     let repo = Repo::new();
-    repo.git(&["branch", "bonsai/add-review-example"]);
+    repo.git(&["branch", "bonsai/add-new-txt"]);
     repo.write("new.txt", "new\n");
     assert_eq!(
         repo.preview(&["new.txt"]).await.suggested_branch,
-        "bonsai/add-review-example-2"
+        "bonsai/add-new-txt-2"
     );
 }

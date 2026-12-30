@@ -50,7 +50,7 @@ async fn commit_removing(
 }
 
 async fn preview(storage: &Storage, id: &RecoveryId) -> FinishPreview {
-    preview_worktree(storage, id, "Add the feature", None)
+    preview_worktree(storage, id, Default::default(), None)
         .await
         .expect("worktree should preview")
 }
@@ -498,7 +498,7 @@ async fn later_work_goes_on_the_sessions_own_branch() {
         std::fs::write(copy.join("a.txt"), text).expect("worktree file should be written");
     };
     let onto = async |branch: &str| {
-        let shown = preview_worktree(&storage, &id, "Add the feature", Some(branch))
+        let shown = preview_worktree(&storage, &id, Default::default(), Some(branch))
             .await
             .expect("worktree should preview");
         shown.continues.map(|session| {

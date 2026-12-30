@@ -868,7 +868,7 @@ async fn saved_batch_uses_combined_checks_instead_of_the_parent_pass() {
     let [combined] = project.settled(1).await.try_into().unwrap();
     assert_eq!(combined.checks[0].result, FinalResult::Failed);
     let id = &combined.recovery_id;
-    let shown = preview_worktree(storage, id, "Both parts", None)
+    let shown = preview_worktree(storage, id, Default::default(), None)
         .await
         .unwrap();
     assert!(!shown.replay_differs);
@@ -963,7 +963,7 @@ async fn finish_settles_and_commits_the_combined_result() {
     );
 
     let preview = async || {
-        preview_worktree(storage, &point.id, "Both parts", None)
+        preview_worktree(storage, &point.id, Default::default(), None)
             .await
             .unwrap()
     };

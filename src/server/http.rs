@@ -1939,6 +1939,7 @@ mod contract_tests {
             }],
             message: finish.message,
             suggested_branch: "fix/parser-input".into(),
+            alternatives: None,
             source: crate::finish::FinishSource::Checkout,
             blocked: None,
             builds_on: Vec::new(),

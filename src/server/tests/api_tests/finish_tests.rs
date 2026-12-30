@@ -342,3 +342,105 @@ async fn finish_tracks_the_saved_branch_and_refuses_to_publish_another_commit() 
     assert_eq!(body["error"]["code"], "changes_moved");
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
+
+#[tokio::test]
+async fn finish_draft_follows_the_edits_through_a_later_plan_and_a_rename() {
+    use crate::protocol::{ExecutionGroup, ToolActivity, ToolStatus, TranscriptItem};
+
+    let h = HttpFixture::new().await;
+    h.f.factory
+        .runtime
+        .trust
+        .set_state(WorkspaceTrust::Trusted)
+        .await
+        .unwrap();
+    let root = h.f.db.project_path();
+    init_git(root);
+    let id = h.f.id;
+    let path = format!("/sessions/{id}/finish");
+    let storage = &h.f.db.storage;
+    let user = |text: &str| TranscriptItem::UserMessage { text: text.into() };
+    let tool = |id: &str, name: &str, args: Value| {
+        let mut call = ToolActivity::new(id.into(), name.into(), args.to_string());
+        call.status = ToolStatus::Succeeded;
+        call
+    };
+    let edit = |id: &str, path: &str| {
+        std::fs::write(root.join(path), "done\n").unwrap();
+        let mut call = tool(id, "write", json!({"path": path}));
+        call.diff = Some(Box::new(crate::diff::build_file_diff(
+            path.into(),
+            None,
+            "done\n",
+        )));
+        call
+    };
+    let later = "Support parenthesized negative amounts in parse_amount";
+    let mut items = vec![
+        user("Please fix the comma handling in parse_amount for the imported records."),
+        TranscriptItem::ExecutionGroup(ExecutionGroup {
+            id: 1,
+            finished: true,
+            tools: vec![
+                tool(
+                    "name",
+                    "set_session_title",
+                    json!({"title":"Strip thousands separators"}),
+                ),
+                edit("parse", "parser.md"),
+            ],
+        }),
+        user("Plan support for negative amounts."),
+        TranscriptItem::ToolActivity(tool("plan", "plan_replace_draft", json!({"title":later}))),
+    ];
+    storage
+        .replace_transcript_snapshot(id, &items)
+        .await
+        .unwrap();
+    for title in [later, "My renamed chat"] {
+        storage.set_session_summary(id, title).await.unwrap();
+        let (status, shown) = answer(h.get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{shown}");
+        assert_eq!(shown["message"], "Strip thousands separators");
+        assert_eq!(
+            shown["suggested_branch"],
+            "bonsai/strip-thousands-separators"
+        );
+    }
+
+    git(root, &["branch", "bonsai/add-a-usage-guide"]);
+    items.extend([
+        user("Add a usage guide."),
+        TranscriptItem::ToolActivity(edit("docs", "usage.md")),
+    ]);
+    storage
+        .replace_transcript_snapshot(id, &items)
+        .await
+        .unwrap();
+    let (_, shown) = answer(h.get(&path)).await;
+    assert_eq!(shown["message"], "add 2 files");
+    assert_eq!(shown["suggested_branch"], "bonsai/add-2-files");
+    let choices = &shown["alternatives"]["files"];
+    assert_eq!(choices[0]["message"], "Strip thousands separators");
+    assert_eq!(choices[1]["message"], "Add a usage guide");
+    assert_eq!(choices[1]["suggested_branch"], "bonsai/add-a-usage-guide-2");
+
+    std::fs::remove_file(root.join("parser.md")).unwrap();
+    let (_, shown) = answer(h.get(&path)).await;
+    assert_eq!(shown["message"], "Add a usage guide");
+    assert_eq!(shown["suggested_branch"], "bonsai/add-a-usage-guide-2");
+    items.extend([
+        user("Document dates."),
+        TranscriptItem::ToolActivity(edit("more", "usage.md")),
+    ]);
+    storage
+        .replace_transcript_snapshot(id, &items)
+        .await
+        .unwrap();
+    let (_, shown) = answer(h.get(&path)).await;
+    assert_eq!(
+        shown["message"], "add usage.md",
+        "conflicting subjects on one path"
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}

@@ -740,7 +740,7 @@ async fn package_batch_finishes_without_reading_an_unrelated_dirty_package() {
     );
     let storage = &project.db.storage;
     let id = &combined.recovery_id;
-    let preview = preview_worktree(storage, id, "shop change", None)
+    let preview = preview_worktree(storage, id, Default::default(), None)
         .await
         .unwrap();
     assert!(!marker.exists(), "finish preview read an unrelated file");

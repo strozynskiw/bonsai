@@ -19,6 +19,7 @@ pub(crate) fn preview() -> FinishPreview {
         files: vec![file("agent.rs", true), file("mine.rs", false)],
         message: "feat: add x".into(),
         suggested_branch: "feat/add-x".into(),
+        alternatives: None,
         blocked: None,
         builds_on: Vec::new(),
         conflicts: Vec::new(),
@@ -489,4 +490,41 @@ fn settled_conflicts_say_what_is_still_open() {
     assert!(text(&[], false).unwrap().contains("without conflicts"));
     assert!(text(&["a.rs"], false).unwrap().contains("Still open: a.rs"));
     assert_eq!(text(&["a.rs"], true), None, "the request says it");
+}
+
+#[tokio::test]
+async fn finish_draft_tracks_selected_files_but_keeps_manual_edits() {
+    let (_home, storage, root) = crate::recovery::recovery_fixture().await;
+    std::fs::write(root.join("a.md"), "a").unwrap();
+    std::fs::write(root.join("b.md"), "b").unwrap();
+    let mut changes = crate::finish::SessionChanges::default();
+    changes
+        .ledger
+        .extend(["a.md".to_string(), "b.md".to_string()]);
+    let shown = crate::finish::preview(storage.home_dir(), &root, changes)
+        .await
+        .unwrap();
+    let mut draft = CommitDraft::new(shown.clone(), None);
+    draft.cursor = shown.files.iter().position(|f| f.path == "a.md").unwrap();
+    commit_input(&mut draft, FinishInput::Toggle);
+    assert!(draft.message.text.ends_with("add b.md"), "{draft:?}");
+    assert!(draft.branch.text.ends_with("/add-b-md"));
+    let change = |draft: &mut CommitDraft, field, value: &str| {
+        commit_input(draft, FinishInput::Edit(field));
+        commit_input(draft, FinishInput::Text(TextInput(Edit::Clear)));
+        commit_input(
+            draft,
+            FinishInput::Text(TextInput(Edit::Paste(value.into()))),
+        );
+        commit_input(draft, FinishInput::EndEdit);
+    };
+    change(&mut draft, FinishField::Message, "Handwritten");
+    commit_input(&mut draft, FinishInput::Toggle);
+    assert_eq!(draft.message.text, "Handwritten");
+    assert!(draft.branch.text.ends_with("/add-2-files"));
+    change(&mut draft, FinishField::Branch, "my-branch");
+    commit_input(&mut draft, FinishInput::Toggle);
+    draft.refresh(shown);
+    assert_eq!(draft.message.text, "Handwritten");
+    assert_eq!(draft.branch.text, "my-branch");
 }

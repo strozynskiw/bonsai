@@ -205,7 +205,7 @@ async fn open_conflicts_go_to_the_agent_and_do_not_land() {
             .contains("a.txt still has conflict markers"),
         "{refused:#}"
     );
-    let finish = preview_worktree(&storage, &id, "Work", None)
+    let finish = preview_worktree(&storage, &id, Default::default(), None)
         .await
         .expect("finish should preview");
     assert!(
@@ -350,7 +350,7 @@ async fn a_live_run_keeps_working_on_top_of_the_project() {
     write(&repository, &[("a.txt", "project\n"), ("new.txt", "new\n")]);
     commit(&repository, "move on").await;
 
-    let blocked = preview_worktree(&storage, workspace.id(), "Work", None)
+    let blocked = preview_worktree(&storage, workspace.id(), Default::default(), None)
         .await
         .expect("finish should preview");
     assert_eq!(blocked.conflicts, ["a.txt"]);
@@ -371,7 +371,7 @@ async fn a_live_run_keeps_working_on_top_of_the_project() {
         "the project's work is here"
     );
     assert_eq!(read(worktree, "deps"), "installed\n", "ignored files stay");
-    let ready = preview_worktree(&storage, workspace.id(), "Work", None)
+    let ready = preview_worktree(&storage, workspace.id(), Default::default(), None)
         .await
         .expect("finish should preview");
     assert_eq!(ready.blocked, None);

@@ -5,7 +5,7 @@
 //! `git commit`, so the user's identity, hooks and signing all apply, and
 //! whatever else they had staged or edited stays exactly as it was.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,6 +72,20 @@ pub(crate) enum FinishSource {
     Worktree,
 }
 
+/// A subject and its corresponding available branch name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Suggestion {
+    pub message: String,
+    pub suggested_branch: String,
+}
+
+/// Other selections in a checkout, in the same order as the preview files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Alternatives {
+    pub files: Vec<Suggestion>,
+    pub mixed: Suggestion,
+}
+
 /// What can be committed right now, and where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct FinishPreview {
@@ -85,6 +99,9 @@ pub(crate) struct FinishPreview {
     pub message: String,
     /// An unused branch name that goes with the draft.
     pub suggested_branch: String,
+    /// Only checkouts where changing the selection can change the draft.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternatives: Option<Alternatives>,
     /// Why nothing can be committed yet, such as an unfinished merge.
     pub blocked: Option<String>,
     /// Files that keep a worktree's change from being committed until their
@@ -259,20 +276,6 @@ impl Checkout {
             .collect())
     }
 
-    /// Session paths are relative to the project, or absolute.
-    fn owned_paths(&self, paths: &BTreeSet<String>) -> BTreeSet<PathBuf> {
-        paths
-            .iter()
-            .map(|path| {
-                let path = Path::new(path);
-                match path.strip_prefix(&self.repository) {
-                    Ok(relative) => relative.to_path_buf(),
-                    Err(_) => self.prefix.join(path),
-                }
-            })
-            .collect()
-    }
-
     /// Git refuses to commit chosen files in the middle of these.
     async fn blocked(&self) -> anyhow::Result<Option<String>> {
         for (marker, what) in [
@@ -301,19 +304,6 @@ impl Checkout {
                 .await?
                 .is_some(),
         )
-    }
-
-    async fn unused_branch(&self, wanted: &str) -> anyhow::Result<String> {
-        if !self.branch_exists(wanted).await? {
-            return Ok(wanted.to_string());
-        }
-        for suffix in 2..100 {
-            let name = format!("{wanted}-{suffix}");
-            if !self.branch_exists(&name).await? {
-                return Ok(name);
-            }
-        }
-        anyhow::bail!("No unused branch name like {wanted}")
     }
 
     /// Creates `name` at `HEAD` and checks it out. Both branches name the
@@ -378,15 +368,78 @@ pub(crate) fn revision_of<const N: usize>(parts: [Option<&str>; N]) -> String {
     revision.finalize().to_hex()[..32].to_string()
 }
 
-/// A drafted message for `files` and an unused branch name to go with it.
+/// Resolve every possible suggestion in one pass over the local branch names.
+/// Commit still rechecks availability, including any branch created since.
 pub(crate) async fn draft(
     checkout: &Checkout,
-    title: &str,
+    changes: &SessionChanges,
     files: &[FinishFile],
-) -> anyhow::Result<(String, String)> {
-    let message = draft_message(title, files, uses_typed_subjects(checkout).await?);
-    let branch = checkout.unused_branch(&branch_for(&message)).await?;
-    Ok((message, branch))
+    source: FinishSource,
+) -> anyhow::Result<(Suggestion, Option<Alternatives>)> {
+    let typed = uses_typed_subjects(checkout).await?;
+    let refs = run_git_bytes(
+        &checkout.repository,
+        ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"].map(OsString::from),
+        &[],
+    )
+    .await?;
+    let refs = String::from_utf8_lossy(&refs);
+    let mut existing: BTreeSet<_> = refs.lines().collect();
+    existing.extend(checkout.branch.as_deref());
+    let suggest = |message: String| -> anyhow::Result<Suggestion> {
+        let wanted = branch_for(&message);
+        let suggested_branch = if existing.contains(wanted.as_str()) {
+            (2..=existing.len() + 1)
+                .map(|suffix| format!("{wanted}-{suffix}"))
+                .find(|name| !existing.contains(name.as_str()))
+                .with_context(|| format!("No unused branch name like {wanted}"))?
+        } else {
+            wanted
+        };
+        Ok(Suggestion {
+            message,
+            suggested_branch,
+        })
+    };
+    let subject = |file: &FinishFile| {
+        changes
+            .paths
+            .get(Path::new(&file.path))
+            .and_then(Option::as_deref)
+    };
+    let mut selected = files.iter().filter(|file| file.owned);
+    let common = selected
+        .next()
+        .and_then(subject)
+        .filter(|title| selected.all(|file| subject(file) == Some(*title)));
+    let title = changes.repair.as_deref().or(common).unwrap_or_default();
+    let default = suggest(draft_message(title, files, typed))?;
+    if source == FinishSource::Worktree || files.is_empty() || (files.len() == 1 && files[0].owned)
+    {
+        return Ok((default, None));
+    }
+    let singles = files
+        .iter()
+        .map(|file| {
+            let title = subject(file).unwrap_or_default();
+            suggest(subject_message(title, &[file], typed))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let mixed = suggest(
+        if typed {
+            "chore: update selected files"
+        } else {
+            "update selected files"
+        }
+        .into(),
+    )?;
+    Ok((
+        default,
+        Some(Alternatives {
+            files: singles,
+            mixed,
+        }),
+    ))
 }
 
 async fn empty_tree(repository: &Path) -> anyhow::Result<String> {
@@ -401,45 +454,126 @@ async fn empty_tree(repository: &Path) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Paths the session changed, from its recorded edits and run reports. A
-/// report also names files that shell commands rewrote.
-pub(crate) fn changed_paths(transcript: &[TranscriptItem]) -> BTreeSet<String> {
-    let mut paths = BTreeSet::new();
-    let mut add_tool = |tool: &ToolActivity| {
-        let recorded = tool.tool_result.as_ref().and_then(|result| result.diff());
-        if tool.status == ToolStatus::Succeeded
-            && let Some(diff) = tool.diff.as_deref().or(recorded)
-        {
-            paths.extend(diff.files().map(|file| file.path.clone()));
-        }
-        let by_command = tool
-            .tool_result
-            .as_ref()
-            .and_then(|result| result.changes.as_deref());
-        paths.extend(
-            by_command
-                .into_iter()
-                .flat_map(|diff| diff.files())
-                .map(|file| file.path.clone()),
-        );
-    };
-    for item in transcript {
-        match item {
-            TranscriptItem::ToolActivity(tool) => add_tool(tool),
-            TranscriptItem::ExecutionGroup(group) => group.tools.iter().for_each(&mut add_tool),
-            _ => {}
-        }
-    }
-    for item in transcript {
-        if let TranscriptItem::CompletionReport(report) = item {
-            paths.extend(report.changed_files.iter().map(|file| file.path.clone()));
-        }
-    }
-    paths
+/// Session edits keyed by their recorded paths. Multiple subjects on a path
+/// are ambiguous. A path with no reliable subject still belongs to the session.
+#[derive(Debug, Default)]
+pub(crate) struct SessionChanges {
+    paths: BTreeMap<PathBuf, Option<String>>,
+    /// The file ledger has no turn attribution.
+    pub(crate) ledger: BTreeSet<String>,
+    /// A repair explicitly requested for a known failing check.
+    pub(crate) repair: Option<String>,
 }
 
-/// What is uncommitted in `project`, with a drafted message. `owned` holds the
-/// paths the session changed and `title` says what it worked on.
+impl SessionChanges {
+    fn record(&mut self, path: PathBuf, title: Option<&str>) {
+        self.paths
+            .entry(path)
+            .and_modify(|old| {
+                if old.as_deref() != title {
+                    *old = None;
+                }
+            })
+            .or_insert_with(|| title.map(str::to_owned));
+    }
+
+    /// Keep a turn's title local to its edits. Neither a later plan nor a
+    /// manual rename is evidence about work already done.
+    pub(crate) fn observe(&mut self, transcript: &[TranscriptItem]) {
+        let mut title = None;
+        for item in transcript {
+            match item {
+                TranscriptItem::UserMessage { text }
+                | TranscriptItem::UserImageMessage { text, .. } => {
+                    title = request_title(text);
+                }
+                TranscriptItem::ReviewMessage { .. }
+                | TranscriptItem::QueuedUserMessage { .. }
+                | TranscriptItem::FollowUpMessage(_)
+                | TranscriptItem::PeerMessage { .. }
+                | TranscriptItem::Error { .. } => title = None,
+                TranscriptItem::ToolActivity(tool) => self.observe_tool(tool, &mut title),
+                TranscriptItem::ExecutionGroup(group) => {
+                    for tool in &group.tools {
+                        self.observe_tool(tool, &mut title);
+                    }
+                }
+                TranscriptItem::CompletionReport(report) => {
+                    for file in &report.changed_files {
+                        self.record(file.path.as_str().into(), title.as_deref());
+                    }
+                    title = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn observe_tool(&mut self, tool: &ToolActivity, title: &mut Option<String>) {
+        if tool.status == ToolStatus::Succeeded
+            && tool.name == "set_session_title"
+            && let Ok(args) = serde_json::from_str::<serde_json::Value>(&tool.arguments)
+            && let Some(label) = args.get("title").and_then(|v| v.as_str())
+            && let Some(label) = usable_title(label)
+        {
+            *title = Some(label);
+        }
+        let result = tool.tool_result.as_deref();
+        let recorded = result.and_then(|result| result.diff());
+        let edit = tool
+            .diff
+            .as_deref()
+            .or(recorded)
+            .filter(|_| tool.status == ToolStatus::Succeeded);
+        let command = result.and_then(|result| result.changes.as_deref());
+        for diff in edit.into_iter().chain(command) {
+            for file in diff.files() {
+                self.record(file.path.as_str().into(), title.as_deref());
+            }
+        }
+    }
+
+    /// Reconcile absolute and project-relative paths before looking at the
+    /// repository-relative paths in the preview.
+    pub(crate) fn in_checkout(self, checkout: &Checkout) -> Self {
+        let relative = |path: &Path| match path.strip_prefix(&checkout.repository) {
+            Ok(relative) => relative.to_path_buf(),
+            Err(_) => checkout.prefix.join(path),
+        };
+        let mut changes = Self {
+            repair: self.repair,
+            ..Self::default()
+        };
+        for (path, title) in self.paths {
+            changes.record(relative(&path), title.as_deref());
+        }
+        for path in self.ledger {
+            changes.paths.entry(relative(Path::new(&path))).or_default();
+        }
+        changes
+    }
+}
+
+fn usable_title(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()
+        && text.chars().count() <= 80
+        && !text.contains(char::is_control)
+        && !text.trim_end_matches(['.', ' ']).ends_with('…')
+        && crate::redact::redact(text) == text)
+        .then(|| text.to_owned())
+}
+
+fn request_title(text: &str) -> Option<String> {
+    let title = usable_title(text)?;
+    (!title.starts_with('/')
+        && !title.ends_with('?')
+        && title.split_whitespace().count() > 1
+        && !crate::task_intent::TaskPromptKind::classify(&title).is_continuation())
+    .then_some(title)
+}
+
+/// What is uncommitted in `project`, with a draft for this session's edits.
 ///
 /// Reads only: no ref, index or file changes.
 ///
@@ -449,15 +583,15 @@ pub(crate) fn changed_paths(transcript: &[TranscriptItem]) -> BTreeSet<String> {
 pub(crate) async fn preview(
     home_dir: &Path,
     project: &Path,
-    owned: &BTreeSet<String>,
-    title: &str,
+    changes: SessionChanges,
 ) -> anyhow::Result<FinishPreview> {
     let checkout = Checkout::read(project).await?;
     let snapshot = checkout.snapshot(home_dir).await?;
-    let files = checkout
-        .files(&snapshot, &checkout.owned_paths(owned))
-        .await?;
-    let (message, suggested_branch) = draft(&checkout, title, &files).await?;
+    let changes = changes.in_checkout(&checkout);
+    let owned = changes.paths.keys().cloned().collect();
+    let files = checkout.files(&snapshot, &owned).await?;
+    let (suggestion, alternatives) =
+        draft(&checkout, &changes, &files, FinishSource::Checkout).await?;
     Ok(FinishPreview {
         source: FinishSource::Checkout,
         blocked: checkout.blocked().await?,
@@ -468,8 +602,9 @@ pub(crate) async fn preview(
         revision: snapshot.revision,
         branch: checkout.branch,
         files,
-        message,
-        suggested_branch,
+        message: suggestion.message,
+        suggested_branch: suggestion.suggested_branch,
+        alternatives,
     })
 }
 
@@ -752,22 +887,26 @@ async fn uses_typed_subjects(checkout: &Checkout) -> anyhow::Result<bool> {
     Ok(typed * 2 > subjects.len())
 }
 
-/// A first draft from what the session was about, in the repository's style.
+/// A draft for the selected files in the repository's style.
 fn draft_message(title: &str, files: &[FinishFile], typed: bool) -> String {
     let owned: Vec<&FinishFile> = files.iter().filter(|file| file.owned).collect();
+    subject_message(title, &owned, typed)
+}
+
+fn subject_message(title: &str, owned: &[&FinishFile], typed: bool) -> String {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     // Session labels can be clipped in the middle of an instruction. Do
     // not turn a fragment into a commit subject and branch by dropping '…'.
     let title = title.trim_end_matches(['.', ' ']);
     let summary = if title.is_empty() || title.ends_with('…') {
-        file_summary(&owned)
+        file_summary(owned)
     } else {
         title.to_string()
     };
     if summary.is_empty() || subject_type(&summary).is_some() || !typed {
         return shorten(&summary);
     }
-    let kind = draft_type(&summary, &owned);
+    let kind = draft_type(&summary, owned);
     shorten(&format!("{kind}: {}", lowercase_first(&summary)))
 }
 

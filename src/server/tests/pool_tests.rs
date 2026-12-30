@@ -724,7 +724,7 @@ async fn finishing_commits_the_sessions_files_once_the_checkout_is_idle() {
         .unwrap();
 
     // Looking is fine while the agent works; committing waits for it.
-    let shown = f.pool.finish_preview(main, "Add agent file").await.unwrap();
+    let shown = f.pool.finish_preview(main).await.unwrap();
     let files: Vec<_> = shown
         .files
         .iter()
@@ -742,13 +742,13 @@ async fn finishing_commits_the_sessions_files_once_the_checkout_is_idle() {
         Err(PoolError::CheckoutBusy)
     ));
     // The other agent's worktree offers its own change, not these files.
-    let other = f.pool.finish_preview(side, "").await.unwrap();
+    let other = f.pool.finish_preview(side).await.unwrap();
     assert_eq!(other.source, crate::finish::FinishSource::Worktree);
     assert!(other.files.is_empty());
 
     f.finish_all(&[main]).await;
     let receipt = f.pool.finish(main, &request).await.unwrap();
-    assert_eq!(receipt.branch, "bonsai/add-agent-file");
+    assert_eq!(receipt.branch, "bonsai/add-agent-txt");
     git(&f.repo, &["cat-file", "-e", "HEAD:agent.txt"]);
     assert_eq!(
         std::fs::read_to_string(f.repo.join("tracked.txt")).unwrap(),
@@ -821,7 +821,7 @@ async fn a_combined_result_lands_like_a_worktree_and_its_session_stays_loaded() 
     let mut paths: Vec<_> = preview.files.iter().map(|d| d.path.as_str()).collect();
     paths.sort_unstable();
     assert_eq!(paths, ["one.txt", "two.txt"]);
-    let finish = f.pool.finish_preview(main, "Two files").await.unwrap();
+    let finish = f.pool.finish_preview(main).await.unwrap();
     assert_eq!(finish.source, FinishSource::Worktree);
     // No agent works there, so nothing can be left to one.
     assert!(!f.pool.conflicts(main).await.unwrap().agent_here);

@@ -35,6 +35,8 @@ pub(crate) struct CommitDraft {
     pub(crate) preview: FinishPreview,
     /// Files the user switched; the rest follow whose change they are.
     choices: BTreeMap<String, bool>,
+    edited_message: bool,
+    edited_branch: bool,
     pub(crate) cursor: usize,
     pub(crate) message: Filter,
     pub(crate) branch: Filter,
@@ -222,6 +224,8 @@ impl CommitDraft {
             branch: text(&preview.suggested_branch),
             preview,
             choices: BTreeMap::new(),
+            edited_message: false,
+            edited_branch: false,
             cursor: 0,
             save_to,
             editing: None,
@@ -232,8 +236,42 @@ impl CommitDraft {
     fn refresh(&mut self, preview: FinishPreview) {
         self.cursor = self.cursor.min(preview.files.len().saturating_sub(1));
         self.preview = preview;
+        self.suggest();
         if !self.can_save_to(self.save_to) {
             self.save_to = SaveTo::New;
+        }
+    }
+
+    /// Only fields the user left alone follow a new file selection.
+    fn suggest(&mut self) {
+        let preview = &self.preview;
+        let alternative = preview.alternatives.as_ref().and_then(|options| {
+            if preview
+                .files
+                .iter()
+                .all(|file| self.includes(file) == file.owned)
+            {
+                return None;
+            }
+            let mut selected = preview
+                .files
+                .iter()
+                .zip(&options.files)
+                .filter_map(|(file, subject)| self.includes(file).then_some(subject));
+            let first = selected.next()?;
+            Some(if selected.all(|other| other == first) {
+                first
+            } else {
+                &options.mixed
+            })
+        });
+        if !self.edited_message {
+            self.message = text(alternative.map_or(&preview.message, |draft| &draft.message));
+        }
+        if !self.edited_branch {
+            self.branch = text(
+                alternative.map_or(&preview.suggested_branch, |draft| &draft.suggested_branch),
+            );
         }
     }
 
@@ -563,6 +601,7 @@ fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEff
             if let Some(file) = draft.preview.files.get(draft.cursor) {
                 let included = draft.includes(file);
                 draft.choices.insert(file.path.clone(), !included);
+                draft.suggest();
             }
         }
         FinishInput::Edit(field) => {
@@ -574,10 +613,10 @@ fn commit_input(draft: &mut CommitDraft, input: FinishInput) -> Option<FinishEff
         FinishInput::SwitchBranch => draft.switch_branch(),
         FinishInput::Text(TextInput(edit)) => match draft.editing {
             Some(FinishField::Message) => {
-                draft.message.edit(edit);
+                draft.edited_message |= draft.message.edit(edit);
             }
             Some(FinishField::Branch) => {
-                draft.branch.edit(edit);
+                draft.edited_branch |= draft.branch.edit(edit);
             }
             None => {}
         },

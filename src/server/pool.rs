@@ -642,23 +642,30 @@ impl AgentPool {
     pub(crate) async fn finish_preview(
         &self,
         id: SessionId,
-        title: &str,
     ) -> Result<crate::finish::FinishPreview, PoolError> {
-        if let Some(waiting) = self.waiting(id).await? {
-            let point = waiting.point();
-            // Committing here ends the worktree, so there is no earlier branch.
-            return Ok(
-                crate::recovery::preview_worktree(&self.storage, &point.id, title, None).await?,
-            );
-        }
-        let mut owned = self.storage.session_changed_paths(id).await?;
+        let mut changes = crate::finish::SessionChanges::default();
         // A loaded session may be ahead of what it last saved.
         if let Some(controller) = self.get(id)
             && let Ok((_, sink)) = controller.snapshot().await
         {
-            owned.extend(crate::finish::changed_paths(&sink.transcript()));
+            changes.observe(&sink.transcript());
         }
-        Ok(crate::finish::preview(self.storage.home_dir(), &self.root, &owned, title).await?)
+        let changes = self.storage.session_changes(id, changes).await?;
+        if let Some(waiting) = self.waiting(id).await? {
+            // A combined checkout has its own edits, distinct from its parent.
+            let changes = match waiting {
+                Waiting::Session(_) => changes,
+                Waiting::Combined(_) => Default::default(),
+            };
+            return Ok(crate::recovery::preview_worktree(
+                &self.storage,
+                &waiting.point().id,
+                changes,
+                None,
+            )
+            .await?);
+        }
+        Ok(crate::finish::preview(self.storage.home_dir(), &self.root, changes).await?)
     }
 
     /// Makes the commit the user decided on. A worktree session is unloaded

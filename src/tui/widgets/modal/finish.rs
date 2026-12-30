@@ -547,7 +547,8 @@ fn checks_text(checks: &crate::finish::Checks) -> String {
 /// Reserve navigation hints only when the review overflows. Apply the same
 /// reservation to drawing and the scroll limit.
 pub(super) fn visible_layout(form: &FinishForm, area: Rect) -> Layout {
-    let (header, body, mut footer) = finish_layout(form, decision_inner_width(area));
+    let (header, body, mut footer) =
+        finish_layout(form, area.width.saturating_sub(MODAL_FRAME_COLUMNS));
     if form.reviewing_push() && scrollable_modal_max_scroll(area, &header, &footer, &body) > 0 {
         footer.insert(0, footer_hint_line(CONFIRM_SCROLL));
     }
@@ -593,7 +594,7 @@ mod tests {
         run_git_stdout(workspace.execution_path(), &["branch", "prior"])
             .await
             .unwrap();
-        let preview = preview_worktree(&storage, workspace.id(), "Add feature", Some("prior"))
+        let preview = preview_worktree(&storage, workspace.id(), Default::default(), Some("prior"))
             .await
             .unwrap();
         let mut form = crate::tui::finish::tests::form(preview);
@@ -735,5 +736,22 @@ mod tests {
             ..Checks::default()
         };
         assert_eq!(checks_text(&checks), "3 cancelled, 2 passed");
+    }
+    #[test]
+    fn finish_draft_uses_the_whole_inner_width_of_the_open_modal() {
+        let mut preview = crate::tui::finish::tests::preview();
+        let title = "Strip thousands separators before parsing values in parse_amount";
+        preview.message = title.into();
+        preview.suggested_branch = "bonsai/strip-thousands-separators-before-parsing-values".into();
+        let form = crate::tui::finish::tests::form(preview);
+        let (_, lines, _) = super::visible_layout(&form, super::Rect::new(0, 0, 86, 15));
+        assert!(lines[0].to_string().contains(title));
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .to_string()
+                .ends_with("before-parsing-values")
+        );
     }
 }

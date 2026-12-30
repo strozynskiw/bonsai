@@ -5,7 +5,8 @@ import { TRUST_HINT, button as actionButton, el, liveRegion } from './dom.js';
 import { plural } from './view.js';
 
 /** @typedef {{path: string, added: number, removed: number, kind: 'added'|'modified'|'deleted', owned: boolean}} FinishFile */
-/** @typedef {{source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, check_summary?: string, replay_differs?: boolean, blocked: string|null, last_commit?: {branch: string, commit: string, tip: string|null}}} FinishPreview */
+/** @typedef {{message: string, suggested_branch: string}} Suggestion */
+/** @typedef {{alternatives?: {files: Suggestion[], mixed: Suggestion}, source: 'checkout'|'worktree', builds_on: string[], revision: string, branch: string|null, files: FinishFile[], message: string, suggested_branch: string, check_summary?: string, replay_differs?: boolean, blocked: string|null, last_commit?: {branch: string, commit: string, tip: string|null}}} FinishPreview */
 /** @typedef {{commit: string, branch: string, files: number}} Receipt */
 /** @typedef {{number: number, url: string, title: string, state: string, draft: boolean, checks: {passed: number, failed: number, pending: number, cancelled: number, failures: string[]}}} PullRequest */
 /** @typedef {{revision: string, commit: string, branch: string, remote: string, url: string, repository: string, base: string, commits: string[], commit_count: number, pull_request: PullRequest|null, title: string, body: string, blocked: string|null}} Destination */
@@ -27,12 +28,21 @@ export function chosenFiles(preview, draft) {
   return preview.files.filter(file => all || (draft.choices.get(file.path) ?? file.owned)).map(file => file.path);
 }
 
-export function draftText(preview, draft) {
-  return draft.message ?? preview.message;
-}
-
-export function draftBranch(preview, draft) {
-  return draft.branch ?? preview.suggested_branch;
+// Use the original pair for the default selection. Other selections
+// either share one subject or need a neutral draft.
+function suggestion(preview, draft) {
+  const options = preview.alternatives;
+  if (!options || !draft.choices.size) return preview;
+  let changed = false, picked;
+  preview.files.forEach(({path, owned}, i) => {
+    const include = draft.choices.get(path) ?? owned;
+    if (include !== owned) changed = true;
+    if (include) {
+      const file = options.files[i];
+      picked = picked && picked.message !== file.message ? options.mixed : file;
+    }
+  });
+  return changed && picked || preview;
 }
 
 /**
@@ -52,12 +62,12 @@ export function commitBlocked(preview, { files, message, branch }, { idle, busy 
 }
 
 /** The request body for exactly what is on screen. */
-export function commitRequest(preview, draft) {
+export function commitRequest(preview, draft, pair = suggestion(preview, draft)) {
   return {
     revision: preview.revision,
     files: chosenFiles(preview, draft),
-    message: draftText(preview, draft).trim(),
-    ...(draft.onCurrent ? {} : { branch: draftBranch(preview, draft).trim() }),
+    message: (draft.message ?? pair.message).trim(),
+    ...(draft.onCurrent ? {} : { branch: (draft.branch ?? pair.suggested_branch).trim() }),
   };
 }
 
@@ -162,7 +172,7 @@ function control(key, input, disabled) {
   return input;
 }
 
-function field(key, label, owner, value, busy, update) {
+function field(key, owner, value, busy, update) {
   const input = control(key, el(key === 'message' ? 'textarea' : 'input'), busy);
   if (key === 'message') input.rows = 3;
   else input.type = 'text';
@@ -171,7 +181,10 @@ function field(key, label, owner, value, busy, update) {
     owner[key] = input.value;
     update();
   });
-  if (!label) return input;
+  return input;
+}
+
+function labeled(label, input) {
   const box = el('label', 'finish-field');
   box.append(el('span', 'meta', label), input);
   return box;
@@ -341,7 +354,7 @@ export class FinishPanel {
       hint.textContent = why || (busy ? '' : 'Review before pushing.');
     };
     const hint = el('span', 'meta');
-    if (!pr) box.append(field('title', 'Title', push, push.title, busy, update));
+    if (!pr) box.append(labeled('Title', field('title', push, push.title, busy, update)));
     const row = el('div', 'land-actions');
     row.append(yes, cancel, hint);
     box.append(row);
@@ -432,7 +445,10 @@ export class FinishPanel {
     const commit = control('commit', actionButton(busy ? 'Committing…' : 'Commit', () => this.#commit(id, entry), 'button primary'));
     const both = this.actions.destination && control('both', actionButton('Commit and open PR…', () => this.#commit(id, entry, true)));
     const update = () => {
-      const request = commitRequest(preview, draft);
+      const pair = suggestion(preview, draft);
+      if (draft.message === null) message.value = pair.message;
+      if (draft.branch === null) branch.value = pair.suggested_branch;
+      const request = commitRequest(preview, draft, pair);
       const why = commitBlocked(preview, request, { idle, busy });
       if (current) {
         current.textContent = !request.files.length ? ''
@@ -448,14 +464,15 @@ export class FinishPanel {
     };
     const hint = el('span', 'meta');
 
-    section.append(field('message', 'Message', draft, draftText(preview, draft), busy, update));
+    const message = field('message', draft, draft.message ?? '', busy, update);
+    section.append(labeled('Message', message));
     if (preview.source === 'worktree') section.append(...worktreeFiles(preview));
     else section.append(this.#files(preview, draft, busy, update));
 
     const target = el('fieldset', 'finish-target');
     target.disabled = busy;
     target.append(el('legend', 'meta', 'Save to'));
-    const branch = field('branch', null, draft, draftBranch(preview, draft), busy, update);
+    const branch = field('branch', draft, draft.branch ?? '', busy, update);
     branch.spellcheck = false;
     branch.setAttribute('aria-label', 'New branch name');
     for (const [onCurrent, text] of /** @type {const} */ ([[false, 'New branch'], [true, 'Current branch']])) {
