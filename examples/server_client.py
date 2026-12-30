@@ -40,6 +40,26 @@ def http_failure(error: urllib.error.HTTPError) -> str:
     return status
 
 
+def print_events(response) -> None:
+    """Only expose a cursor once its entire SSE frame has arrived."""
+    # The server caps each JSON payload at 8 MiB. Allow room for SSE fields.
+    limit = 8 * 1024 * 1024 + 1024
+    frame = bytearray()
+    try:
+        while line := response.readline(limit + 1 - len(frame)):
+            frame.extend(line)
+            if len(frame) > limit:
+                raise ValueError("Event frame too large")
+            if line in (b"\n", b"\r\n"):
+                sys.stdout.write(frame.decode("utf-8"))
+                sys.stdout.flush()
+                frame.clear()
+    except http.client.HTTPException as error:
+        raise ValueError("Incomplete event stream") from error
+    if frame:
+        raise ValueError("Incomplete event frame")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True, help="Explicit base URL including /api/experimental/v0")
@@ -121,10 +141,7 @@ def main() -> None:
         if response.headers.get("Bonsai-API-Version") != "experimental-v0":
             raise ValueError("Unexpected API version")
         if args.operation == "events":
-            # SSE frames are printed verbatim, never interpreted as instructions.
-            for line in response:
-                sys.stdout.write(line.decode("utf-8"))
-                sys.stdout.flush()
+            print_events(response)
         else:
             print(json.dumps(json.load(response), ensure_ascii=False))
 

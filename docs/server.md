@@ -634,6 +634,11 @@ python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" answe
 python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" interrupt 12 --run-id RUN
 ```
 
+The example prints each event after its closing blank line. If the stream
+ends mid-frame, it drops the partial frame and exits nonzero. To reconnect,
+use `events 12 --last-event-id "$CURSOR"` with the last complete event ID.
+After a [reset](#event-stream), discard the old cursor.
+
 For a mutation you may need to retry, save a unique ID before the first
 attempt and pass it with `--request-id` before the command. Repeat the
 same command with that ID if the response is lost. Omitting the option

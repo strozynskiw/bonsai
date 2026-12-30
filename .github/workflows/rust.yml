@@ -40,6 +40,8 @@ jobs:
       run: python3 -B .agents/skills/refresh-models/test_audit.py
     - name: Test context usage and approval waits on synthetic ledgers
       run: python3 -B -m unittest eval.test_context_usage eval.test_approval_waits
+    - name: Test the Python example's event stream offline
+      run: python3 -IB examples/test_server_client.py
     - name: Test release qualification and dependency guards offline
       run: python3 -B scripts/test_qualify_artifact.py -b
     - name: Check
