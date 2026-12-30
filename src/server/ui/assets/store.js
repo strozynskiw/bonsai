@@ -2,7 +2,7 @@
 // Each transcript item carries a stable key and a version; the view rebuilds
 // only items whose version changed, so finished blocks are never re-rendered.
 
-import { draftingKey } from './plan.js';
+import { draftingKey } from './plan-parts.js';
 
 const OUTPUT_LIMIT = 64 * 1024;
 
