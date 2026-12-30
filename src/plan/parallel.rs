@@ -58,6 +58,15 @@ fn parallel_id(task: &PlanTask) -> Result<&PlanTaskId, NotParallel> {
     })
 }
 
+/// The prerequisites the scheduler will actually receive, before building prompts.
+#[derive(Debug)]
+struct ScheduledTask<'a> {
+    task: &'a PlanTask,
+    id: &'a PlanTaskId,
+    phase: Option<&'a str>,
+    after: Vec<PlanTaskId>,
+}
+
 impl PlanDoc {
     /// Whether a pending task targets a repository outside the project.
     pub(crate) fn has_folder_tasks(&self) -> bool {
@@ -71,6 +80,10 @@ impl PlanDoc {
     ///
     /// Returns the reason the plan cannot run in parallel.
     pub(crate) fn validate_parallel_tasks(&self) -> Result<usize, NotParallel> {
+        Ok(self.parallel_schedule()?.len())
+    }
+
+    fn parallel_schedule(&self) -> Result<Vec<ScheduledTask<'_>>, NotParallel> {
         self.validate_task_graph()
             .map_err(|error| NotParallel::Graph(error.to_string()))?;
         let open = self.all_tasks().filter(|task| !task.is_done()).count();
@@ -80,10 +93,57 @@ impl PlanDoc {
         if open > MAX_PARALLEL_TASKS {
             return Err(NotParallel::TooMany { open });
         }
-        for task in self.all_tasks().filter(|task| !task.is_done()) {
-            parallel_id(task)?;
+        let open_ids: Vec<_> = self
+            .all_tasks()
+            .filter(|task| !task.is_done())
+            .filter_map(|task| task.id.as_ref())
+            .collect();
+        let phases = std::iter::once((None, &self.tasks)).chain(
+            self.phases
+                .iter()
+                .map(|phase| (Some(phase.name.as_str()), &phase.tasks)),
+        );
+        let mut schedule = Vec::with_capacity(open);
+        let mut before: Vec<PlanTaskId> = Vec::new();
+        let mut inherited = false;
+        for (phase, tasks) in phases {
+            let mut here = Vec::new();
+            for task in tasks.iter().filter(|task| !task.is_done()) {
+                let id = parallel_id(task)?;
+                let after = if task.depends_on.is_empty() {
+                    inherited |= !before.is_empty();
+                    before.clone()
+                } else {
+                    // A declared dependency overrides the phase barrier even if done.
+                    task.depends_on
+                        .iter()
+                        .filter(|id| open_ids.contains(id))
+                        .cloned()
+                        .collect()
+                };
+                here.push(id.clone());
+                schedule.push(ScheduledTask {
+                    task,
+                    id,
+                    phase,
+                    after,
+                });
+            }
+            if !here.is_empty() {
+                before = here;
+            }
         }
-        Ok(open)
+        // The saved graph has only explicit edges. A later phase waiting
+        // on an earlier one can close a cycle that was absent on the canvas.
+        if inherited {
+            let edges = schedule
+                .iter()
+                .map(|s| (s.id, s.after.as_slice()))
+                .collect();
+            Self::validate_task_edges(&edges)
+                .map_err(|error| NotParallel::Graph(format!("{error} when phases run in order")))?;
+        }
+        Ok(schedule)
     }
 
     /// Pair each path with its task index. Before launch we do not yet
@@ -109,6 +169,7 @@ impl PlanDoc {
     /// # Errors
     ///
     /// Says why these tasks cannot run in parallel.
+    #[cfg(test)]
     pub(crate) fn parallel_tasks(&self) -> Result<Vec<ParallelTask>, NotParallel> {
         self.parallel_tasks_in(None, None)
     }
@@ -125,7 +186,7 @@ impl PlanDoc {
         focus: Option<&Focus>,
         request: Option<&str>,
     ) -> Result<Vec<ParallelTask>, NotParallel> {
-        let open = self.validate_parallel_tasks()?;
+        let schedule = self.parallel_schedule()?;
         let across = self.has_folder_tasks();
         // For package or multi-root plans each writer gets only the files
         // of its task. Prerequisite answers arrive through the scheduler.
@@ -138,56 +199,32 @@ impl PlanDoc {
         } else {
             (self.overview_markdown(true), self.findings_handoff_block())
         };
-        let mut tasks = Vec::with_capacity(open);
-        let mut before: Vec<PlanTaskId> = Vec::new();
-        let phases = std::iter::once((None, &self.tasks)).chain(
-            self.phases
-                .iter()
-                .map(|phase| (Some(&phase.name), &phase.tasks)),
-        );
+        let mut tasks = Vec::with_capacity(schedule.len());
         // Reuse the common text and replace just the current phase heading.
         let overview_len = plan.len();
-        for (name, phase) in phases {
+        for assignment in schedule {
+            let task = assignment.task;
             plan.truncate(overview_len);
-            if !scoped && let Some(name) = name {
+            if !scoped && let Some(name) = assignment.phase {
                 plan.push_str("## ");
                 plan.push_str(name);
             }
-            let shared = plan.trim_end();
-            let mut here = Vec::new();
-            for task in phase.iter().filter(|task| !task.is_done()) {
-                let id = parallel_id(task)?.clone();
-                let after = if task.depends_on.is_empty() {
-                    before.clone()
-                } else {
-                    // What is done already is in the project.
-                    let open = |id: &&PlanTaskId| {
-                        self.all_tasks()
-                            .any(|task| task.id.as_ref() == Some(*id) && !task.is_done())
-                    };
-                    task.depends_on.iter().filter(open).cloned().collect()
-                };
-                here.push(id.clone());
-                tasks.push(ParallelTask {
-                    folder: task.folder.clone(),
-                    prompt: prompt(
-                        task,
-                        &id,
-                        focus
-                            .filter(|_| !across)
-                            .and_then(|focus| focus.batch_reference(&task.files)),
-                        request,
-                        shared,
-                        &findings,
-                    ),
-                    paths: paths(task, scoped),
-                    id,
-                    after,
-                });
-            }
-            if !here.is_empty() {
-                before = here;
-            }
+            tasks.push(ParallelTask {
+                folder: task.folder.clone(),
+                prompt: prompt(
+                    task,
+                    assignment.id,
+                    focus
+                        .filter(|_| !across)
+                        .and_then(|focus| focus.batch_reference(&task.files)),
+                    request,
+                    plan.trim_end(),
+                    &findings,
+                ),
+                paths: paths(task, scoped),
+                id: assignment.id.clone(),
+                after: assignment.after,
+            });
         }
         Ok(tasks)
     }
@@ -585,6 +622,34 @@ mod tests {
         assert!(tasks[2].prompt.contains("## Two"));
         assert!(!tasks[2].prompt.contains("## One"));
         assert!(!tasks[2].prompt.contains("## Done"));
+    }
+
+    #[test]
+    fn parallel_launch_rejects_cycles_created_by_phase_order() {
+        let phase = |name: &str, tasks| PlanPhase {
+            name: name.into(),
+            tasks,
+        };
+        let mut plan = PlanDoc {
+            phases: vec![
+                phase("Export", vec![task("export", &["export.py"], &["report"])]),
+                phase("Done", vec![done(task("spec", &["spec.md"], &[]))]),
+                phase("Report", vec![task("report", &["report.js"], &[])]),
+            ],
+            ..PlanDoc::default()
+        };
+        // Valid for ordinary planning. The cycle exists only when scheduled.
+        plan.validate_task_graph().unwrap();
+        let error = plan.validate_parallel_tasks().unwrap_err();
+        assert!(matches!(error, NotParallel::Graph(_)));
+        assert_eq!(plan.parallel_tasks().unwrap_err(), error);
+
+        // A declared prerequisite overrides the phase barrier even if it is done.
+        plan.phases[2].tasks[0].depends_on.push(id("spec"));
+        assert_eq!(plan.validate_parallel_tasks(), Ok(2));
+        let tasks = plan.parallel_tasks().unwrap();
+        assert_eq!(after(&tasks, "export"), ["report"]);
+        assert!(after(&tasks, "report").is_empty());
     }
 
     #[test]

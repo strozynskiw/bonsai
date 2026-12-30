@@ -57,7 +57,7 @@ impl PlanDoc {
             );
             if let Some(id) = &task.id {
                 anyhow::ensure!(
-                    tasks.insert(id, task).is_none(),
+                    tasks.insert(id, task.depends_on.as_slice()).is_none(),
                     "duplicate task id: {}",
                     id.as_str()
                 );
@@ -68,11 +68,18 @@ impl PlanDoc {
                 );
             }
         }
+        Self::validate_task_edges(&tasks)
+    }
+
+    /// Check either the declared prerequisites or the effective parallel ones.
+    pub(super) fn validate_task_edges(
+        tasks: &HashMap<&PlanTaskId, &[PlanTaskId]>,
+    ) -> anyhow::Result<()> {
         let mut indegree = HashMap::new();
         let mut dependents: HashMap<&PlanTaskId, Vec<&PlanTaskId>> = HashMap::new();
-        for (id, task) in &tasks {
+        for (id, &after) in tasks {
             let mut seen = HashSet::new();
-            for dependency in &task.depends_on {
+            for dependency in after {
                 anyhow::ensure!(
                     dependency != *id,
                     "task {} cannot depend on itself",
@@ -90,7 +97,7 @@ impl PlanDoc {
                 );
                 dependents.entry(dependency).or_default().push(id);
             }
-            indegree.insert(*id, task.depends_on.len());
+            indegree.insert(*id, after.len());
         }
         let mut ready: VecDeque<_> = indegree
             .iter()

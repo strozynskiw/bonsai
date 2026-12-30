@@ -278,9 +278,12 @@ it wants to edit in its own checkout.
   plan sections, open questions, unresolved findings and their phase name.
   In this case, put common requirements in a shared section.
   Each works in [a worktree of its own](#tasks-that-write) and can write
-  only the files its task names, plus the lock files that go with them. Tasks that wait for each other run in order. In a plan with phases, a
-  phase waits for the one before it unless its tasks say what they need. A plan
-  needs 2–16 open tasks, each with an id.
+  only the files its task names, plus the lock files that go with them.
+  A plan needs 2–16 open tasks, each with an ID. A task with no explicit
+  dependencies waits for the previous phase that still has open tasks.
+  If that creates a cycle, Bonsai keeps the plan open for editing. For
+  example, if parsing needs a report from a later phase, move the report
+  before parsing or put both tasks in one phase and keep the dependency.
 - **Cargo package worktrees.** List the files of every task. For a change
   affecting part of a workspace, a writer gets those packages, their users,
   dependencies needed to build them and shared workspace inputs. It can use

@@ -1566,7 +1566,7 @@ impl Controller {
             PlanExtent::Phase(phase) if phase >= plan.phases.len() => {
                 return Ok(StartPlan::NoPhase);
             }
-            PlanExtent::Parallel if plan.parallel_tasks().is_err() => {
+            PlanExtent::Parallel if plan.validate_parallel_tasks().is_err() => {
                 return Ok(StartPlan::NotParallel);
             }
             PlanExtent::Parallel => TurnInput::ParallelPlan {

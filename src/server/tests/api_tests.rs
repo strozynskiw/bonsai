@@ -3408,6 +3408,46 @@ async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
 }
 
 #[tokio::test]
+async fn parallel_launch_rejects_cycles_before_leaving_the_planner() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let path = format!("/sessions/{}", h.f.id);
+    let response = h
+        .post(
+            &format!("{path}/mode"),
+            json!({"request_id":"m-1","mode":"planning"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let plan = serde_json::from_value(json!({
+        "title":"Settlement", "revision":1,
+        "phases":[
+            {"name":"Extract","tasks":[{"id":"parse","text":"Parse","done":false,"depends_on":["report"]}]},
+            {"name":"Publish","tasks":[{"id":"report","text":"Report","done":false}]}
+        ]
+    })).unwrap();
+    h.ctl().replace_plan_for_test(plan).await;
+    let response = h
+        .post(
+            &format!("{path}/start"),
+            json!({"request_id":"s-1","parallel":true}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "plan_not_parallel");
+    assert_eq!(
+        h.ctl().agent_mode_for_test().await,
+        Some(crate::agent::AgentMode::Planning)
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_goal_is_split_by_the_planner_and_its_tasks_start_together() {
     let h = HttpFixture::new().await;
     let split = format!("/sessions/{}/plan/split", h.f.id);

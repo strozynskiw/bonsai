@@ -1763,7 +1763,7 @@ pub(in crate::tui) async fn run_plan_in_parallel(
         );
         return false;
     }
-    if let Err(reason) = plan.parallel_tasks() {
+    if let Err(reason) = plan.validate_parallel_tasks() {
         push_command_message(app, CommandOutputKind::Error, &reason.to_string());
         return false;
     }
