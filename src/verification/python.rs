@@ -238,10 +238,13 @@ fn unittest_files(root: &Path) -> Option<Vec<String>> {
         }
         files.push(name);
     }
-    if let Some(init) = init
-        && !python_source(root, &init)?.trim().is_empty()
-    {
-        return None;
+    if let Some(init) = init {
+        let source = python_source(root, &init)?;
+        // Python ignores one UTF-8 BOM at the start of a source file.
+        let text = source.strip_prefix('\u{feff}').unwrap_or(&source);
+        if !text.trim().is_empty() {
+            return None;
+        }
     }
     (1..=16).contains(&files.len()).then_some(files)
 }
@@ -488,6 +491,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(python_tests(root.path()), ["python -m pytest"]);
+    }
+
+    #[test]
+    fn python_runner_accepts_an_empty_package_initializer_with_a_utf8_bom() {
+        let root = python_fixture();
+        let init = root.path().join("tests/__init__.py");
+        for (contents, expected) in [
+            ("\u{feff}\r\n", DISCOVER),
+            ("\u{feff}", DISCOVER),
+            ("\u{feff}x = 1\r\n", "python -m pytest"),
+            ("\u{feff}\u{feff}\r\n", "python -m pytest"),
+            ("\r\n\u{feff}", "python -m pytest"),
+        ] {
+            std::fs::write(&init, contents).unwrap();
+            assert_eq!(python_tests(root.path()), [expected], "{contents:?}");
+        }
     }
 
     #[test]
