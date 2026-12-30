@@ -100,6 +100,7 @@ pub(crate) struct TuiRunContext {
     session_project_root: PathBuf,
     recovery_id: Option<crate::storage::RecoveryId>,
     issue: Option<crate::forge::Issue>,
+    prompt: Option<String>,
     add_dirs: Vec<String>,
 }
 
@@ -111,6 +112,7 @@ impl TuiRunContext {
             session_project_root: project_root,
             recovery_id: None,
             issue: None,
+            prompt: None,
             add_dirs: Vec::new(),
         }
     }
@@ -123,6 +125,12 @@ impl TuiRunContext {
 
     pub(crate) fn add_dirs(&self) -> &[String] {
         &self.add_dirs
+    }
+
+    /// Deliver this prompt after any requested session and setup screens.
+    pub(crate) fn with_prompt(mut self, prompt: Option<String>) -> Self {
+        self.prompt = prompt;
+        self
     }
 
     /// Start with a request to work on `issue`.
@@ -142,6 +150,7 @@ impl TuiRunContext {
             session_project_root,
             recovery_id: Some(recovery_id),
             issue: None,
+            prompt: None,
             add_dirs: Vec::new(),
         }
     }
@@ -187,6 +196,7 @@ pub(crate) struct TuiRuntime {
     session_project_root: PathBuf,
     recovery_id: Option<crate::storage::RecoveryId>,
     issue: Option<crate::forge::Issue>,
+    prompt: Option<String>,
     accessibility: crate::tui::accessibility::TuiAccessibility,
 }
 
@@ -227,6 +237,7 @@ impl TuiRuntime {
             session_project_root,
             recovery_id,
             issue,
+            prompt,
             add_dirs,
         } = run_context;
         Self {
@@ -258,6 +269,7 @@ impl TuiRuntime {
             session_project_root,
             recovery_id,
             issue,
+            prompt,
             accessibility,
         }
     }

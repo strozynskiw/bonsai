@@ -29,6 +29,7 @@ pub(crate) enum CliMode {
         command: crate::server::config::Command,
     },
     Run {
+        prompt: Option<String>,
         resume: Option<ResumeTarget>,
         isolation: RecoveryMode,
         accessibility: crate::tui::accessibility::TuiAccessibility,
@@ -304,6 +305,7 @@ fn parse_work_args(args: &[String]) -> anyhow::Result<CliMode> {
     let issue = crate::forge::IssueTarget::parse(issue)?;
     match super::run_flags::parse(options)? {
         CliMode::Run {
+            prompt: None,
             resume: None,
             isolation,
             accessibility,
@@ -585,6 +587,7 @@ bonsai {}
 
 Usage:
   bonsai [--help | --version | --continue [id] | -c [id]] [--isolation auto|worktree|off] [--reduced-motion] [--screen-reader]
+  bonsai [-c [id]] [--isolation auto|worktree|off] [--add-dir <folder>] \"<first message>\"
   bonsai [-c [id]] -p [\"<prompt>\"|-] [headless options]
   bonsai [-c [id]] --print \"<prompt>\" [headless options]
   bonsai work issue <number|url>   start on a GitHub issue in a worktree of its own (needs gh)
@@ -613,6 +616,10 @@ Usage:
 
 Install from source:
   cargo install --git https://github.com/strozynskiw/bonsai --locked
+
+Start with a message:
+  Give one quoted, multi-word prompt, e.g. `bonsai \"fix the bug\"`.
+  It goes to the model after setup. The terminal stays open for follow-ups.
 
 Resume a session:
   -c/--continue resumes the most recent session for this project; pass a
@@ -1031,11 +1038,85 @@ mod tests {
     }
 
     #[test]
+    fn interactive_prompt_accepts_one_quoted_task_and_terminal_options() {
+        let parse = |args: &[&str]| {
+            let args = std::iter::once("bonsai")
+                .chain(args.iter().copied())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            parse_cli_args(&args)
+        };
+        for (args, expected) in [
+            (&["fix the bug"][..], None),
+            (
+                &["--continue", "explain this file"],
+                Some(ResumeTarget::Latest),
+            ),
+            (
+                &["-c", "53", "review\nthis change"],
+                Some(ResumeTarget::Session(53)),
+            ),
+            (
+                &["show x=y", "--reduced-motion", "-c"],
+                Some(ResumeTarget::Latest),
+            ),
+        ] {
+            let CliMode::Run { resume, prompt, .. } = parse(args).unwrap() else {
+                panic!("expected an interactive session for {args:?}");
+            };
+            assert_eq!(resume, expected);
+            let task = args
+                .iter()
+                .find(|arg| arg.contains(char::is_whitespace))
+                .unwrap();
+            assert_eq!(prompt.as_deref(), Some(*task));
+        }
+        let CliMode::Run {
+            isolation,
+            add_dirs,
+            ..
+        } = parse(&[
+            "--add-dir",
+            "folder with spaces",
+            "fix the bug",
+            "--isolation=off",
+            "--add-dir=another folder",
+        ])
+        .unwrap()
+        else {
+            panic!("terminal options must work with a prompt");
+        };
+        assert_eq!(isolation, RecoveryMode::Off);
+        assert_eq!(add_dirs.len(), 2);
+
+        for args in [
+            &["fix the bug", "do something else"][..],
+            &["fix the bug", "--print=again"],
+            &["-p", "again", "fix the bug"],
+            &["fix the bug", "--autonomy", "yolo"],
+            &["fix the bug", "--json"],
+            &["work", "issue", "42", "fix the bug"],
+            &["trust", "enable this project"],
+            &["   "],
+            &["fix", "the", "bug"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let typo = parse(&["docter"]).unwrap_err().to_string();
+        assert!(typo.contains("Did you mean `bonsai doctor`?"), "{typo}");
+        assert!(matches!(
+            parse(&["-p", "fix the bug"]).unwrap(),
+            CliMode::Print { .. }
+        ));
+    }
+
+    #[test]
     fn parse_cli_args_defaults_to_run() {
         let args = vec!["bonsai".to_string()];
         assert_eq!(
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
+                prompt: None,
                 resume: None,
                 isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
@@ -1081,6 +1162,7 @@ mod tests {
         assert_eq!(
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
+                prompt: None,
                 resume: Some(ResumeTarget::Latest),
                 isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
@@ -1095,6 +1177,7 @@ mod tests {
         assert_eq!(
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
+                prompt: None,
                 resume: Some(ResumeTarget::Session(52)),
                 isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
@@ -1113,6 +1196,7 @@ mod tests {
         assert_eq!(
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
+                prompt: None,
                 resume: None,
                 isolation: RecoveryMode::Worktree,
                 accessibility: Default::default(),
@@ -1132,6 +1216,7 @@ mod tests {
         assert_eq!(
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
+                prompt: None,
                 resume: None,
                 isolation: RecoveryMode::Parallel,
                 accessibility: crate::tui::accessibility::TuiAccessibility::new(true, true),

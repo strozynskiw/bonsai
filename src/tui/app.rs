@@ -374,6 +374,12 @@ impl AppState {
         &self.composer.text
     }
 
+    /// Text supplied on the command line is model input even if it starts
+    /// with a slash or an exclamation mark.
+    pub(crate) fn is_launch_prompt(&self) -> bool {
+        self.onboarding.launch_prompt.as_deref() == Some(self.input())
+    }
+
     /// Tick used only for decorative rendering. State timers continue to use
     /// [`Self::tick`] even when motion is reduced.
     pub(crate) fn animation_tick(&self) -> u64 {

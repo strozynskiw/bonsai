@@ -13365,6 +13365,68 @@ impl FirstTask {
 }
 
 #[tokio::test]
+async fn launch_prompt_waits_for_setup_and_authorization_then_sends_literal_text_once() {
+    for prompt in [
+        "!echo explain this",
+        "/batch explain this",
+        "/help with tests",
+    ] {
+        let mut first = FirstTask::new().await;
+        first.app.composer.set_text(prompt.into());
+        first.app.onboarding.launch_prompt = Some(prompt.into());
+        first.app.onboarding.launch_in = Some(first.session_id);
+        crate::tui::runtime_actions::open_first_run_step(
+            &mut first.app,
+            crate::onboarding::FirstRunStep::Safety,
+        );
+        let take = |first: &mut FirstTask| {
+            take_launch_prompt(&mut first.app, &first.tasks, first.session_id)
+        };
+        assert!(!take(&mut first));
+        first.press_enter_on(1).await;
+        assert!(take(&mut first));
+        assert!(!take(&mut first));
+        assert!(first.app.is_launch_prompt());
+        let submission = resolve_composer_submit(&mut first.app).unwrap();
+        assert_eq!(submission.route, SubmissionRoute::LaunchPrompt);
+        assert!(hold_until_connected(&mut first.app, &submission, &first.deps).await);
+        assert!(!first.sends(), "authorization is still open");
+        first.connect().await;
+        first.app.reduce(AppAction::Modal(ModalAction::CloseModal));
+        assert!(first.sends());
+        assert!(!first.sends());
+        let ready = resolve_composer_submit(&mut first.app).unwrap();
+        assert_eq!(ready.route, SubmissionRoute::LaunchPrompt);
+        assert_eq!(ready.content.input.text, prompt);
+    }
+}
+
+#[tokio::test]
+async fn launch_prompt_stays_a_draft_after_cancel_edit_or_session_switch() {
+    let mut first = FirstTask::new().await;
+    let id = first.session_id;
+    first.app.composer.set_text("fix this bug".into());
+    first.app.onboarding.launch_prompt = Some("fix this bug".into());
+    first.app.onboarding.launch_in = Some(id);
+    crate::tui::runtime_actions::open_first_run_step(
+        &mut first.app,
+        crate::onboarding::FirstRunStep::Safety,
+    );
+    first.app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    assert!(!take_launch_prompt(&mut first.app, &first.tasks, id));
+    first.app.onboarding.first_run_step = None;
+    assert!(!take_launch_prompt(&mut first.app, &first.tasks, id));
+
+    first.app.onboarding.launch_in = Some(SessionId::from_raw(id.as_i64() + 1));
+    assert!(!take_launch_prompt(&mut first.app, &first.tasks, id));
+    assert_eq!(first.app.input(), "fix this bug");
+    first.app.onboarding.launch_in = Some(id);
+    first.app.composer.insert_char('?');
+    assert!(!take_launch_prompt(&mut first.app, &first.tasks, id));
+    assert_eq!(first.app.input(), "fix this bug?");
+}
+
+#[tokio::test]
 async fn an_issue_request_waits_for_setup_and_is_then_sent_whole() {
     let mut first = FirstTask::new().await;
     let issue = crate::forge::test_issue();

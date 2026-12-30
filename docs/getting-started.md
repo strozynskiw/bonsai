@@ -143,6 +143,11 @@ installation shows two screens, then you type:
    first two before you start. The [sandbox](sandbox.md) is on wherever the host
    supports it.
 
+To send a first message from your shell, put a multi-word request in quotes.
+For example, `bonsai "explain how the tests run"` sends your message after
+setup and keeps the terminal open. Use `bonsai -c 52 "run the tests again"`
+to continue a specific session. Dismissing setup keeps the message as a draft.
+
 You can also type first. A task sent before a provider is connected waits in
 the composer while the provider list is open, and is sent once you are
 connected. Closing the list keeps the text.

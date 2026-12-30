@@ -972,7 +972,7 @@ async fn submit_and_start_run(
     let (source, input) = match &route {
         SubmissionRoute::Composer(input) => (SubmissionSource::Composer, input.as_str()),
         SubmissionRoute::Queue(input) => (SubmissionSource::Queue, input.as_str()),
-        SubmissionRoute::CustomPrompt => {
+        SubmissionRoute::CustomPrompt | SubmissionRoute::LaunchPrompt => {
             (SubmissionSource::Composer, submission.display_text.trim())
         }
         SubmissionRoute::SplitGoal => {
@@ -1312,6 +1312,17 @@ async fn hold_until_connected(
     }
     app.onboarding.send_when_connected = app.modal.is_some();
     true
+}
+
+/// Consume a first message only when setup has actually finished. Dismissing
+/// setup or editing the draft leaves it for the user to submit manually.
+fn take_launch_prompt(app: &mut AppState, tasks: &TaskController, session: SessionId) -> bool {
+    if app.modal.is_some() || !matches!(app.task_state, TaskState::Idle) || tasks.is_busy() {
+        return false;
+    }
+    app.onboarding.launch_in.take() == Some(session)
+        && app.onboarding.first_run_step.is_none()
+        && app.is_launch_prompt()
 }
 
 /// Once nothing is open or running, a held task is either ready to send or
@@ -2487,6 +2498,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
         session_project_root,
         recovery_id,
         issue,
+        prompt,
         accessibility,
     } = runtime;
     #[cfg(unix)]
@@ -2788,6 +2800,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     // Cheap dirty check so an unchanged interval never captures, clones, spawns,
     // or writes (#171). The gate resets itself when the active session rotates.
     let snapshot_flush_gate = SnapshotFlushGate::new(current_session_id);
+    let fresh_session = current_session_id;
     if let Some(target) = resume {
         let mut persistence = PersistenceCommandState {
             current_session_id: &mut current_session_id,
@@ -2857,6 +2870,22 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
 
     push_startup_notices(&mut app, &registry, &session_store, &agent).await;
 
+    // A refused resume leaves the temporary session active. Don't send
+    // the user's task into that different conversation.
+    if let Some(prompt) = prompt {
+        app.composer.set_text(prompt.clone());
+        app.onboarding.launch_prompt = Some(prompt);
+        if resume.is_none() || current_session_id != fresh_session {
+            app.onboarding.launch_in = Some(current_session_id);
+        } else {
+            push_command_message(
+                &mut app,
+                CommandOutputKind::Status,
+                "No session resumed. Your message is kept as a draft.",
+            );
+        }
+    }
+
     // Restoring a session clears modals and invalidates outstanding answers
     // from the previous conversation. Ask only after the switch has settled,
     // before allowing release notes to claim an otherwise empty screen.
@@ -2870,7 +2899,11 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     } else {
         None
     };
-    if first_run_step.is_none() && !workspace_trust.needs_prompt() && app.modal.is_none() {
+    if app.onboarding.launch_prompt.is_none()
+        && first_run_step.is_none()
+        && !workspace_trust.needs_prompt()
+        && app.modal.is_none()
+    {
         let releases = crate::whats_new::take_unseen(&storage).await;
         if !releases.is_empty() {
             app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(

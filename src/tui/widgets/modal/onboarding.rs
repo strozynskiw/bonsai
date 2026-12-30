@@ -408,6 +408,8 @@ fn safety_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
             "  Later, use /sandbox, /autonomy or /model.",
             theme::muted(),
         ))
+    } else if app.onboarding.launch_in.is_some() && app.is_launch_prompt() {
+        Line::from("  Your message will send after you choose. Esc keeps it as a draft.")
     } else {
         Line::from("  Your message is kept. Choose above, then send it.")
     });

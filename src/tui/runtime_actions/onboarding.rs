@@ -22,6 +22,7 @@ pub(super) async fn skip_first_run(app: &mut AppState, storage: &Storage) {
     {
         Ok(()) => {
             app.onboarding.first_run_step = None;
+            app.onboarding.launch_in = None;
             app.reduce(AppAction::Modal(ModalAction::CloseModal));
             app.reduce(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
         }

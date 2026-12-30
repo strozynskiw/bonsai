@@ -151,6 +151,7 @@ fn main() -> anyhow::Result<()> {
             block_on_with_shutdown(server::run(command))?
         }
         CliMode::Run {
+            prompt,
             resume,
             isolation,
             accessibility,
@@ -162,6 +163,7 @@ fn main() -> anyhow::Result<()> {
                 isolation,
                 accessibility,
                 None,
+                prompt,
                 add_dirs.clone(),
             ))?? {
                 Some(session) => tui::reopen::reopen(session, accessibility, &add_dirs),
@@ -180,6 +182,7 @@ fn main() -> anyhow::Result<()> {
                 isolation,
                 accessibility,
                 Some(issue),
+                None,
                 add_dirs.clone(),
             ))?? {
                 Some(session) => tui::reopen::reopen(session, accessibility, &add_dirs),

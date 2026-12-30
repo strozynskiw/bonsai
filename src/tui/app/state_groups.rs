@@ -399,6 +399,11 @@ pub(crate) struct OnboardingState {
     pub(crate) workspace_restricted: bool,
     /// Apply this explicit decision once the current runtime is idle.
     pub(crate) saved_trust: Option<crate::workspace_trust::WorkspaceTrust>,
+    /// Only an unchanged command-line draft can be submitted automatically.
+    /// Keep its literal meaning even after setup or authorization is dismissed.
+    pub(crate) launch_prompt: Option<String>,
+    /// Session that requested automatic submission. Taken on the first attempt.
+    pub(crate) launch_in: Option<SessionId>,
     /// The composer holds a task that is sent as soon as nothing is open and
     /// the active provider is connected. Closing the provider list keeps the
     /// text and drops this.

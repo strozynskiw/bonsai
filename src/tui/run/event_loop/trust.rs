@@ -32,9 +32,10 @@ impl driver::TuiLoop {
         if let Some(receiver) = self.startup_trust.as_mut() {
             match receiver.try_recv() {
                 Err(TryRecvError::Empty) => return Ok(false),
-                Err(TryRecvError::Closed) => {}
+                Err(TryRecvError::Closed) => self.app.onboarding.launch_in = None,
                 Ok(Ok(decision)) => self.app.onboarding.saved_trust = Some(decision),
                 Ok(Err(error)) => {
+                    self.app.onboarding.launch_in = None;
                     push_command_message(
                         &mut self.app,
                         CommandOutputKind::Error,
@@ -69,6 +70,7 @@ impl driver::TuiLoop {
                 return Err(error.context("Could not switch to restricted mode"));
             }
             self.app.onboarding.send_when_connected = false;
+            self.app.onboarding.launch_in = None;
             self.app.notices.project_reload_pending = true;
             push_command_message(
                 &mut self.app,

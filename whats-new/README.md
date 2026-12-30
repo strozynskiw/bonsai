@@ -39,6 +39,12 @@ Start Bonsai with `VISUAL=vim bonsai`. Type a draft and press F6. Add a
 line, save and quit the editor. Check that the composer contains both
 lines and that nothing was sent. Leave any attachment markers in order.
 
+## Start a chat from the command line (next release)
+
+Try `bonsai "Explain how the tests are organized"`. After setup, check
+that Bonsai sends the request once and leaves the terminal open for a
+follow-up. Use `-p` when you want the answer printed before exit.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

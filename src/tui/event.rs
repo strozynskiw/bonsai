@@ -45,6 +45,8 @@ pub struct ResolvedSubmission {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmissionRoute {
     Composer(String),
+    /// A literal first message, never a local shortcut.
+    LaunchPrompt,
     CustomPrompt,
     /// Have the planning agent split a goal into tasks for several agents.
     SplitGoal,

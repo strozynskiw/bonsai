@@ -12,6 +12,7 @@ use std::time::Duration;
 struct RunFlags<'a> {
     resume: Option<ResumeTarget>,
     print_prompt: Option<PromptSource>,
+    interactive_prompt: Option<String>,
     output_format: Option<OutputFormat>,
     headless_only_seen: Option<&'a str>,
     autonomy: Option<ApprovalLevel>,
@@ -219,6 +220,16 @@ impl<'a> RunFlags<'a> {
             _ if self.print_prompt.is_some() => {
                 anyhow::bail!("Unexpected argument: {arg}. Put the whole prompt in quotes.")
             }
+            // The shell already separated the arguments. Require a whole
+            // task in one argument so a misspelled command stays an error.
+            _ if arg.split_whitespace().nth(1).is_some() => {
+                anyhow::ensure!(
+                    self.interactive_prompt.is_none(),
+                    "Put the whole prompt in one quoted argument."
+                );
+                self.interactive_prompt = Some(arg.to_owned());
+                return Ok(());
+            }
             _ if self.resume == Some(ResumeTarget::Latest) => {
                 anyhow::bail!("Not a session id: {arg}. `bonsai sessions` lists them.")
             }
@@ -237,6 +248,7 @@ impl<'a> RunFlags<'a> {
                 anyhow::bail!("{flag} is only valid with -p/--print.");
             }
             return Ok(CliMode::Run {
+                prompt: self.interactive_prompt,
                 resume: self.resume,
                 isolation: self.isolation.unwrap_or(RecoveryMode::Parallel),
                 add_dirs: self.add_dirs,
@@ -246,6 +258,10 @@ impl<'a> RunFlags<'a> {
                 ),
             });
         };
+        anyhow::ensure!(
+            self.interactive_prompt.is_none(),
+            "An interactive prompt cannot be combined with -p/--print."
+        );
         if let Some(flag) = self.tui_only_seen {
             anyhow::bail!("{flag} is only valid in interactive TUI mode.");
         }

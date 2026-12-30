@@ -59,5 +59,19 @@ fi
 tui_quit || e2e_done
 tui_start 120 34 '(Coding|Planning) ·' keep || e2e_done
 forbid "finished setup stays closed" "Welcome to Bonsai"
+tui_quit || e2e_done
+
+# A quoted task is model input even when it resembles a shell shortcut.
+# The resumed chat must be installed before the new message is submitted.
+E2E_BONSAI_ARGS=(-c --isolation off "!echo follow up")
+tui_start 120 34 '(Coding|Planning) ·' keep || e2e_done
+expect "the command-line prompt runs without another Enter" "deterministic request-2 complete."
+if [ "$(wc -l < "$requests")" -eq 2 ] &&
+  tail -1 "$requests" | grep -q "Second task" &&
+  tail -1 "$requests" | grep -q "!echo follow up"; then
+  _pass "the prompt is sent once with the resumed conversation"
+else
+  _fail "missing history or unexpected prompt routing"
+fi
 tui_quit
 e2e_done

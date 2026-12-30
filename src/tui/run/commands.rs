@@ -1249,6 +1249,12 @@ pub(in crate::tui::run) fn resolve_composer_submit(
 ) -> Option<crate::tui::event::ResolvedSubmission> {
     use crate::tui::event::{ResolvedSubmission, SubmissionRoute};
     let mut content = app.composer.submission();
+    if app.is_launch_prompt() {
+        return Some(ResolvedSubmission {
+            route: SubmissionRoute::LaunchPrompt,
+            content,
+        });
+    }
     let input = super::goal::command_input(&content);
     if input.is_empty() {
         return None;

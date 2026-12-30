@@ -640,13 +640,15 @@ impl TuiLoop {
             &self.model_catalog,
             &mut self.last_model_cache_signature,
         );
-        if self.app.onboarding.saved_trust.is_none()
-            && send_held_task(
-                &mut self.app,
-                &self.tasks,
-                &self.session_store,
-                &self.registry,
-            )
+        if self.startup_trust.is_none()
+            && self.app.onboarding.saved_trust.is_none()
+            && (take_launch_prompt(&mut self.app, &self.tasks, self.current_session_id)
+                || send_held_task(
+                    &mut self.app,
+                    &self.tasks,
+                    &self.session_store,
+                    &self.registry,
+                ))
         {
             self.redraw_requested = true;
             return self.on_submit(KeyIntent::Submit).await;
@@ -1077,13 +1079,16 @@ impl TuiLoop {
                     replacement.clone(),
                 )));
         }
-        // Before the provider and budget checks: no model is called.
-        if submit_shell_draft(
-            &mut self.app,
-            &mut self.tasks,
-            &self.agent,
-            &self.action_deps.sink,
-        ) {
+        self.app.onboarding.launch_in = None;
+        // A prompt argument is never a request to run a local shell command.
+        if !self.app.is_launch_prompt()
+            && submit_shell_draft(
+                &mut self.app,
+                &mut self.tasks,
+                &self.agent,
+                &self.action_deps.sink,
+            )
+        {
             return Ok(Some(Flow::Continue));
         }
         // Snapshot the composer once: `input` is the
@@ -1096,7 +1101,8 @@ impl TuiLoop {
         };
         let model_work = match &submission.route {
             SubmissionRoute::Composer(input) => submitted_input_dispatches_model_work(input),
-            SubmissionRoute::CustomPrompt
+            SubmissionRoute::LaunchPrompt
+            | SubmissionRoute::CustomPrompt
             | SubmissionRoute::SplitGoal
             | SubmissionRoute::Queue(_) => true,
         };
@@ -1131,6 +1137,7 @@ impl TuiLoop {
         &mut self,
         submission: ResolvedSubmission,
     ) -> Result<Option<Flow>> {
+        self.app.onboarding.launch_prompt = None;
         if let SubmissionRoute::Composer(input) = &submission.route {
             // As a command task, it would first wait for the agent and for a
             // context report nobody will read.
