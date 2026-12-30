@@ -831,7 +831,19 @@ enum FileTest {
 }
 
 fn file_test(command: &str) -> Option<FileTest> {
-    let binary = command.split_ascii_whitespace().next()?;
+    // Keep a quoted executable path intact. Only a literal first word can
+    // name the runner, and the shell parser must agree on that word below.
+    let command = command.trim_start();
+    let binary = match command.chars().next()? {
+        quote @ ('\'' | '"') => {
+            let (path, rest) = command[1..].split_once(quote)?;
+            if !rest.starts_with(char::is_whitespace) || path.contains(['$', '`', '\r', '\n']) {
+                return None;
+            }
+            path
+        }
+        _ => command.split_ascii_whitespace().next()?,
+    };
     let name = executable_name(binary);
     let runner = name.as_ref();
     if !matches!(runner, "ruby" | "prove") {
@@ -1669,6 +1681,61 @@ mod tests {
         ] {
             assert_eq!(observed_verification_kind(command), None);
             assert_eq!(observed_check_output(command, "", ""), Passed);
+        }
+    }
+
+    #[test]
+    fn file_tests_require_evidence_for_quoted_runners() {
+        use VerificationCheckStatus::{Passed, Pending};
+
+        let minitest = "Finished in 0.001s, 1000.0 runs/s, 1000.0 assertions/s.\r\n\
+                        1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\r\n";
+        let prove = "t/export.t .. ok\nAll tests successful.\n\
+                     Files=1, Tests=1,  0 wallclock secs\nResult: PASS\n";
+        for (command, output, empty) in [
+            (
+                r#""C:/Program Files (x86)/Ruby.ExE" -Ilib test/test_pages.rb"#,
+                minitest,
+                "0 runs, 0 assertions, 0 failures, 0 errors, 0 skips",
+            ),
+            (
+                r"'C:\QA tools\ruby.exe' test/pages_test.rb",
+                minitest,
+                "1 runs, 0 assertions, 0 failures, 0 errors, 1 skips",
+            ),
+            (
+                r#""C:/Perl tools/Prove.EXE" -l t/export.t"#,
+                prove,
+                "t/export.t .. skipped: offline\nFiles=1, Tests=0\nResult: NOTESTS",
+            ),
+        ] {
+            assert_eq!(
+                observed_check_output(command, empty, ""),
+                Pending,
+                "{command}"
+            );
+            assert_eq!(
+                observed_check_output(command, output, ""),
+                Passed,
+                "{command}"
+            );
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test)
+            );
+            let masked = format!("{command} || true");
+            assert_eq!(observed_verification_kind(&masked), None);
+            assert_eq!(observed_check_output(&masked, output, ""), Pending);
+        }
+        for command in [
+            r#""C:/QA tools/myruby.exe" test/test_pages.rb"#,
+            r#""C:/QA tools/prove.exe" -l t/*.t"#,
+            r#""C:/QA tools/ruby.exe" -c test/test_pages.rb"#,
+            r#""C:/QA tools/ruby.exe" test/test_pages.rb --help"#,
+            r#""$TOOLS/ruby.exe" test/test_pages.rb"#,
+            r#"echo "C:/QA tools/prove.exe" -l t/export.t"#,
+        ] {
+            assert_eq!(observed_verification_kind(command), None, "{command}");
         }
     }
 
