@@ -181,6 +181,11 @@ reports, errors, and blue peer-message cards.
 - **Lists and quotes** in replies keep their indentation when you resize
   the terminal. Wrapped lines align with the item text, and each quoted
   line carries the quote bar. Copying a selection omits the extra padding.
+- **Thinking** shows up to six dimmed lines while the model reasons.
+  When the answer starts, the preview folds to a row such as
+  `✦ thought · 3.2s`. The time runs from the first reasoning text and
+  is omitted for restored history. Press Tab, select the row with the
+  arrow keys, and press Enter to read the full summary.
 - **Tool cards** show a status glyph (`?` awaiting permission, spinner,
   `✓`/`✗`), per-tool argument previews, live durations, and workflow
   classification (format/lint/test/build/check/git). Consecutive successful edits to

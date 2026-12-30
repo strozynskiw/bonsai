@@ -28,5 +28,7 @@ tui_keys Escape
 touch "$release"
 expect "response completes" "REASONING_FINISHED"
 expect_meta "streaming turn returns to idle" "● Coding · mock-model"
+expect "completed thought shows duration" "✦ thought · "
+forbid "finished reasoning folds away" "REASONING_LINE_08"
 tui_quit
 e2e_done

@@ -1525,7 +1525,7 @@ pub(crate) fn tool_duration(activity: &ToolActivity) -> Option<String> {
     Some(format_duration(duration))
 }
 
-fn format_duration(duration: std::time::Duration) -> String {
+pub(super) fn format_duration(duration: std::time::Duration) -> String {
     let millis = duration.as_millis();
     if duration > std::time::Duration::ZERO && millis == 0 {
         "<1ms".to_string()

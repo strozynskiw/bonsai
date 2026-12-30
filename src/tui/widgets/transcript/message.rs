@@ -241,8 +241,16 @@ fn reasoning_summary_card(
     width: usize,
     options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
+    if !options.reasoning_active {
+        let label = if options.serenity_mode {
+            serenity_thought_label(text.chars().count())
+        } else {
+            "✦ thought"
+        };
+        return folded_thought(label, width, options);
+    }
     if options.serenity_mode {
-        render_serenity_reasoning_summary(text, width, options)
+        render_serenity_reasoning_summary(width, options)
     } else {
         // OpenAI (gpt-5.x) reasoning summaries come as `**Heading**`
         // sections separated by empty `<!-- -->` HTML-comment
@@ -253,6 +261,44 @@ fn reasoning_summary_card(
         let cleaned = strip_html_comments(text);
         render_reasoning_preview(&cleaned, width, options.selected, options.focused)
     }
+}
+
+fn folded_thought(
+    label: &str,
+    width: usize,
+    options: TranscriptRenderOptions<'_>,
+) -> Vec<Line<'static>> {
+    let inner_width = width.saturating_sub(4).max(8);
+    let mut title = label.to_owned();
+    if let Some(duration) = options.reasoning_duration {
+        let duration = format_duration(duration);
+        if title.width() + 3 + duration.width() > inner_width {
+            title = "✦".into();
+        }
+        title.push_str(&format!(" · {duration}"));
+    }
+    if options.focused {
+        for hint in [" · Enter to expand", " · Enter"] {
+            if title.width() + hint.width() <= inner_width {
+                title.push_str(hint);
+                break;
+            }
+        }
+    }
+    let palette = theme::palette();
+    render_block_lines(
+        &title,
+        Vec::new(),
+        BlockStyle {
+            accent: palette.dim,
+            body_style: theme::block(palette.dim, palette.thinking_block),
+            block_bg: palette.thinking_block,
+        },
+        width,
+        options.selected,
+        true,
+        options.focused,
+    )
 }
 
 fn completion_card_style(
@@ -339,7 +385,7 @@ fn render_reasoning_preview(
     focused: bool,
 ) -> Vec<Line<'static>> {
     let inner_width = width.saturating_sub(4).max(8);
-    let accent = theme::palette().progress;
+    let accent = theme::palette().dim;
     let bg = theme::palette().thinking_block;
     let preview = folded_reasoning_preview(text, inner_width);
     let mut lines = render_block_lines(
@@ -366,7 +412,12 @@ fn render_reasoning_preview(
     } else {
         theme::block(theme::palette().dim, bg)
     };
-    for (line, offset) in preview.rows {
+    for (mut line, offset) in preview.rows {
+        // Markdown spans override the card foreground. Keep their emphasis
+        // and apply selection last so highlighted text stays readable.
+        for span in &mut line.line.spans {
+            span.style.fg = style.fg;
+        }
         let line = line.selected(selected, offset);
         lines.push(card_line(
             &line,
@@ -620,49 +671,32 @@ fn serenity_thought_label(reasoning_chars: usize) -> &'static str {
 }
 
 fn render_serenity_reasoning_summary(
-    text: &str,
     width: usize,
     options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
-    if options.reasoning_active {
-        // Leading blank line so the streaming "Thinking" indicator is separated
-        // from the preceding card, matching the gap every titled block gets.
-        // `render_title: true` would add an empty title row too, so the spacer
-        // is prepended here and the block itself stays title-less.
-        let mut lines = vec![Line::from("")];
-        lines.extend(render_block_lines(
-            "",
-            plain_rows(
-                &serenity_thinking_line(options.tick),
-                width.saturating_sub(4).max(8),
-            )
-            .collect(),
-            BlockStyle {
-                accent: theme::palette().progress,
-                body_style: theme::block(theme::palette().muted, theme::palette().thinking_block),
-                block_bg: theme::palette().thinking_block,
-            },
-            width,
-            options.selected,
-            false,
-            options.focused,
-        ));
-        return lines;
-    }
-
-    let label = serenity_thought_label(text.chars().count());
-    render_block(
-        "· serenity",
-        label,
+    // Leading blank line so the streaming "Thinking" indicator is separated
+    // from the preceding card, matching the gap every titled block gets.
+    // `render_title: true` would add an empty title row too, so the spacer
+    // is prepended here and the block itself stays title-less.
+    let mut lines = vec![Line::from("")];
+    lines.extend(render_block_lines(
+        "",
+        plain_rows(
+            &serenity_thinking_line(options.tick),
+            width.saturating_sub(4).max(8),
+        )
+        .collect(),
         BlockStyle {
-            accent: theme::palette().muted,
+            accent: theme::palette().progress,
             body_style: theme::block(theme::palette().muted, theme::palette().thinking_block),
             block_bg: theme::palette().thinking_block,
         },
         width,
         options.selected,
+        false,
         options.focused,
-    )
+    ));
+    lines
 }
 
 const SERENITY_THINKING_LABEL: &str = "Thinking";

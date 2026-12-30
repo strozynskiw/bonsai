@@ -2023,6 +2023,7 @@ fn batch_card_identifies_the_tasks_once_without_guessing_worker_progress() {
                 linear_output: false,
                 execution_group_expanded,
                 reasoning_active: false,
+                reasoning_duration: None,
                 permission_command: None,
                 tick: 0,
             };
@@ -2151,6 +2152,7 @@ fn delegated_agent_model_renders_in_nested_collapsed_and_linear_rows() {
         linear_output,
         execution_group_expanded: false,
         reasoning_active: false,
+        reasoning_duration: None,
         permission_command: None,
         tick: 0,
     };

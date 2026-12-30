@@ -930,6 +930,7 @@ impl AppState {
     }
 
     pub fn mark_run_finished(&mut self, finished_at: Instant) {
+        self.transcript.finish_reasoning(finished_at);
         if let Some(started_at) = self.activity.started_at.take() {
             self.activity.completed_elapsed =
                 Some(finished_at.saturating_duration_since(started_at));
@@ -1001,6 +1002,7 @@ impl AppState {
             &event,
             UiEvent::AssistantDone | UiEvent::ToolCallsStarted { .. } | UiEvent::ToolStarted { .. }
         ) {
+            self.transcript.finish_reasoning(Instant::now());
             self.acknowledge_recovery();
         }
         match event {
@@ -1097,6 +1099,7 @@ impl AppState {
     }
 
     fn apply_interruption(&mut self) {
+        self.transcript.finish_reasoning(Instant::now());
         self.task_state = TaskState::Idle;
         self.session.status = SessionStatus::Interrupted;
         self.activity.phase = None;

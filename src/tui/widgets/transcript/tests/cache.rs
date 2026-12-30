@@ -18,6 +18,93 @@ fn test_app() -> AppState {
     AppState::new("opencode", "test-model".to_string(), ".".to_string(), None)
 }
 
+#[test]
+fn reasoning_preview_dims_markdown_without_dimming_the_answer() {
+    use crate::tui::event::{AppAction, CoreAction, TaskState, UiEvent};
+
+    let _guard = theme_guard();
+    let mut app = test_app();
+    app.task_state = TaskState::Running;
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
+        "plain **strong** `inline`".into(),
+    ))));
+    let live = transcript_lines(&app, 80);
+    let body = live
+        .iter()
+        .find(|line| line.to_string().contains("plain"))
+        .unwrap();
+    for span in body
+        .spans
+        .iter()
+        .skip(1)
+        .filter(|s| !s.content.trim().is_empty())
+    {
+        assert_eq!(span.style.fg, Some(theme::palette().dim), "{span:?}");
+    }
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+        "answer".into(),
+    ))));
+    let answer = transcript_lines(&app, 80);
+    let answer = answer
+        .iter()
+        .flat_map(|line| &line.spans)
+        .find(|s| s.content.contains("answer"))
+        .unwrap();
+    assert_eq!(answer.style.fg, Some(theme::palette().text));
+}
+
+#[test]
+fn reasoning_preview_folds_once_on_first_answer_delta_before_queued_followup() {
+    use crate::tui::event::{AppAction, CoreAction, TaskState, UiEvent};
+
+    let _guard = theme_guard();
+    let mut app = test_app();
+    app.task_state = TaskState::Running;
+    let agent = |event| AppAction::Core(CoreAction::Agent(event));
+    app.reduce(agent(UiEvent::ReasoningDelta("early".into())));
+    app.transcript.push(TranscriptItem::QueuedUserMessage {
+        id: 1,
+        text: "later".into(),
+        delivery: crate::tui::app::FollowUpDelivery::Queue,
+    });
+    app.reduce(agent(UiEvent::ReasoningDelta(" thought".into())));
+    app.reduce(agent(UiEvent::AssistantDelta(String::new())));
+    let lines = |app: &AppState| rendered_text(transcript_lines(app, 80)).join("\n");
+    assert!(lines(&app).contains("early thought"));
+    app.reduce(agent(UiEvent::AssistantDelta("answer".into())));
+    let folded = lines(&app);
+    assert!(!folded.contains("early thought"), "{folded}");
+    let header = folded
+        .lines()
+        .find(|line| line.contains("✦ thought · "))
+        .unwrap();
+    assert!(header.trim_end().ends_with('s'), "{header}");
+    app.reduce(agent(UiEvent::AssistantDelta(" continues".into())));
+    app.tick += 100;
+    assert!(lines(&app).contains(header));
+    app.selection.transcript_focus = Some(0);
+    assert!(lines(&app).contains("Enter to expand"));
+    assert!(
+        matches!(&app.transcript[0], TranscriptItem::ReasoningSummary { text } if text == "early thought")
+    );
+}
+
+#[test]
+fn reasoning_preview_folds_without_inventing_a_duration_for_history() {
+    let _guard = theme_guard();
+    let mut app = test_app();
+    app.transcript.push(TranscriptItem::ReasoningSummary {
+        text: "old reasoning".into(),
+    });
+    let lines = rendered_text(transcript_lines(&app, 40));
+    let rows = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].trim_end().ends_with("✦ thought"), "{rows:?}");
+}
+
 fn assistant(text: &str) -> TranscriptItem {
     TranscriptItem::AssistantMessage {
         text: text.to_string(),
@@ -356,6 +443,7 @@ fn finished_tool_ignores_pending_permission() {
         linear_output: false,
         execution_group_expanded: false,
         reasoning_active: false,
+        reasoning_duration: None,
         permission_command,
         tick: 0,
     };

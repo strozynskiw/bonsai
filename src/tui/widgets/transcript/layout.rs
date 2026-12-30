@@ -600,7 +600,7 @@ fn item_key(
     width: usize,
     rev: u32,
 ) -> ItemKey {
-    let reasoning_active = serenity_reasoning_is_active(app, index, item);
+    let reasoning_active = reasoning_is_active(app, index, item);
     ItemKey {
         rev,
         selected: item_selection_state(app, index, width),
@@ -617,8 +617,9 @@ fn item_key(
         }),
         reasoning_active,
         group_tool_selected: group_tool_selection(app, item),
-        animated_tick: (!app.modes.reduced_motion && item_is_animated(item, reasoning_active))
-            .then_some(app.animation_tick()),
+        animated_tick: (!app.modes.reduced_motion
+            && item_is_animated(item, app.modes.serenity_mode && reasoning_active))
+        .then_some(app.animation_tick()),
     }
 }
 
@@ -645,7 +646,8 @@ fn render_item(
                 serenity_mode: app.modes.serenity_mode,
                 linear_output: app.modes.screen_reader_mode,
                 execution_group_expanded: execution_group_expanded_for_item(app, item),
-                reasoning_active: serenity_reasoning_is_active(app, index, item),
+                reasoning_duration: app.transcript.stamps()[index].reasoning_duration(),
+                reasoning_active: reasoning_is_active(app, index, item),
                 permission_command: pending_permission_command(app),
                 tick: app.animation_tick(),
             },

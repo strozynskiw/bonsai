@@ -616,6 +616,13 @@ fn alloc_item_id() -> u64 {
     NEXT_ITEM_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Local observation of the stream. Restored transcripts have no timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReasoningTime {
+    Streaming(Instant),
+    Finished(Duration),
+}
+
 /// Cache identity of one transcript item: a process-unique `id` plus a `rev`
 /// that bumps on every potential mutation. The transcript layout cache
 /// re-renders an item iff its stamp (or its render options) changed, so any
@@ -624,6 +631,7 @@ fn alloc_item_id() -> u64 {
 pub(crate) struct ItemStamp {
     pub(crate) id: u64,
     pub(crate) rev: u32,
+    reasoning: Option<ReasoningTime>,
 }
 
 impl ItemStamp {
@@ -631,6 +639,14 @@ impl ItemStamp {
         Self {
             id: alloc_item_id(),
             rev: 0,
+            reasoning: None,
+        }
+    }
+
+    pub(crate) fn reasoning_duration(self) -> Option<Duration> {
+        match self.reasoning {
+            Some(ReasoningTime::Finished(duration)) => Some(duration),
+            _ => None,
         }
     }
 
@@ -665,7 +681,14 @@ impl Clone for TranscriptModel {
     fn clone(&self) -> Self {
         Self {
             items: self.items.clone(),
-            meta: self.items.iter().map(|_| ItemStamp::fresh()).collect(),
+            meta: self
+                .meta
+                .iter()
+                .map(|stamp| ItemStamp {
+                    reasoning: stamp.reasoning,
+                    ..ItemStamp::fresh()
+                })
+                .collect(),
             assistant_messages: self.assistant_messages,
             revision: self.revision,
             shared: std::cell::RefCell::new(None),
@@ -898,6 +921,19 @@ impl TranscriptModel {
         self.assistant_messages
     }
 
+    /// Stop on the first answer or tool, or when a stream ends without an
+    /// answer. A queued follow-up can sit after the streaming item.
+    pub(crate) fn finish_reasoning(&mut self, now: Instant) {
+        if let Some(index) = self.first_trailing_queued_index().checked_sub(1)
+            && let Some(ReasoningTime::Streaming(start)) = self.meta[index].reasoning
+        {
+            self.meta[index].reasoning = Some(ReasoningTime::Finished(
+                now.saturating_duration_since(start),
+            ));
+            self.meta[index].bump();
+        }
+    }
+
     pub(crate) fn push_item(
         &mut self,
         item: TranscriptItem,
@@ -913,12 +949,18 @@ impl TranscriptModel {
             return;
         }
 
+        let now = Instant::now();
+        self.finish_reasoning(now);
+        let reasoning = matches!(item, TranscriptItem::ReasoningSummary { .. });
         let index = self.first_trailing_queued_index();
         if index == self.items.len() {
             self.push(item);
         } else {
             shift_positions_after_insert(transcript_focus, transcript_selection, index);
             self.insert(index, item);
+        }
+        if reasoning {
+            self.meta[index].reasoning = Some(ReasoningTime::Streaming(now));
         }
     }
 
@@ -1101,6 +1143,34 @@ mod stamp_tests {
         TranscriptItem::AssistantMessage {
             text: text.to_string(),
         }
+    }
+
+    #[test]
+    fn reasoning_preview_freezes_elapsed_time_and_discards_retry_timing() {
+        use std::time::Duration;
+
+        let mut model = TranscriptModel::default();
+        let thought = || TranscriptItem::ReasoningSummary {
+            text: "checking".into(),
+        };
+        model.push_item(thought(), &mut None, &mut None);
+        let Some(super::ReasoningTime::Streaming(start)) = model.stamps()[0].reasoning else {
+            panic!("expected a live observation");
+        };
+        let duration = Duration::from_secs(3);
+        model.finish_reasoning(start + duration);
+        let stamp = model.stamps()[0];
+        model.finish_reasoning(start + duration * 2);
+        assert_eq!(model.stamps()[0], stamp);
+        assert_eq!(stamp.reasoning_duration(), Some(duration));
+        assert_eq!(
+            model.clone().stamps()[0].reasoning_duration(),
+            Some(duration)
+        );
+        model.remove(0);
+        model.push_item(thought(), &mut None, &mut None);
+        assert_eq!(model.stamps()[0].reasoning_duration(), None);
+        assert_ne!(model.stamps()[0].id, stamp.id);
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub(super) struct TranscriptRenderOptions<'a> {
     linear_output: bool,
     execution_group_expanded: bool,
     reasoning_active: bool,
+    reasoning_duration: Option<std::time::Duration>,
     permission_command: Option<&'a str>,
     tick: u64,
 }
@@ -39,14 +40,12 @@ pub(super) fn execution_group_expanded_for_item(app: &AppState, item: &Transcrip
     }
 }
 
-pub(super) fn serenity_reasoning_is_active(
-    app: &AppState,
-    index: usize,
-    item: &TranscriptItem,
-) -> bool {
-    app.modes.serenity_mode
+pub(super) fn reasoning_is_active(app: &AppState, index: usize, item: &TranscriptItem) -> bool {
+    matches!(item, TranscriptItem::ReasoningSummary { .. })
         && app.task_state.is_busy()
-        && matches!(item, TranscriptItem::ReasoningSummary { .. })
+        && app.transcript.stamps()[index]
+            .reasoning_duration()
+            .is_none()
         && app.transcript.first_trailing_queued_index().checked_sub(1) == Some(index)
 }
 
