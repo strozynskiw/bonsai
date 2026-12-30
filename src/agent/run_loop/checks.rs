@@ -144,7 +144,9 @@ fn check_summary(
             .iter()
             .all(|check| check.status == VerificationCheckStatus::Passed)
     {
-        "passed"
+        // A successful run already has a command-by-command report.
+        // Keep the detail here when something still needs attention.
+        return format!("{subject} passed.");
     } else {
         "did not finish"
     };
@@ -165,7 +167,14 @@ fn check_summary(
                 }
                 (VerificationCheckStatus::Pending, None) => "did not run".to_string(),
             };
-            format!("- `{}`: {result}", check.command)
+            let command = &check.command;
+            if command.contains(['`', '\n', '\r']) {
+                // A shell substitution must not close its own code span.
+                let fence = crate::util::format::markdown_fence(command);
+                format!("- {result}\n{fence}sh\n{command}\n{fence}")
+            } else {
+                format!("- `{command}`: {result}")
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -176,6 +185,56 @@ fn check_summary(
 mod tests {
     use super::*;
     use crate::verification::{VerificationCheck, VerificationRunRecord};
+
+    #[test]
+    fn successful_check_summary_leaves_commands_in_the_report() {
+        for (kind, expected) in [
+            (VerificationKind::Test, "Tests passed."),
+            (VerificationKind::Build, "Build passed."),
+        ] {
+            let mut run = VerificationRunRecord::running(
+                kind,
+                &[VerificationCheck {
+                    name: "suite".into(),
+                    command: "make check".into(),
+                }],
+            );
+            run.checks[0].record_attempt("ok", VerificationCheckStatus::Passed, Some(0), 1);
+            assert_eq!(check_summary(kind, &run.checks, false), expected);
+            assert!(check_summary(kind, &run.checks, true).contains("stopped"));
+            assert!(check_summary(kind, &[], false).contains("did not finish"));
+        }
+    }
+
+    #[test]
+    fn failed_check_summary_keeps_shell_backticks_inside_code() {
+        let kind = VerificationKind::Test;
+        for command in [
+            "echo `date`",
+            "printf 'a\n```\nb'",
+            "make check\n# [test](file)",
+        ] {
+            let mut run = VerificationRunRecord::running(
+                kind,
+                &[VerificationCheck {
+                    name: "suite".into(),
+                    command: command.into(),
+                }],
+            );
+            run.checks[0].record_attempt("bad", VerificationCheckStatus::Failed, Some(2), 1);
+            let text = check_summary(kind, &run.checks, false);
+            let fence = if command.contains("```") {
+                "````"
+            } else {
+                "```"
+            };
+            assert!(
+                text.contains(&format!("{fence}sh\n{command}\n{fence}")),
+                "{text}"
+            );
+            assert!(text.contains("failed, exit code 2"), "{text}");
+        }
+    }
 
     #[test]
     fn report_detail_distinguishes_unconfirmed_results_from_unrun_checks() {

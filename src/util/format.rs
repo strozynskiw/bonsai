@@ -15,6 +15,12 @@ pub(crate) fn format_tokens_k(tokens: usize) -> String {
     }
 }
 
+/// A Markdown code fence longer than any backtick run in the content.
+pub(crate) fn markdown_fence(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(3.max(longest + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::format_tokens_k;

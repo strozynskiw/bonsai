@@ -250,8 +250,7 @@ fn quote(out: &mut String, text: &str) {
 
 /// A fenced block whose fence is longer than any backtick run inside it.
 pub(super) fn fenced(out: &mut String, info: &str, text: &str) {
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
+    let fence = crate::util::format::markdown_fence(text);
     out.push_str(&format!("{fence}{info}\n{}\n{fence}\n", text.trim_end()));
 }
 

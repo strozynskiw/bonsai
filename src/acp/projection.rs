@@ -429,12 +429,8 @@ fn fence(text: &str) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
-    let ticks = "`".repeat(3.max(longest_backtick_run(text) + 1));
+    let ticks = crate::util::format::markdown_fence(text);
     format!("{ticks}\n{}\n{ticks}", text.trim_end_matches('\n'))
-}
-
-fn longest_backtick_run(text: &str) -> usize {
-    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
 fn plan(todos: &[crate::todo::TodoItem]) -> Plan {
