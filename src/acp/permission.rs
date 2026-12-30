@@ -7,8 +7,8 @@
 //! option, a cancelled request, a transport failure — is a denial.
 
 use agent_client_protocol::v1::schema::{
-    PermissionOption, PermissionOptionKind, RequestPermissionOutcome, ToolCallStatus,
-    ToolCallUpdateFields, ToolKind,
+    ContentBlock, PermissionOption, PermissionOptionKind, RequestPermissionOutcome, TextContent,
+    ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind,
 };
 
 use crate::interaction::{
@@ -169,10 +169,31 @@ pub(crate) fn describe(request: &InteractionRequest) -> ToolCallUpdateFields {
             ToolKind::Execute,
         ),
     };
-    ToolCallUpdateFields::new()
+    let fields = ToolCallUpdateFields::new()
         .title(title)
         .kind(kind)
-        .status(ToolCallStatus::Pending)
+        .status(ToolCallStatus::Pending);
+    // Keep the action (including any diff) intact. The caller is display
+    // context for this request, never part of a command or a choice.
+    let origin = match request {
+        InteractionRequest::Permission { origin, .. }
+        | InteractionRequest::SandboxEscalation { origin, .. }
+        | InteractionRequest::WebDomain { origin, .. }
+        | InteractionRequest::Question { origin, .. } => origin,
+        InteractionRequest::ExtensionTool { .. } | InteractionRequest::HookTrust { .. } => {
+            return fields;
+        }
+    };
+    let Some(origin) = origin else { return fields };
+    let plain = crate::util::ansi::strip_terminal_controls(origin);
+    let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return fields;
+    }
+    let label = format!("Requested by {}", crate::redact::redact(&line));
+    fields.content(vec![ToolCallContent::from(ContentBlock::Text(
+        TextContent::new(label),
+    ))])
 }
 
 /// Translate the client's answer. Fails closed.
@@ -290,6 +311,73 @@ mod tests {
                 action_preview: "cargo fmt".into(),
             },
         ]
+    }
+
+    #[test]
+    fn permission_origin_is_separate_from_the_action_and_choices() {
+        use agent_client_protocol::v1::schema::{ToolCallId, ToolCallUpdate};
+        use serde_json::json;
+
+        let card = |request: &InteractionRequest| {
+            serde_json::to_value(ToolCallUpdate::new(
+                ToolCallId::new("call-1"),
+                describe(request),
+            ))
+            .unwrap()
+        };
+        let file = InteractionRequest::Permission {
+            scope: ApprovalScope::Files,
+            request_id: 7,
+            command: "write: \"report.txt\" [workspace-write]\n\n[Diff preview] +1 -0\n+ok".into(),
+            origin: None,
+        };
+        for mut request in all_requests().into_iter().chain([file]) {
+            let mut expected = card(&request);
+            assert!(expected.get("content").is_none());
+            let choices = serde_json::to_value(options(&request)).unwrap();
+            let origin = match &mut request {
+                InteractionRequest::Permission { origin, .. }
+                | InteractionRequest::SandboxEscalation { origin, .. }
+                | InteractionRequest::WebDomain { origin, .. }
+                | InteractionRequest::Question { origin, .. } => origin,
+                InteractionRequest::ExtensionTool { .. } | InteractionRequest::HookTrust { .. } => {
+                    continue;
+                }
+            };
+            *origin = Some("task 'parse', subagent batch (sub-1)".into());
+            expected["content"] = json!([{
+                "type": "content",
+                "content": {
+                    "type": "text",
+                    "text": "Requested by task 'parse', subagent batch (sub-1)"
+                }
+            }]);
+            assert_eq!(card(&request), expected);
+            assert_eq!(serde_json::to_value(options(&request)).unwrap(), choices);
+        }
+    }
+
+    #[test]
+    fn permission_origin_is_one_line_even_when_the_command_is_not() {
+        let request = InteractionRequest::Permission {
+            request_id: 8,
+            command: "first\nsecond".into(),
+            scope: ApprovalScope::Once,
+            origin: Some("\x1b[31mworker\x1b[0m\n\t(batch)".into()),
+        };
+        let fields = serde_json::to_value(describe(&request)).unwrap();
+        assert_eq!(fields["title"], "first\nsecond");
+        assert_eq!(
+            fields["content"][0]["content"]["text"],
+            "Requested by worker (batch)"
+        );
+        let blank = InteractionRequest::Permission {
+            request_id: 9,
+            command: "print".into(),
+            scope: ApprovalScope::Once,
+            origin: Some("\x1b[0m \t\n".into()),
+        };
+        assert!(describe(&blank).content.is_none());
     }
 
     fn select(id: &str) -> RequestPermissionOutcome {

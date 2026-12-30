@@ -189,6 +189,11 @@ a denial.
 | Single-select question | one `choice_<n>` per option (allow_once), plus `reject` | The chosen option, or no answer. |
 | Multi-select question, or one that asks for text | not sent | Declined by bonsai. ACP v1 has no prompt for them. |
 
+When a request has an origin, Bonsai identifies the caller in a separate
+`toolCall.content` text block. Editors can show this beside the action, for
+example `Requested by task 'parse', subagent batch (sub-1)`. The title still
+carries the full action. The label does not change the scope of any choice.
+
 No ACP answer writes a persistent project rule (`allow for project` or `never for
 project`). Those stay TUI-only. A prompt attaches to the tool call that raised it
 (`edit: path [workspace-write]` to its edit call, shell prompts to the latest shell
