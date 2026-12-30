@@ -29,7 +29,10 @@ E2E_NAME="?"
 E2E_EVIDENCE_SEQUENCE=0
 E2E_LAUNCH_SEQUENCE=0
 
-tx() { "$TMUX_BIN" -L "$E2E_SOCK" "$@"; }
+tx() {
+  [[ -n "${E2E_SOCK:-}" ]] || return 1
+  "$TMUX_BIN" -S "$E2E_SOCK" "$@"
+}
 
 # ---- lifecycle ------------------------------------------------------------
 
@@ -37,7 +40,7 @@ tx() { "$TMUX_BIN" -L "$E2E_SOCK" "$@"; }
 e2e_begin() {
   E2E_NAME="$1"
   E2E_FAIL=0
-  E2E_HOME="$(mktemp -d)"
+  E2E_HOME="$(mktemp -d)" || exit 1
   chmod 700 "$E2E_HOME"
   E2E_BONSAI_HOME="$E2E_HOME/bonsai"
   local evidence_root="${E2E_RUN_EVIDENCE_ROOT:-$E2E_REPO_ROOT/target/tui-verification/e2e}"
@@ -46,7 +49,7 @@ e2e_begin() {
   printf '%s\n' "$E2E_NAME" > "$E2E_EVIDENCE/case.txt"
   E2E_EVIDENCE_SEQUENCE=0
   E2E_LAUNCH_SEQUENCE=0
-  E2E_SOCK="bonsai-e2e-$$"
+  E2E_SOCK=""
   trap e2e_cleanup EXIT
   printf '\n=== %s ===\n' "$E2E_NAME"
 }
@@ -112,11 +115,22 @@ tui_start() {
   for argument in "${launch_args[@]}"; do
     printf -v command '%s %q' "$command" "$argument"
   done
-  tx kill-server 2>/dev/null || true
+  # A previous server may still be shutting down. Each launch owns a
+  # fresh socket under the case's private directory, even on restart.
+  if [[ -n "$E2E_SOCK" ]]; then tx kill-server 2>/dev/null || true; fi
+  E2E_SOCK="$E2E_HOME/tx.$E2E_LAUNCH_SEQUENCE"
   # Launch verifier.sh as the tmux session command, not via the pane's login
   # shell: an interactive login shell (zsh + oh-my-zsh update nag, slow rc)
   # can eat the first sent key or stall on a prompt, mangling the launch.
-  tx new-session -d -s "$E2E_SESSION" -x "$cols" -y "$rows" "$command"
+  local launch_output launch_status=0
+  launch_output=$(tx new-session -d -s "$E2E_SESSION" -x "$cols" -y "$rows" "$command" 2>&1) || launch_status=$?
+  if (( launch_status )); then
+    printf '  ❌ tmux new-session failed (exit %d) for %s\n%s\n' \
+      "$launch_status" "$launch_evidence" "$launch_output" | tee "$launch_evidence/tmux.log" >&2
+    E2E_FAIL=$((E2E_FAIL + 1))
+    return 1
+  fi
+  if [[ -n "$launch_output" ]]; then printf '%s\n' "$launch_output" >&2; fi
   # A pristine state root opens onboarding. Surface tests exercise the chat,
   # so take its documented "later" path instead of seeding private state.
   if wait_for "Welcome to Bonsai|$ready" "$E2E_STARTUP_WAIT"; then

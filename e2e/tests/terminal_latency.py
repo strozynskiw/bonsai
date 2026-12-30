@@ -18,7 +18,7 @@ fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
 
 
 def tm(command, *args):
-    return subprocess.check_output([tmux, "-L", socket, command, "-t", session, *args])
+    return subprocess.check_output([tmux, "-S", socket, command, "-t", session, *args])
 
 
 def read(timeout):

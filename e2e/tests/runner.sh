@@ -12,7 +12,16 @@ cp e2e/{run,lock,verifier,lib}.sh "$work/e2e/"
 cp scripts/quick-test.sh "$work/scripts/"
 cd "$work"
 export work PATH="$work/bin:$PATH"
-touch bin/tmux
+cat > bin/tmux <<'TMUX'
+#!/usr/bin/env bash
+set -eu
+echo "$3" >> tmux.calls
+[[ "$1" == -S && "$2" == "$E2E_HOME/"* ]] || touch unsafe-socket
+if [[ "$3" == new-session && "$phase" == launch ]]; then
+  echo "server exited unexpectedly" >&2
+  exit 42
+fi
+TMUX
 export HOME="$work/parent" BONSAI_HOME="$work/parent-state"
 mkdir "$HOME" "$BONSAI_HOME"
 echo sentinel > "$BONSAI_HOME/bonsai.db"
@@ -99,6 +108,37 @@ test ! -s events
 grep -qF 'e2e summary: 2 passed, 0 failed' output
 test "$(cat cargo.log)" = build
 
+# A failed tmux launch must never poll a pane, retry, or masquerade as
+# a successful launch whose chat screen did not render.
+(
+  source e2e/lib.sh
+  E2E_RUN_EVIDENCE_ROOT="$work/launches"
+  e2e_begin "tmux launch"
+  export E2E_HOME phase
+  wait_for() { echo poll >> tmux.calls; [[ "$phase" == ready ]]; }
+
+  phase=launch
+  if tui_start > launch.log 2>&1; then exit 1; fi
+  if [[ "$(cat tmux.calls)" != new-session ]]; then
+    cat launch.log tmux.calls
+    exit 1
+  fi
+  test "$E2E_FAIL" -eq 1
+  grep -qF 'tmux new-session failed (exit 42)' launch.log
+  grep -qF 'server exited unexpectedly' launch.log
+  grep -qF 'server exited unexpectedly' "$E2E_EVIDENCE/launches/0001/tmux.log"
+
+  phase=waiting
+  if tui_start > startup.log 2>&1; then exit 1; fi
+  test "$E2E_FAIL" -eq 2
+  grep -qF 'never rendered' startup.log
+  previous="$E2E_SOCK"
+  phase=ready
+  tui_start
+  test "$E2E_SOCK" != "$previous"
+  test ! -e unsafe-socket
+)
+
 # Run a real case against a terminal that has settled but is still shutting
 # down. Only a second liveness check lets the simulated verifier release its
 # locks. Screen captures and elapsed time cannot advance the handshake.
@@ -107,6 +147,7 @@ source "$E2E_LIB_DIR/lock.sh"
 python3() { echo 'http://127.0.0.1:9/v1' > "$2"; : > "$3"; }
 tui_start() {
   E2E_LAUNCH_SEQUENCE=1
+  E2E_SOCK="$E2E_HOME/mock"
   shard_lock="$E2E_RUN_EVIDENCE_ROOT.verifier-retention-lock"
   launch_lock="$E2E_EVIDENCE/launches/0001.verifier-lock"
   mkdir -p "$E2E_EVIDENCE/launches"
