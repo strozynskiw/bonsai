@@ -7,7 +7,7 @@ pub(super) fn render_transcript_item(
     item: &TranscriptItem,
     width: usize,
     options: TranscriptRenderOptions<'_>,
-    tool_starts: &mut Vec<usize>,
+    tool_starts: &mut Vec<(usize, usize)>,
 ) -> Vec<Line<'static>> {
     if item.is_suppressed() {
         return Vec::new();
@@ -455,7 +455,7 @@ fn render_linear_transcript_item(
     item: &TranscriptItem,
     width: usize,
     options: TranscriptRenderOptions<'_>,
-    tool_starts: &mut Vec<usize>,
+    tool_starts: &mut Vec<(usize, usize)>,
 ) -> Vec<Line<'static>> {
     match item {
         TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
@@ -493,8 +493,8 @@ fn render_linear_transcript_item(
         TranscriptItem::ToolActivity(activity) => render_linear_tool(activity, width, options),
         TranscriptItem::ExecutionGroup(group) => {
             let mut lines = Vec::new();
-            for activity in &group.tools {
-                tool_starts.push(lines.len());
+            for (index, activity) in group.tools.iter().enumerate() {
+                tool_starts.push((index, lines.len()));
                 lines.extend(render_linear_tool(activity, width, options));
             }
             lines

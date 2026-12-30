@@ -181,6 +181,15 @@ shows the recorded time for the commands it contains when available.
 
 ### Terminal output
 
+Chat names actions such as **Search** and **Edit**. Open details for the
+exact tool name and retained command output. If Bonsai saved a longer
+capture, the terminal card shows its project-relative file path.
+Question cards stay visible between folded tool calls. Their result shows
+the recorded choice, cancellation or timeout. When a question was asked
+separately, chat identifies it as such. A live answer receipt confirms
+the browser submitted the answer. Deferred replies do not yet have a
+saved delivery receipt.
+
 File searches stay in the normal flow of chat. Expand a search result to
 see where the content came from and whether it is untrusted.
 

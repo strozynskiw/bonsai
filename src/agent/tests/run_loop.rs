@@ -5018,6 +5018,99 @@ async fn self_review_parent_cancellation_reconciles_interrupted_terminal_state()
 }
 
 #[tokio::test]
+async fn deferred_question_wait_is_transient() {
+    use crate::interaction::{
+        InteractionAnswer, InteractionOutcome, InteractionRequest, InteractionService,
+    };
+
+    struct WaitingSink(mpsc::UnboundedSender<(bool, String)>);
+
+    impl OutputSink for WaitingSink {
+        fn status(&self, text: &str) {
+            if text.starts_with("Waiting for ") {
+                let _ = self.0.send((false, text.to_owned()));
+            }
+        }
+
+        fn transient_status(&self, text: &str) {
+            if text.starts_with("Waiting for ") {
+                let _ = self.0.send((true, text.to_owned()));
+            }
+        }
+    }
+
+    let fixture = TestFixture::new();
+    let (interaction, mut prompts) = InteractionService::new();
+    let interaction = Arc::new(interaction);
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(crate::tool::question::QuestionTool::new(
+        interaction.clone(),
+    )));
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "question",
+                "question",
+                r#"{"question":"Which format?","options":[{"label":"CSV"},{"label":"JSON"}],"wait_for_answer":false}"#,
+            )],
+            terminal: crate::provider::StreamTerminal::Completed(
+                crate::provider::FinishReason::Stop,
+            ),
+            ..Default::default()
+        }),
+        finished_response("I will wait for your choice."),
+        finished_response("The chosen format is CSV."),
+    ]);
+    let requests = provider.requests();
+    let mut agent = Agent::builder(
+        Box::new(provider),
+        Arc::new(tools),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .interaction(interaction.clone())
+    .build()
+    .unwrap();
+    let (events, mut waiting) = mpsc::unbounded_channel();
+    let run = agent.run(
+        "Ask me which format to use.",
+        CancellationToken::new(),
+        Arc::new(WaitingSink(events)),
+    );
+    let answer = async {
+        let Some(InteractionRequest::Question { request_id, .. }) = prompts.recv().await else {
+            panic!("expected a deferred question");
+        };
+        let status = waiting
+            .recv()
+            .await
+            .expect("expected progress while waiting");
+        interaction
+            .respond(
+                request_id,
+                InteractionOutcome::Question(Some(InteractionAnswer::Choices(vec![0]))),
+            )
+            .await
+            .unwrap();
+        status
+    };
+    let (result, (transient, status)) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, answer) })
+            .await
+            .expect("the answer should resume the model");
+    assert!(matches!(result.unwrap(), AgentRunResult::Completed(_)));
+    assert!(
+        transient,
+        "waiting must not add transcript status: {status}"
+    );
+    assert_eq!(status, "Waiting for your answers.");
+    let requests = requests.lock().await;
+    let next_turn = serde_json::to_string(requests.last().unwrap()).unwrap();
+    assert!(next_turn.contains("Selected: CSV"));
+}
+
+#[tokio::test]
 async fn self_review_ask_prompt_is_cancellation_aware() {
     let fixture = TestFixture::new();
     let root = &fixture.project_root;
@@ -8049,4 +8142,200 @@ async fn a_restored_session_enforces_the_remaining_compute_budget() {
         }),
         "the remainder, not the full limit, is what the run had left"
     );
+}
+#[derive(Clone, Copy)]
+enum QuestionReceiptFinish {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+async fn deferred_question_history_case(finish: QuestionReceiptFinish) {
+    use crate::interaction::{
+        InteractionAnswer, InteractionOutcome, InteractionRequest, InteractionService,
+    };
+
+    struct ReceiptSink {
+        recorder: Arc<crate::runtime::transcript::TranscriptRecorder>,
+        waiting: mpsc::UnboundedSender<()>,
+        cancel: Option<CancellationToken>,
+    }
+    impl OutputSink for ReceiptSink {
+        fn status(&self, text: &str) {
+            self.recorder.notice(text);
+            if text.starts_with("Answer received\n")
+                && let Some(cancel) = &self.cancel
+            {
+                cancel.cancel();
+            }
+        }
+        fn transient_status(&self, text: &str) {
+            if text == "Waiting for your answers." {
+                let _ = self.waiting.send(());
+            }
+        }
+    }
+
+    let fixture = TestFixture::new();
+    let (interaction, mut prompts) = InteractionService::new();
+    let interaction = Arc::new(interaction);
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(crate::tool::question::QuestionTool::new(
+        interaction.clone(),
+    )));
+    let last = match finish {
+        QuestionReceiptFinish::Failed => {
+            Err(ProviderFailure::http(400, "fixture request failed", None))
+        }
+        _ => finished_response("Use CSV."),
+    };
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "receipt-question",
+                "question",
+                r#"{"question":"Which format?","options":[{"label":"CSV"},{"label":"JSON"}],"wait_for_answer":false}"#,
+            )],
+            terminal: crate::provider::StreamTerminal::Completed(
+                crate::provider::FinishReason::Stop,
+            ),
+            ..Default::default()
+        }),
+        finished_response("Waiting for the choice."),
+        last,
+    ]);
+    let requests = provider.requests();
+    let mut agent = Agent::builder(
+        Box::new(provider),
+        Arc::new(tools),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .interaction(interaction.clone())
+    .build()
+    .unwrap();
+    let cancellation = CancellationToken::new();
+    let recorder = Arc::new(crate::runtime::transcript::TranscriptRecorder::default());
+    let (waiting, mut waiting_rx) = mpsc::unbounded_channel();
+    let sink = Arc::new(ReceiptSink {
+        recorder: recorder.clone(),
+        waiting,
+        cancel: matches!(finish, QuestionReceiptFinish::Cancelled).then(|| cancellation.clone()),
+    });
+    let run = agent.run("Ask which format to use.", cancellation, sink);
+    let answer = async {
+        let Some(InteractionRequest::Question { request_id, .. }) = prompts.recv().await else {
+            panic!("expected a deferred question");
+        };
+        waiting_rx.recv().await.unwrap();
+        interaction
+            .respond(
+                request_id,
+                InteractionOutcome::Question(Some(InteractionAnswer::Choices(vec![0]))),
+            )
+            .await
+            .unwrap();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, answer) })
+            .await
+            .expect("question answer should reach its safe boundary");
+    match finish {
+        QuestionReceiptFinish::Completed => {
+            assert!(matches!(result.unwrap(), AgentRunResult::Completed(_)))
+        }
+        QuestionReceiptFinish::Failed => assert!(result.is_err()),
+        QuestionReceiptFinish::Cancelled => {
+            assert!(matches!(result.unwrap(), AgentRunResult::Interrupted(_)))
+        }
+    }
+    let requests = requests.lock().await;
+    assert_eq!(
+        requests.len(),
+        if matches!(finish, QuestionReceiptFinish::Cancelled) {
+            2
+        } else {
+            3
+        }
+    );
+    let rows = recorder.snapshot();
+    let receipts = rows
+        .iter()
+        .filter_map(|row| match row {
+            crate::protocol::TranscriptItem::CommandOutput { text, .. }
+                if text.starts_with("Answer received\n") =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(receipts, ["Answer received\nWhich format?\nSelected: CSV"]);
+    assert!(!receipts[0].contains("delivered"));
+    if !matches!(finish, QuestionReceiptFinish::Cancelled) {
+        assert!(
+            serde_json::to_string(requests.last().unwrap())
+                .unwrap()
+                .contains("Selected: CSV")
+        );
+    }
+    drop(requests);
+
+    // Exercise the same existing transcript rows used by a saved-session
+    // browser reload and by CLI, TUI and HTTP export.
+    let database = crate::storage::test_utils::TestStorage::new().await;
+    let session = database.start_session().await;
+    database
+        .storage
+        .replace_transcript_snapshot(session, &rows)
+        .await
+        .unwrap();
+    let saved = database
+        .storage
+        .load_session_snapshot(session)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&saved.transcript).unwrap(),
+        serde_json::to_value(&rows).unwrap()
+    );
+    let wire = saved
+        .transcript
+        .iter()
+        .map(crate::server::contract::transcript_item)
+        .collect::<Vec<_>>();
+    assert!(
+        serde_json::to_string(&wire)
+            .unwrap()
+            .contains("Selected: CSV")
+    );
+    let exported = crate::session_export::export_session(
+        &database.storage,
+        session,
+        crate::session_export::ExportOptions::local(
+            crate::session_export::ExportFormat::Markdown,
+            crate::session_export::ReasoningInclusion::Omit,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(exported.contains("Which format?"));
+    assert!(exported.contains("Selected: CSV"));
+}
+
+#[tokio::test]
+async fn deferred_question_receipt_survives_completed_session_history() {
+    deferred_question_history_case(QuestionReceiptFinish::Completed).await;
+}
+
+#[tokio::test]
+async fn deferred_question_receipt_survives_provider_failure_after_drain() {
+    deferred_question_history_case(QuestionReceiptFinish::Failed).await;
+}
+
+#[tokio::test]
+async fn deferred_question_receipt_survives_cancellation_after_drain() {
+    deferred_question_history_case(QuestionReceiptFinish::Cancelled).await;
 }

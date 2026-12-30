@@ -1,3 +1,7 @@
+mod question_result;
+
+pub(crate) use question_result::{CompletedQuestion, QuestionAnswerSource, QuestionIdentity};
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -435,7 +439,7 @@ pub struct InteractionService {
 #[derive(Default)]
 struct QuestionResults {
     active: usize,
-    completed: Vec<String>,
+    completed: Vec<CompletedQuestion>,
 }
 
 struct InteractionWait {
@@ -707,35 +711,55 @@ impl InteractionService {
         if self.noninteractive {
             return Err(InteractionStatus::Noninteractive);
         }
+        let conversation = self.conversation_revision();
         self.question_results.lock().await.active += 1;
         let service = self.clone();
         let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
             let mut id = 0;
+            let mut question = String::new();
             let outcome = service
                 .request_inner(
                     |request_id| {
                         id = request_id;
                         let _ = tx.send(request_id);
-                        build(request_id)
+                        let request = build(request_id);
+                        if let InteractionRequest::Question { prompt, .. } = &request {
+                            question = prompt.clone();
+                        }
+                        request
                     },
                     None,
                     timeout_seconds.map(|seconds| (Duration::from_secs(seconds), recommended)),
                     false,
                 )
                 .await;
-            let text = format!("Question #{id}: {}", render(outcome));
+            let source = QuestionAnswerSource::of(&outcome);
+            let result = CompletedQuestion {
+                identity: QuestionIdentity {
+                    conversation,
+                    request: id,
+                },
+                question,
+                answer: render(outcome),
+                source,
+            };
             let mut results = service.question_results.lock().await;
             results.active = results.active.saturating_sub(1);
-            results.completed.push(text);
+            results.completed.push(result);
             drop(results);
             service.question_changed.notify_one();
         });
         rx.await.map_err(|_| InteractionStatus::Cancelled)
     }
 
-    pub(crate) async fn take_question_results(&self) -> Vec<String> {
-        std::mem::take(&mut self.question_results.lock().await.completed)
+    pub(crate) async fn take_question_results(&self) -> Vec<CompletedQuestion> {
+        let mut results = self.question_results.lock().await;
+        let conversation = self.conversation_revision();
+        std::mem::take(&mut results.completed)
+            .into_iter()
+            .filter(|result| result.identity.conversation == conversation)
+            .collect()
     }
 
     pub(crate) async fn has_question_work(&self) -> bool {
@@ -746,14 +770,18 @@ impl InteractionService {
     pub(crate) async fn wait_question_results(
         &self,
         cancellation: &CancellationToken,
-    ) -> Vec<String> {
+    ) -> Vec<CompletedQuestion> {
         let mut wait = None;
         loop {
             let changed = self.question_changed.notified();
             {
                 let mut results = self.question_results.lock().await;
                 if !results.completed.is_empty() || results.active == 0 {
-                    return std::mem::take(&mut results.completed);
+                    let conversation = self.conversation_revision();
+                    return std::mem::take(&mut results.completed)
+                        .into_iter()
+                        .filter(|result| result.identity.conversation == conversation)
+                        .collect();
                 }
             }
             if wait.is_none() {
@@ -1029,6 +1057,93 @@ mod tests {
         let _ = service
             .wait_question_results(&CancellationToken::new())
             .await;
+    }
+
+    #[tokio::test]
+    async fn completed_question_identity_is_single_use_and_does_not_cross_conversations() {
+        let (service, mut prompts) = InteractionService::new();
+        let id = service
+            .spawn_question(
+                |request_id| InteractionRequest::Question {
+                    request_id,
+                    prompt: "Which format?".into(),
+                    header: None,
+                    options: vec![
+                        QuestionOption::new("CSV", ""),
+                        QuestionOption::new("JSON", ""),
+                    ],
+                    multiple: false,
+                    allow_custom: false,
+                    origin: None,
+                },
+                None,
+                0,
+                |_| "Selected: CSV".into(),
+            )
+            .await
+            .unwrap();
+        let _ = prompts.recv().await.unwrap();
+        service
+            .respond(
+                id,
+                InteractionOutcome::Question(Some(InteractionAnswer::Choices(vec![0]))),
+            )
+            .await
+            .unwrap();
+        let results = service
+            .wait_question_results(&CancellationToken::new())
+            .await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].identity.request, id);
+        assert_eq!(
+            results[0].identity.conversation,
+            service.conversation_revision()
+        );
+        assert_eq!(results[0].question, "Which format?");
+        assert_eq!(results[0].answer, "Selected: CSV");
+        assert!(service.take_question_results().await.is_empty());
+        assert!(
+            service
+                .respond(id, InteractionOutcome::Question(None))
+                .await
+                .is_err()
+        );
+
+        let old = service
+            .spawn_question(
+                |request_id| InteractionRequest::Question {
+                    request_id,
+                    prompt: "Old question".into(),
+                    header: None,
+                    options: vec![
+                        QuestionOption::new("CSV", ""),
+                        QuestionOption::new("JSON", ""),
+                    ],
+                    multiple: false,
+                    allow_custom: false,
+                    origin: None,
+                },
+                None,
+                0,
+                |_| "Old answer".into(),
+            )
+            .await
+            .unwrap();
+        let _ = prompts.recv().await.unwrap();
+        service
+            .respond(
+                old,
+                InteractionOutcome::Question(Some(InteractionAnswer::Choices(vec![0]))),
+            )
+            .await
+            .unwrap();
+        service.clear_session_rules();
+        assert!(
+            service
+                .wait_question_results(&CancellationToken::new())
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]

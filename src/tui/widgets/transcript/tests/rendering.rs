@@ -461,7 +461,7 @@ fn tool_card_summarizes_question_options_without_raw_json() {
         .map(|s| s.content.as_ref())
         .collect();
 
-    assert!(text.contains("question (4 options)"), "got: {text}");
+    assert!(text.contains("Question (4 options)"), "got: {text}");
     assert!(
         text.contains("Which implementation path should I take?"),
         "got: {text}"
@@ -513,7 +513,7 @@ fn answered_question_row_records_the_choice() {
     let pending = row(
         "Question #3 pending. Continue independent work; the response will be delivered automatically.",
     );
-    assert!(pending.contains("→ pending"), "{pending}");
+    assert!(pending.contains("→ asked separately"), "{pending}");
 }
 
 #[test]
@@ -826,7 +826,7 @@ fn screen_reader_mode_uses_linear_labels_and_expands_tool_groups() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("Tool read (done): file_path=src/main.rs"),
+        rendered.contains("Tool Read (done): file_path=src/main.rs"),
         "{rendered}"
     );
     if let TranscriptItem::ExecutionGroup(group) = &mut app.transcript[1] {

@@ -114,9 +114,9 @@ struct ItemLayout {
     key: Option<ItemKey>,
     /// Rendered lines while the item is resident; empty once evicted.
     lines: Vec<Line<'static>>,
-    /// Local row offsets for unfolded calls, shared by mouse and focus.
+    /// Original call indices and local row offsets for visible calls.
     /// Keep these with the row count when the rendered text is evicted.
-    tool_starts: Box<[usize]>,
+    tool_starts: Box<[(usize, usize)]>,
     /// Post-wrap row count, kept across eviction so the row map stays exact.
     rows: usize,
     /// Whether `lines` holds the rendering for `key`. An evicted item keeps its
@@ -343,10 +343,11 @@ impl TranscriptLayoutCache {
     ) -> Option<(usize, usize, Option<usize>)> {
         self.with(app, width, |state| {
             let (index, offset) = state.locate(row)?;
-            let tool = state.items[index]
-                .tool_starts
-                .partition_point(|&start| start <= offset)
-                .checked_sub(1);
+            let starts = &state.items[index].tool_starts;
+            let tool = starts
+                .partition_point(|&(_, start)| start <= offset)
+                .checked_sub(1)
+                .map(|row| starts[row].0);
             Some((index, offset, tool))
         })
     }
@@ -363,13 +364,15 @@ impl TranscriptLayoutCache {
             let end = *state.row_offsets.get(item_index + 1)?;
             let entry = &state.items[item_index];
             if let Some(selected) = entry.key?.group_tool_selected
-                && let Some(&offset) = entry.tool_starts.get(selected)
+                && let Ok(row) = entry
+                    .tool_starts
+                    .binary_search_by_key(&selected, |&(index, _)| index)
             {
+                let offset = entry.tool_starts[row].1;
                 let next = entry
                     .tool_starts
-                    .get(selected + 1)
-                    .copied()
-                    .unwrap_or(entry.rows);
+                    .get(row + 1)
+                    .map_or(entry.rows, |&(_, start)| start);
                 return Some((start + offset, start + next));
             }
             Some((start, end))

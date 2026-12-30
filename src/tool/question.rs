@@ -122,7 +122,6 @@ impl QuestionTool {
         };
         let multi = args.multi_select;
         let origin = origin.map(str::to_string);
-        let question_text = prompt.clone();
         let build = move |id| crate::interaction::InteractionRequest::Question {
             request_id: id,
             prompt,
@@ -135,14 +134,16 @@ impl QuestionTool {
         if !wait_for_answer {
             let id = self
                 .interaction
-                .spawn_question(build, timeout, recommended, move |outcome| {
-                    let answer = match render_answer(outcome, &option_labels) {
+                .spawn_question(
+                    build,
+                    timeout,
+                    recommended,
+                    move |outcome| match render_answer(outcome, &option_labels) {
                         Ok(ToolOutput::Text(text)) => text,
                         Ok(_) => String::new(),
                         Err(error) => error.to_string(),
-                    };
-                    format!("{question_text}\n{answer}")
-                })
+                    },
+                )
                 .await
                 .or_else(|status| render_answer(Err(status), &[]).map(|_| 0))?;
             return Ok(ToolOutput::Text(format!(
@@ -404,7 +405,7 @@ mod tests {
             .wait_question_results(&tokio_util::sync::CancellationToken::new())
             .await;
         assert_eq!(results.len(), 1);
-        assert!(results[0].contains("recommended option: B"));
+        assert!(results[0].harness_note().contains("recommended option: B"));
         assert!(!service.is_pending(request_id).await);
         assert!(service.take_question_results().await.is_empty());
         assert!(
@@ -454,8 +455,8 @@ mod tests {
             let results = service
                 .wait_question_results(&tokio_util::sync::CancellationToken::new())
                 .await;
-            assert!(results[0].ends_with(expected));
-            assert!(!results[0].contains("timed out"));
+            assert!(results[0].harness_note().ends_with(expected));
+            assert!(!results[0].harness_note().contains("timed out"));
             assert!(service.pending_questions().await.is_empty());
         }
     }
@@ -517,7 +518,10 @@ mod tests {
         let results = service
             .wait_question_results(&tokio_util::sync::CancellationToken::new())
             .await;
-        assert!(results[0].contains("recommended option: B"), "{results:?}");
+        assert!(
+            results[0].harness_note().contains("recommended option: B"),
+            "{results:?}"
+        );
     }
 
     #[tokio::test]

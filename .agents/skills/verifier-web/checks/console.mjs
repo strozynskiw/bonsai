@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { answeredLine, previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTarget, renderTool, renderTranscript, waitsFor } = await import(`${dir}/view.js`);
+const { answeredLine, groupActivity, previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTarget, renderTool, renderTranscript, waitsFor } = await import(`${dir}/view.js`);
 const { PromptResponses, entryKey } = await import(`${dir}/responses.js`);
 const { InboxView } = await import(`${dir}/inbox.js`);
 
@@ -904,6 +904,33 @@ for (const ms of [0, 99, 100]) {
 const fastShell = render({kind:'tool',name:'bash',status:'succeeded',execution:{started_at_ms:0,duration_ms:8},timing:{legacy_duration_ms:3808}});
 assert.ok(labels(fastShell.all('span')).includes('8 ms'));
 
+// A readable summary can still identify the exact tool in its detail.
+for (const [name, title] of [['grep', 'Search'], ['edit', 'Edit'], ['discover_tools', 'Find tools']]) {
+  const card = render({kind:'tool', name, status:'succeeded'});
+  assert.equal(card.firstChild.firstChild.textContent, title);
+  assert.equal(card.children[1].textContent, name);
+}
+// A question is never replaced with an opaque count of routine tools.
+{
+  const args = JSON.stringify({question:'Which output format?'});
+  const question = {key:'q', kind:'tool', name:'question', status:'succeeded', args, preview:'Selected: CSV'};
+  const read = {key:'r', kind:'tool', name:'read', status:'succeeded'};
+  assert.deepEqual(groupActivity([read, question]), [read, question]);
+  assert.deepEqual(labels(render(question).firstChild.children), ['Question', 'Which output format?', 'Selected: CSV']);
+  const deferred = render({...question,preview:'Question #3 pending. Continue only with work that does not depend on the answer; it is delivered automatically.'});
+  assert.equal(deferred.firstChild.children[2].textContent, 'Asked separately');
+  assert.doesNotMatch(deferred.className, /\bsucceeded\b/);
+  assert.equal(deferred.all('pre').length, 0, 'model-only guidance stays out of the card');
+  const cancelled = render({...question,status:'failed',preview:'Error: Question prompt cancelled by user'});
+  assert.equal(cancelled.firstChild.children[2].textContent, 'Cancelled');
+  const timedOut = render({...question,preview:'Question timed out. Automatically assumed recommended option: CSV. This was not a user response or permission approval; the user may correct it while work continues.'});
+  assert.equal(timedOut.firstChild.children[2].textContent, 'Timed out');
+  const running = render({...question,status:'running',preview:''});
+  assert.equal(running.firstChild.children[2].textContent, 'Awaiting answer');
+  const resumed = render({...question,preview:'Question #3 pending. Continue only with work that does not depend on the answer; it is delivered automatically.'});
+  assert.ok(!labels(resumed.firstChild.children).some(label => label?.includes('delivered')));
+}
+
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
 assert.deepEqual(labels(command.all('span')), ['Terminal', 'cargo test', 'Done']);
 
@@ -946,12 +973,12 @@ assert.deepEqual(labels(streaming.all('pre')), ['begin\n1\n2\n3\n4']);
     content:{...content,stdout:'<script>inert</script>',stderr:'error',exit_code:null,timed_out:true,
       truncation:{original_bytes:100}}});
   assert.deepEqual(labels(failed.all('pre')), ['<script>inert</script>','error']);
-  assert.ok(labels(failed.all('div')).includes('exit ? · timed out · output truncated'));
+  assert.ok(labels(failed.all('div')).includes('exit ? · timed out · Output shortened'));
   assert.ok(labels(failed.all('span')).includes('1.3 s'));
   const truncated = { ...content, truncation:{path:'log.txt'},
     rendered:'head\n[Command summary]\ncommand: test\nsaved_output: log.txt\nlast_output:\nAll checks finished' };
   const last = render({...log,status:'succeeded',content:truncated});
-  assert.ok(labels(last.all('div')).includes('exit 0 · output truncated\nlog.txt'));
+  assert.ok(labels(last.all('div')).includes('exit 0 · Output shortened\nFull output file: log.txt'));
   assert.equal(last.all('pre').at(-1).textContent, 'All checks finished');
   const more = last.querySelector('.command-overflow');
   more.open = true;

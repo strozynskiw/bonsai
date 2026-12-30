@@ -372,7 +372,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             }
             for result in interaction.take_question_results().await {
                 self.state.policies.draft_review = DraftReviewPolicy::Planner;
-                self.agent.push_harness_note(&result);
+                self.record_question_answer(result);
             }
         }
         if self.cancellation_token.is_cancelled() {
@@ -717,14 +717,20 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         self.apply_completion_verdict(verdict, response, response_id, deferred_sink)
     }
 
+    /// Record the local choice in ordinary history before the next request.
+    /// A later failure or cancellation must not erase the user's visible answer.
+    fn record_question_answer(&mut self, result: crate::interaction::CompletedQuestion) {
+        self.sink.status(&result.history_receipt());
+        self.agent.push_harness_note(&result.harness_note());
+    }
+
     /// Wait for the user's answers to pending questions, or for steering to
     /// arrive first, and feed any answers to the model as harness notes.
     async fn wait_for_pending_questions(
         &mut self,
         interaction: &InteractionService,
     ) -> TurnOutcome {
-        self.sink
-            .status("Waiting for pending questions; /questions opens them.");
+        self.sink.transient_status("Waiting for your answers.");
         let results = tokio::select! {
             results = interaction.wait_question_results(&self.cancellation_token) => results,
             command = async {
@@ -742,7 +748,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             },
         };
         for result in results {
-            self.agent.push_harness_note(&result);
+            self.record_question_answer(result);
         }
         if self.cancellation_token.is_cancelled() {
             TurnOutcome::interrupted()

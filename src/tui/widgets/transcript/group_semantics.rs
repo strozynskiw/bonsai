@@ -6,7 +6,7 @@ use crate::tui::app::{ExecutionGroup, ToolActivity, ToolStatus};
 
 use super::{
     CommandWorkflow, bash_command_from_args, classify_command_workflow, format_command_duration,
-    primary_arg_value, tool_activity_display_name,
+    primary_arg_value,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,14 +150,13 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         {
             // Workflow-aware names ("test", "lint") win; a plain shell call falls
             // back to the program it ran instead of the generic "bash".
-            let name = tool_activity_display_name(activity);
-            if name == "bash" {
+            if let Some(workflow) = classify_command_workflow(&command) {
+                push_unique(&mut command_labels, workflow.label().to_owned());
+            } else {
                 // A chain (`ls && git status`) lists every program it ran.
                 for segment in command_segments(&command) {
                     push_unique(&mut command_labels, command_label(segment));
                 }
-            } else {
-                push_unique(&mut command_labels, name);
             }
         }
     }

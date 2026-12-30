@@ -288,31 +288,24 @@ fn truncate_command_result(rendered: &str, max_chars: usize) -> String {
     if char_count <= max_chars {
         return rendered.to_string();
     }
-    let Some(footer_start) = command_summary_footer_start(rendered) else {
-        return truncate(rendered, max_chars);
-    };
-
+    const NOTICE: &str = "Output shortened. Open tool details for the retained output.";
+    let footer_start = command_summary_footer_start(rendered).unwrap_or(rendered.len());
     let footer = &rendered[footer_start..];
-    let footer_chars = footer.chars().count();
-    if footer_chars >= max_chars {
-        return footer.to_string();
-    }
-
-    let notice = format!("... ({char_count} chars total, command summary preserved below)");
-    let fixed_chars = footer_chars
-        .saturating_add(notice.chars().count())
-        .saturating_add(4);
-    if fixed_chars >= max_chars {
-        return footer.to_string();
-    }
-
-    let preview_chars = max_chars - fixed_chars;
+    let separator = if footer.is_empty() { "" } else { "\n\n" };
+    let fixed_chars = footer.chars().count() + NOTICE.len() + 2 + separator.len();
+    let Some(preview_chars) = max_chars.checked_sub(fixed_chars) else {
+        return if footer.is_empty() {
+            rendered.chars().take(max_chars).collect()
+        } else {
+            footer.to_string()
+        };
+    };
     let preview = rendered[..footer_start]
         .trim_end()
         .chars()
         .take(preview_chars)
         .collect::<String>();
-    format!("{preview}\n\n{notice}\n\n{footer}")
+    format!("{preview}\n\n{NOTICE}{separator}{footer}")
 }
 
 pub(super) const INTERRUPTED_TOOL_MESSAGE: &str = "Error: tool interrupted before completion.";
@@ -760,7 +753,7 @@ mod tests {
 
         let result = sink.result();
         assert!(
-            result.contains("command summary preserved below"),
+            result.contains("Output shortened. Open tool details for the retained output."),
             "large command output should be body-truncated with footer preserved: {result}"
         );
         assert!(

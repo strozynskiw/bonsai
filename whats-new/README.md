@@ -899,3 +899,11 @@ text.
 
 Found a problem? `/bug <what happened>` collects the details in a local file that
 you can read before you share it.
+
+## Keep a deferred question answer in saved chat history (next release)
+
+When a coding agent asks a question while doing independent work, choose an
+option and let it continue. Its **Answer received** history row keeps the
+question and chosen labels. Reopen or export the saved session to check that
+both remain. The receipt confirms the local answer, including when a later
+request fails or is stopped. A timed recommendation is labelled as an assumption.

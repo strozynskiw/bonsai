@@ -190,6 +190,7 @@ list without sending. Trust decisions and structured forms keep their
 original choices.
 
 Questions can remain pending while the agent does independent work.
+Questions and recorded choices remain visible when routine calls are folded.
 **Tab** hides the question so you can type; `/questions` brings it back.
 With a goal, the recommended choice is assumed after 60 seconds unless the
 question declares another timeout; a question [from an MCP server](mcp.md#questions-from-a-server)
@@ -253,6 +254,10 @@ reports, errors, and blue peer-message cards.
   outcomes such as `failed`, `denied`, `interrupted` or `exit 1`.
   The output can cover a different range. Its original line numbers stay
   intact, and `Output 2/5` means the second row of the recorded result.
+- Chat uses readable summaries such as **Search** and **Edit**. Open a tool
+  for its exact name and recorded arguments. If command output is shortened,
+  the result keeps the available lines and names the saved output file when
+  there is one. Opening details does not repeat the command.
 - **Tool details** open on `1 Results`, including recorded changes for edits
   and for shell commands that wrote to the project.
   A recorded task update groups active and pending tasks above completed

@@ -583,6 +583,9 @@ option { background: var(--surface); color: var(--text); }
 .tool-state { margin-left: auto; flex: none; font-size: var(--type-meta); color: var(--meta); }
 .tool.running .tool-state { color: var(--attention); }
 .tool.failed .tool-state { color: var(--error); }
+.tool.question-turn > summary { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 8px; }
+.tool.question-turn > summary .subject { font-family: var(--sans); white-space: normal; overflow-wrap: anywhere; }
+.tool.question-turn > summary .tool-state { grid-column: 3; margin-left: 0; overflow-wrap: anywhere; }
 .tool.command { border-radius: 8px; }
 .tool:is(.command,.running) > summary { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; }
 .tool.command > summary .name { color: var(--terminal); }

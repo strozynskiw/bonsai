@@ -523,6 +523,51 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_group_keeps_the_question_and_answer_clickable() {
+        let now = std::time::Instant::now();
+        let mut question = ToolActivity::new(
+            "question-call".into(),
+            "question".into(),
+            r#"{"question":"Which output format?"}"#.into(),
+            now,
+        );
+        question.status = ToolStatus::Succeeded;
+        question.result = Some("Selected: CSV".into());
+        let group = ExecutionGroup {
+            id: 1,
+            finished_at: Some(now),
+            tools: vec![
+                finished_read_tool("read-call", "src/main.rs", ToolStatus::Succeeded),
+                question,
+                finished_read_tool("read-later", "src/lib.rs", ToolStatus::Succeeded),
+            ],
+        };
+
+        let app = group_app(group, true);
+        for width in [80, 140] {
+            let lines = transcript_lines(&app, width);
+            let question_row = lines
+                .iter()
+                .position(|line| line.to_string().contains("Which output format?"))
+                .expect("the question is visible while the other calls are folded");
+            assert!(lines[question_row].to_string().contains("CSV"));
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.to_string().contains("src/main.rs"))
+            );
+            assert_eq!(
+                group_hit(&app, width, question_row),
+                Some(ExecutionGroupRowHit::Tool {
+                    group_id: 1,
+                    selected_tool: 1,
+                    tool_id: "question-call".into(),
+                }),
+            );
+        }
+    }
+
+    #[test]
     fn large_failed_execution_group_hits_later_failed_row() {
         let group = ExecutionGroup {
             id: 1,

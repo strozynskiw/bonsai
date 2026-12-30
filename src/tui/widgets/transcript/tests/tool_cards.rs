@@ -110,9 +110,9 @@ fn compact_search_shows_query_and_filters_without_leaking_other_arguments() {
         (
             "grep",
             "can_write",
-            r#"grep "can_write" in src · !**/tests/** · rust"#,
+            r#"Search "can_write" in src · !**/tests/** · rust"#,
         ),
-        ("glob", "**/*.rs", r#"glob "**/*.rs" in src"#),
+        ("glob", "**/*.rs", r#"Find files "**/*.rs" in src"#),
     ] {
         let mut tool = ToolActivity::new(
             "search".into(),
@@ -674,7 +674,7 @@ fn execution_group_renders_summary_and_nested_tool_rows() {
         .expect("failed bash tool row should render with command");
     let read_row = rendered
         .iter()
-        .position(|line| line.contains("✓ read") && line.contains("src/main.rs"))
+        .position(|line| line.contains("✓ Read") && line.contains("src/main.rs"))
         .expect("read tool row should render with path");
 
     assert!(
@@ -869,7 +869,7 @@ fn similar_reads_show_distinct_sources_without_changing_their_targets() {
     let lines = transcript_lines(&app, 48);
     let rows = lines
         .iter()
-        .filter(|l| l.to_string().contains("✓ read"))
+        .filter(|l| l.to_string().contains("✓ Read"))
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 2);
     assert!(rows[0].to_string().contains("client/…/permissions.rs"));
@@ -917,7 +917,7 @@ fn large_successful_inspection_folds_until_selected() {
         "group should not hide nested rows behind a more-tools footer: {rendered}"
     );
     assert!(
-        !rendered.contains("✓ read") && rendered.contains("▸"),
+        !rendered.contains("✓ Read") && rendered.contains("▸"),
         "routine calls should fold by default: {rendered}"
     );
 }
@@ -955,7 +955,7 @@ fn serenity_execution_group_collapses_nested_rows_by_default() {
     assert!(rendered.contains("Inspect · 3 tools"), "{rendered}");
     assert!(!rendered.contains("+3 more tools"), "{rendered}");
     assert!(
-        !rendered.contains("✓ read"),
+        !rendered.contains("✓ Read"),
         "collapsed serenity group should hide nested rows: {rendered}"
     );
 }
@@ -996,7 +996,7 @@ fn serenity_expanded_execution_group_shows_nested_rows() {
         "expanded serenity group should not report hidden rows: {rendered}"
     );
     assert!(
-        rendered.matches("✓ read").count() >= 3,
+        rendered.matches("✓ Read").count() >= 3,
         "expanded serenity group should render nested rows: {rendered}"
     );
 }
@@ -1158,7 +1158,7 @@ fn selected_large_execution_group_expands_nested_rows() {
         "expanded group should not report hidden rows: {rendered}"
     );
     assert!(
-        rendered.matches("✓ read").count() >= 8,
+        rendered.matches("✓ Read").count() >= 8,
         "expanded group should render every nested row: {rendered}"
     );
 }
@@ -1203,11 +1203,11 @@ fn large_failed_execution_group_keeps_failed_row_visible() {
         "failed group summary should keep details out of the transcript: {rendered}"
     );
     assert!(
-        rendered.contains("✗ read") && rendered.contains("src/file_5.rs"),
+        rendered.contains("✗ Read") && rendered.contains("src/file_5.rs"),
         "failed nested row should stay visible: {rendered}"
     );
     assert!(
-        rendered.matches("✓ read").count() >= 7,
+        rendered.matches("✓ Read").count() >= 7,
         "successful nested rows should stay visible alongside the failure: {rendered}"
     );
 }
@@ -1254,11 +1254,11 @@ fn execution_group_running_tool_renders_after_existing_rows() {
     let rendered = rendered_text(transcript_lines(&app, 120));
     let read_row = rendered
         .iter()
-        .position(|line| line.contains("✓ read") && line.contains("src/main.rs"))
+        .position(|line| line.contains("✓ Read") && line.contains("src/main.rs"))
         .expect("completed read row should render");
     let bash_row = rendered
         .iter()
-        .position(|line| line.contains("bash") && line.contains("$ sleep 5"))
+        .position(|line| line.contains("Terminal") && line.contains("$ sleep 5"))
         .expect("running bash row should render");
 
     assert!(
@@ -1699,7 +1699,7 @@ fn generic_bash_command_keeps_bash_label() {
 
     let rendered = rendered_text(transcript_lines_for_activity(&activity, 180)).join("\n");
     assert!(
-        rendered.contains("✓ bash") && rendered.contains("$ printf ok"),
+        rendered.contains("✓ Terminal") && rendered.contains("$ printf ok"),
         "generic shell commands should keep the bash label: {rendered}"
     );
     assert!(
@@ -1735,7 +1735,7 @@ fn compound_raw_bash_command_overrides_compact_footer_workflow() {
 
     let rendered = rendered_text(transcript_lines_for_activity(&activity, 220)).join("\n");
     assert!(
-        rendered.contains("✓ bash") && rendered.contains("$ cargo test && cargo fmt"),
+        rendered.contains("✓ Terminal") && rendered.contains("$ cargo test && cargo fmt"),
         "compound raw bash commands should keep the generic bash label: {rendered}"
     );
     assert!(
@@ -2012,7 +2012,7 @@ fn inline_group_selection_highlights_only_selected_nested_tool_row() {
         .expect("summary row should render");
     let selected = lines
         .iter()
-        .find(|line| line_text(line).contains("✓ read"))
+        .find(|line| line_text(line).contains("✓ Read"))
         .expect("selected nested row should render");
     let unselected = lines
         .iter()
@@ -2075,10 +2075,10 @@ fn running_bash_waiting_for_permission_uses_stable_pending_text() {
         )));
 
     let rendered = rendered_text(transcript_lines(&app, 120)).join("\n");
-    assert!(rendered.contains("? bash"), "got: {rendered}");
+    assert!(rendered.contains("? Terminal"), "got: {rendered}");
     assert!(rendered.contains("awaiting permission"), "got: {rendered}");
     assert!(
-        !rendered.contains("⠋ bash"),
+        !rendered.contains("⠋ Terminal"),
         "permission wait should not use animated running spinner: {rendered}"
     );
 }
@@ -2153,7 +2153,7 @@ fn denied_permission_renders_as_failed_tool_row() {
         )));
 
     let rendered = rendered_text(transcript_lines(&app, 120)).join("\n");
-    assert!(rendered.contains("✗ bash"), "got: {rendered}");
+    assert!(rendered.contains("✗ Terminal"), "got: {rendered}");
     assert!(rendered.contains("Permission denied"), "got: {rendered}");
     assert_eq!(rendered.matches("sleep 5").count(), 1);
     assert!(
@@ -2538,4 +2538,20 @@ fn a_file_prompt_marks_only_the_edit_it_names() {
         &edit("src/a.rs"),
         Some("cargo test")
     ));
+}
+
+#[test]
+fn registered_chat_tool_labels_are_readable() {
+    use super::super::tool_card::tool_activity_display_name;
+
+    let now = std::time::Instant::now();
+    for (name, label) in [
+        ("grep", "Search"),
+        ("edit", "Edit"),
+        ("discover_tools", "Find tools"),
+        ("mcp__fixture__grep", "mcp__fixture__grep"),
+    ] {
+        let tool = ToolActivity::new(name.into(), name.into(), "{}".into(), now);
+        assert_eq!(tool_activity_display_name(&tool), label);
+    }
 }

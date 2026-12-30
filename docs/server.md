@@ -623,6 +623,12 @@ and a client-chosen idempotency key (`request_id` of `request-3`).
 Do not echo `origin` in the answer. When `interaction_resolved` arrives,
 remove only the prompt with the matching numeric `request_id`.
 
+Deferred question answers appear as ordinary history when the engine consumes
+its local answer queue. The receipt includes the original question and chosen
+labels, distinguishes a timed recommendation from user input, and is saved and
+exported with the transcript. “Answer received” confirms the local answer, not
+that a later provider request consumed it.
+
 A permission prompt can include `scope`. For `command_family`, display the
 `family` description alongside the command and offer `allow_similar` only
 when advertised. It covers the named variations in this directory and

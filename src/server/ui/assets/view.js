@@ -429,7 +429,7 @@ export function groupActivity(items, fold = false) {
 }
 
 function succeededTool(item) {
-  return item.kind === 'tool' && item.status === 'succeeded' && !taskNotice(item) && routineActivity(item);
+  return item.kind === 'tool' && item.name !== 'question' && item.status === 'succeeded' && !taskNotice(item) && routineActivity(item);
 }
 
 function groupCompleted(items, report, rows, partial) {
@@ -437,7 +437,7 @@ function groupCompleted(items, report, rows, partial) {
   const commands = [];
   let count = 0;
   for (const item of items) {
-    if (!(item.kind === 'reasoning' && !item.streaming || item.name !== 'question' && succeededTool(item))) {
+    if (!(item.kind === 'reasoning' && !item.streaming || succeededTool(item))) {
       rows.push(item);
       continue;
     }
@@ -516,6 +516,12 @@ const TOOL_TITLES = {
   plan_add_phase: 'Plan phase',
   plan_findings: 'Plan findings',
   apply_patch: 'Apply patch',
+  edit: 'Edit',
+  glob: 'Find files',
+  grep: 'Search',
+  question: 'Question',
+  read: 'Read',
+  write: 'Write',
   read_symbol: 'Read symbol',
   read_region: 'Read region',
   project_info: 'Project info',
@@ -768,6 +774,7 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
   if (item.diff) return renderEdit(item, expanded);
   const activity = activityDetails(item);
   if (activity) return renderActivity(item, activity, inspect);
+  if (item.name === 'question') return renderQuestion(item);
   const recorded = item.content?.type === 'command';
   const command = recorded || item.name === 'bash';
   const tasks = taskTool(item);
@@ -809,6 +816,26 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
     if (tasks && item.status === 'succeeded' && taskResults(details, toolArgs(item).todos, text)) return details;
     details.append(el('pre', 'tool-output', text));
   }
+  return details;
+}
+
+function renderQuestion(item) {
+  const output = item.output || item.preview || '';
+  const separate = /^Question #\d+ pending\. /.test(output);
+  let state = TOOL_STATUS[item.status] ?? item.status;
+  if (item.status === 'running') state = 'Awaiting answer';
+  else if (item.status === 'succeeded') {
+    if (separate) state = 'Asked separately';
+    else if (output.startsWith('Selected: ')) state = oneLine(output);
+    else if (output.startsWith('Question timed out. Automatically assumed recommended option: ')) state = 'Timed out';
+  } else if (output === 'Error: Question prompt cancelled by user') state = 'Cancelled';
+
+  const prompt = toolArgs(item).question;
+  const subject = typeof prompt === 'string' ? oneLine(prompt) : '';
+  const style = separate ? 'question-turn' : 'question-turn ' + item.status;
+  const {details} = toolCard(style, item.name, subject, state);
+  if (subject && subject !== prompt) details.append(el('div', 'command-meta', prompt));
+  if (output && !separate) details.append(el('pre', 'tool-output', output));
   return details;
 }
 
@@ -914,7 +941,7 @@ function renderActivity(item, activity, inspect) {
       for (const section of captured.sections ?? []) {
         const block = el('section');
         block.append(el('h4', '', section.label), el('pre', '', section.text));
-        if (section.truncated) block.append(el('p', 'activity-note', 'Output truncated.'));
+        if (section.truncated) block.append(el('p', 'activity-note', 'Output shortened'));
         sections.append(block);
       }
       setNote(!captured.sections?.length ? 'Details unavailable.'
@@ -1009,8 +1036,8 @@ function toolArgs(item) {
 }
 
 function commandMeta({exit_code, timed_out, truncation}) {
-  return ['exit ' + (exit_code ?? '?'), timed_out && 'timed out', truncation && 'output truncated']
-    .filter(Boolean).join(' · ') + (truncation?.path ? '\n' + truncation.path : '');
+  return ['exit ' + (exit_code ?? '?'), timed_out && 'timed out', truncation && 'Output shortened']
+    .filter(Boolean).join(' · ') + (truncation?.path ? '\nFull output file: ' + truncation.path : '');
 }
 
 /** Union of measured command intervals, excluding idle gaps and approval waits.
@@ -1227,7 +1254,7 @@ function renderEdit(item, expanded) {
       const preview = el('details', 'edit-primary');
       preview.open = expanded || item.status !== 'succeeded';
       preview.dataset.path = file.path;
-      preview.append(editHead(file, item.key + ':' + index, card), renderEditPreview(file, item.key, index));
+      preview.append(editHead(file, item.key + ':' + index, card), el('div', 'command-meta mono', item.name), renderEditPreview(file, item.key, index));
       card.append(preview);
       continue;
     }

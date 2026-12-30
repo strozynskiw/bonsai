@@ -253,11 +253,12 @@ async function check() {
         const preview = panel.querySelector('pre.target');
         const buttons = panel.querySelectorAll('.actions > button');
         return preview.clientHeight >= 44 && preview.scrollHeight > preview.clientHeight &&
-          buttons.length === 2 && [...buttons].every(button => {
+          buttons.length === 3 && ['Allow once', 'Deny', 'Deny and explain…'].every(label =>
+            [...buttons].some(button => button.textContent.trim() === label)) && [...buttons].every(button => {
             const box = button.getBoundingClientRect();
             return box.height >= 44 && box.bottom <= panel.getBoundingClientRect().bottom;
           });
-      }), 'Keep the command and both decisions visible at Larger text with Find ' + (find ? 'open' : 'closed'));
+      }), 'Keep the command and every decision visible at Larger text with Find ' + (find ? 'open' : 'closed'));
     }
     await approval.getByRole('button', {name:'Deny', exact:true}).press('Enter');
     await approval.waitFor({state:'hidden'});

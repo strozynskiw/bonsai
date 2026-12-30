@@ -137,7 +137,8 @@ assert.deepEqual(group.firstChild.children.map(n => n.textContent), ['Read 2 fil
 const search = cache.get('c').node;
 assert.equal(search.dataset.trust, 'untrusted');
 assert.equal(search.firstChild.children[1].textContent, '"def " in calc.py');
-assert.equal(search.children[1].textContent, 'source label');
+assert.equal(search.children[1].textContent, 'grep');
+assert.equal(search.children[2].textContent, 'source label');
 assert.equal(search.children.at(-1).textContent, '<script>inert</script>');
 assert.equal(cache.get('d').node.firstChild.children[1].textContent, '"*.py"');
 search.open = true;

@@ -14,7 +14,7 @@ pub(super) fn render_execution_group(
     group: &ExecutionGroup,
     width: usize,
     options: TranscriptRenderOptions<'_>,
-    tool_starts: &mut Vec<usize>,
+    tool_starts: &mut Vec<(usize, usize)>,
 ) -> Vec<Line<'static>> {
     let selected_tool = options
         .active_group_tool_selection
@@ -49,9 +49,9 @@ pub(super) fn render_execution_group(
     }
     let paths = edit_card::Paths::new(&group.tools, options.project_root);
     for index in visible {
-        // The group is either folded or shows every call in original order.
-        debug_assert_eq!(index, tool_starts.len());
-        tool_starts.push(lines.len());
+        // A folded group can show only its questions. Preserve the index
+        // in the original group so a click opens the call it actually hit.
+        tool_starts.push((index, lines.len()));
         let row_selected = selected_tool == Some(index);
         let row_selection = if row_selected {
             ItemSelection::Whole
@@ -326,7 +326,10 @@ pub(super) fn visible_tool_indices(
             }
         });
     if !execution_group_expanded && (serenity_mode || fold) {
-        Vec::new()
+        group
+            .tool_indices()
+            .filter(|&index| group.tools[index].name == "question")
+            .collect()
     } else {
         group.tool_indices().collect()
     }
@@ -986,7 +989,7 @@ fn question_answer(activity: &ToolActivity) -> Option<String> {
                 .map_or(rest, |(label, _)| label);
             Some(format!("{label} (timed out)"))
         } else if line.starts_with("Question #") && line.contains(" pending.") {
-            Some("pending".to_string())
+            Some("asked separately".to_string())
         } else {
             None
         }
@@ -1007,8 +1010,8 @@ pub(super) fn question_summary_spans(arguments: &str) -> Vec<Span<'static>> {
         .get("question")
         .or_else(|| map.get("prompt"))
         .and_then(serde_json::Value::as_str)
-        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|text| !text.is_empty() && text.chars().count() <= MAX_SHORT_QUESTION_CHARS);
+        .map(|text| compact_text(text, MAX_SHORT_QUESTION_CHARS))
+        .filter(|text| !text.is_empty());
 
     let mut spans = Vec::new();
     if let Some(count) = option_count {
@@ -1104,15 +1107,22 @@ impl CommandWorkflow {
 fn builtin_label(name: &str) -> &str {
     match name {
         "apply_patch" => "Apply patch",
+        "bash" => "Terminal",
         "discover_tools" => "Find tools",
+        "edit" => "Edit",
+        "glob" => "Find files",
+        "grep" => "Search",
         "goal_complete" => "Goal completion",
         "memory_write" => "Write memory",
         "project_info" => "Project info",
+        "question" => "Question",
+        "read" => "Read",
         "read_docs" => "Read docs",
         "read_region" => "Read region",
         "read_symbol" => "Read symbol",
         "set_session_title" => "Chat title",
         "symbol_search" => "Find symbol",
+        "write" => "Write",
         _ => name,
     }
 }

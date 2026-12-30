@@ -719,23 +719,54 @@ pub(super) fn tool_detail_lines(
         } else {
             command::output(retained, activity.status == ToolStatus::Failed)
         };
-        if !body.trim().is_empty() {
+        let truncation = activity
+            .tool_result
+            .as_ref()
+            .and_then(|report| match &report.content {
+                crate::protocol::ToolResultContent::Command { truncation, .. } => {
+                    truncation.as_ref()
+                }
+                _ => None,
+            });
+        if !body.trim().is_empty() || truncation.is_some() {
             let cmd = command::command(activity).unwrap_or_default();
+            let legacy_notice = truncation
+                .filter(|value| !value.path.is_empty())
+                .map(|value| {
+                    format!(
+                        "\n\n[Output truncated: {} chars total]\nFull output saved to: {}\nUse Read tool to view full output.",
+                        value.total_chars, value.path
+                    )
+                });
+            let body = legacy_notice
+                .as_deref()
+                .and_then(|notice| body.trim_end().strip_suffix(notice))
+                .unwrap_or(body);
             let mut rows = command::results(&cmd, body, usize::MAX);
-            // The retained head ends at the spool notice. Only a truncated
-            // command needs the final lines recorded in its summary.
-            if let Some(crate::protocol::ToolResultContent::Command {
-                truncation: Some(_),
-                ..
-            }) = activity.tool_result.as_ref().map(|report| &report.content)
-                && let Some(start) = crate::tool::command_summary_footer_start(retained)
-                && let Some((_, tail)) = retained[start..].split_once("\nlast_output:\n")
-                && !tail.trim().is_empty()
-                && tail.trim() != "(no output)"
-            {
+            if let Some(truncation) = truncation {
                 rows.push(Line::default());
-                rows.push(section_header("Last output"));
-                rows.extend(command::results(&cmd, tail, usize::MAX));
+                rows.push(section_header("Output shortened"));
+                if !truncation.path.is_empty() {
+                    rows.push(Line::styled(
+                        format!("Full output file: {}", command::clean(&truncation.path)),
+                        theme::muted(),
+                    ));
+                }
+                // The retained head ends at the spool notice. Use the last
+                // lines from the matching saved-output receipt when available.
+                if let Some(start) = crate::tool::command_summary_footer_start(retained)
+                    && let Some((header, tail)) = retained[start..].split_once("\nlast_output:\n")
+                    && !truncation.path.is_empty()
+                    && header.lines().any(|line| {
+                        line.strip_prefix("saved_output: ") == Some(truncation.path.as_str())
+                    })
+                    && !tail.trim().is_empty()
+                    && tail.trim() != "(no output)"
+                {
+                    rows.push(Line::default());
+                    rows.push(section_header("Last output"));
+                    rows.extend(command::results(&cmd, tail, usize::MAX));
+                }
             }
             if activity.recorded_changes().is_some() {
                 rows.push(Line::default());
