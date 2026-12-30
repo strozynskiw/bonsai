@@ -304,6 +304,14 @@ brackets mark the current value. Changes apply immediately.
   `Ctrl+P/N`, 200 entries). The input grows with the draft, up to 12 lines or
   a third of the terminal, then scrolls. Sent messages keep their line breaks
   and indentation in the chat.
+- **Prompt history** — `Ctrl+R` filters this project's prompts as you type.
+  Move with the arrows. `Enter` puts a prompt in the composer for editing.
+  `Esc` keeps your draft. In Vim normal mode, `Ctrl+R` still redoes an edit.
+  Set `prompt_history` in `[keys]` if another shortcut already uses `Ctrl+R`.
+  On startup, including `bonsai -c`, Bonsai reads up to 200 recent prompts
+  from unarchived chats, up to 256 KiB each and 1 MiB total. It skips likely
+  credentials and restores transcript text without image or reference payloads.
+  Deleting a chat removes its prompts without leaving a second history file.
 - **Composer shortcuts** — `Ctrl+B` / `Ctrl+F` move one character backward /
   forward, `Ctrl+E` moves to the end of the current line, and `Ctrl+D` deletes
   forward (or deletes the selection). `Ctrl+A` keeps select-all; `Home` moves

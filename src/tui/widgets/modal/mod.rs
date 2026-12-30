@@ -376,6 +376,9 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
             Confirmation::history(state).render(f, modal, app)
         }
         PickerModal::History(state) => render_history(f, modal, state),
+        PickerModal::PromptHistory { query, cursor } => {
+            render_prompt_history(f, modal, app, query, *cursor)
+        }
         PickerModal::SessionPicker(picker) => render_session_picker(f, modal, picker),
         PickerModal::PlanPicker {
             plans,

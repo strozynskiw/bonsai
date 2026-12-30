@@ -27,6 +27,12 @@ Press Esc while Bonsai is working with an empty draft and no queued
 messages. The hint explains that Ctrl+C stops the run. Check that the run
 continues until you actually press Ctrl+C.
 
+## Reuse a prompt (next release)
+
+Send “Explain how the parser works”, then reopen the same project.
+Press Ctrl+R, type `parser` and press Enter. The prompt should appear
+in the composer, ready to edit. It waits for a separate Enter to send.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

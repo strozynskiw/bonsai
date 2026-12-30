@@ -31,6 +31,7 @@ pub(crate) enum KeyAction {
     Newline,
     PreviousPrompt,
     NextPrompt,
+    PromptHistory,
     Paste,
     PreviewPaste,
     RestoreMessage,
@@ -161,6 +162,7 @@ pub(crate) const KEY_ACTIONS: &[KeyActionSpec] = {
             Composer,
             &[ctrl('n'), key(KeyCode::Down, KeyModifiers::ALT)],
         ),
+        spec(A::PromptHistory, "prompt_history", Composer, &[ctrl('r')]),
         spec(A::Paste, "paste", Composer, &[ctrl('v')]),
         spec(
             A::PreviewPaste,
@@ -352,6 +354,15 @@ impl KeyBindings {
         }
         // Dropping one entry brings its default back, which can clash as well.
         while let Some((shortcut, kept, dropped)) = bindings.conflict() {
+            // Older versions documented `find = "ctrl+r"`. Keep a deliberate
+            // assignment of this formerly free key ahead of the new default.
+            if kept.action == KeyAction::PromptHistory
+                && let std::collections::btree_map::Entry::Vacant(slot) =
+                    bindings.changed.entry(kept.action)
+            {
+                slot.insert(Vec::new());
+                continue;
+            }
             bindings.changed.remove(&dropped.action);
             problems.push((
                 dropped.name.to_string(),
@@ -407,6 +418,9 @@ impl KeyBindings {
 
     /// Every shortcut of `action`, for a reference.
     pub(crate) fn labels(&self, action: KeyAction) -> String {
+        if self.of(action).is_empty() {
+            return "unbound".into();
+        }
         self.of(action)
             .iter()
             .map(ToString::to_string)
@@ -482,6 +496,57 @@ mod tests {
 
     fn intent(app: &AppState, shortcut: Shortcut) -> String {
         format!("{:?}", map_key(pressed(shortcut), app))
+    }
+
+    #[test]
+    fn prompt_history_filters_without_sending_or_losing_the_draft() {
+        let mut app = crate::tui::test_utils::input_app_with_text("draft");
+        for prompt in ["first sapphire", "other", "new sapphire\nαβ"] {
+            app.composer.push_history(prompt.into());
+        }
+        let press = |app: &mut AppState, key| {
+            let KeyIntent::Action(action) = map_key(pressed(key), app) else {
+                panic!("expected an editor action for {key}");
+            };
+            app.reduce(action);
+        };
+        press(&mut app, ctrl('r'));
+        assert!(app.modal.is_some());
+        press(&mut app, plain(KeyCode::Esc));
+        assert_eq!(app.input(), "draft");
+        press(&mut app, ctrl('r'));
+        for c in "SAPPX".chars() {
+            press(&mut app, plain(KeyCode::Char(c)));
+        }
+        press(&mut app, plain(KeyCode::Enter));
+        assert!(app.modal.is_some(), "no match leaves the filter open");
+        press(&mut app, plain(KeyCode::Backspace));
+        press(&mut app, plain(KeyCode::Down));
+        press(&mut app, plain(KeyCode::Enter));
+        assert!(app.modal.is_none());
+        assert_eq!(app.input(), "first sapphire");
+        press(&mut app, ctrl('n'));
+        assert_eq!(app.input(), "other");
+        press(&mut app, ctrl('n'));
+        assert_eq!(app.input(), "new sapphire\nαβ");
+        press(&mut app, ctrl('n'));
+        assert_eq!(app.input(), "draft");
+    }
+
+    #[test]
+    fn prompt_history_can_move_without_stealing_vim_redo() {
+        let mut app = crate::tui::test_utils::input_app_with_text("draft");
+        let (keys, problems) = bindings(r#"prompt_history = "alt+r""#);
+        assert!(problems.is_empty(), "{problems:?}");
+        app.resources.keys = keys;
+        assert_eq!(intent(&app, ctrl('r')), "Noop");
+        let search = intent(&app, alt('r'));
+        assert_ne!(search, "Noop");
+        app.composer.set_vim(true);
+        assert_eq!(intent(&app, alt('r')), search);
+        app.composer.vim_key(crate::tui::app::VimKey::Escape);
+        assert!(intent(&app, ctrl('r')).contains("ComposerRedo"));
+        assert_eq!(intent(&app, alt('r')), search);
     }
 
     #[test]

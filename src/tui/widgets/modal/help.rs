@@ -338,6 +338,7 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
         &[
             (All(A::Newline), "newline"),
             (Pair(A::PreviousPrompt, A::NextPrompt), "input history"),
+            (All(A::PromptHistory), "search project prompts"),
             (
                 All(A::PreviewPaste),
                 "preview pasted text and attachment sizes",

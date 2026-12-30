@@ -907,6 +907,26 @@ pub(super) fn map_session_picker_key(key: KeyEvent, editing: bool) -> KeyIntent 
     }
 }
 
+pub(super) fn map_prompt_history_key(key: KeyEvent) -> KeyIntent {
+    use crate::tui::event::PickerAction::{EditPromptFilter, MovePrompt, RecallPrompt};
+    let action = if let Some(edit) = crate::tui::filter::Edit::from_key(key) {
+        EditPromptFilter(edit)
+    } else if key.modifiers.is_empty() {
+        match key.code {
+            KeyCode::Esc => return KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+            KeyCode::Up => MovePrompt(-1),
+            KeyCode::Down => MovePrompt(1),
+            KeyCode::PageUp => MovePrompt(-8),
+            KeyCode::PageDown => MovePrompt(8),
+            KeyCode::Enter if key.kind == KeyEventKind::Press => RecallPrompt,
+            _ => return KeyIntent::Noop,
+        }
+    } else {
+        return KeyIntent::Noop;
+    };
+    KeyIntent::Action(AppAction::Picker(action))
+}
+
 pub(super) fn map_plan_picker_key(key: KeyEvent) -> KeyIntent {
     use crate::tui::event::PlanPickerAction as Action;
     let dispatch = |action| KeyIntent::Action(AppAction::Picker(PickerAction::PlanPicker(action)));

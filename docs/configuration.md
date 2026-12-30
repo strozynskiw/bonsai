@@ -89,6 +89,7 @@ mode = "auto"             # auto (default) | notify | off
 
 [keys]                    # terminal shortcuts, global file only; see below
 find = "ctrl+r"
+prompt_history = "alt+r"
 
 [composer]                # message box, global file only
 vim_mode = false          # see tui.md#vim-mode
@@ -131,6 +132,7 @@ default then stops working for that action. Restart bonsai to apply a change.
 ```toml
 [keys]
 find = "ctrl+r"
+prompt_history = "alt+r"
 cursor_left = ["alt+b", "f11"]
 ```
 
@@ -163,6 +165,7 @@ Write a shortcut as `ctrl+x`, `alt+x`, `alt+enter`, `shift+tab` or `f1` to
 | `newline` | `Alt+Enter`, `Shift+Enter` | new line |
 | `previous_prompt` | `Ctrl+P`, `Alt+Up` | previous prompt |
 | `next_prompt` | `Ctrl+N`, `Alt+Down` | next prompt |
+| `prompt_history` | `Ctrl+R` | search recent project prompts |
 | `paste` | `Ctrl+V` | paste text or an image |
 | `preview_paste` | `F2` | preview pasted text and attachments |
 | `restore_message` | `F3` | restore the last message that was not delivered |

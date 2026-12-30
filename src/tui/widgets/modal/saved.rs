@@ -4,6 +4,36 @@ use super::*;
 use crate::tui::session_picker::{SessionPicker, SessionView, session_title};
 use crate::util::time::relative_age;
 
+pub(super) fn render_prompt_history(
+    f: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    query: &crate::tui::filter::Filter<256>,
+    cursor: usize,
+) {
+    let (left, right) = query.parts();
+    let header = [modal_search_line(area, left, Some(right))];
+    let footer = [footer_hint_line(PROMPT_HISTORY_HINTS)];
+    let rows = app.composer.prompt_matches(&query.text).collect::<Vec<_>>();
+    let title = format!("Prompt history · {}", rows.len());
+    render_list_picker(f, area, &title, &header, &footer, |body| {
+        if rows.is_empty() {
+            return vec![modal_subtitle(if query.text.is_empty() {
+                "No prompts in this project"
+            } else {
+                "No matching prompts"
+            })];
+        }
+        let width = usize::from(body.width.saturating_sub(2));
+        visible_picker_rows(rows.len(), cursor, usize::from(body.height))
+            .map(|i| {
+                let text = rows[i].1.replace('\u{fffc}', "…");
+                row_line(i == cursor, truncate_ascii(&text, width), None, true)
+            })
+            .collect()
+    });
+}
+
 pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionPicker) {
     let (recent, archived) = picker.counts();
     let tab = |label, view| {

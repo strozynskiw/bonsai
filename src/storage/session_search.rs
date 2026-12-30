@@ -36,6 +36,59 @@ pub(crate) struct MatchLine {
 }
 
 impl Storage {
+    /// Reuse the project's saved prompt text, oldest first. Read only the
+    /// transcript, never expanded model input, tool output or attachments.
+    ///
+    /// # Errors
+    /// Returns an error if the local transcript cannot be queried.
+    pub(crate) async fn recent_project_prompts(
+        &self,
+        root: &std::path::Path,
+    ) -> Result<Vec<(super::SessionId, String)>> {
+        use futures::TryStreamExt;
+        const MAX_BYTES: usize = 1024 * 1024;
+        let mut rows = sqlx::query_as::<_, (i64, String)>(
+            r#"
+            SELECT b.session_id, b.body FROM transcript_blocks b
+            JOIN sessions s ON s.id = b.session_id
+            JOIN projects p ON p.id = s.project_id
+            WHERE p.path = ? AND s.kind = 'task' AND s.archived_at_ms IS NULL
+              AND ((b.kind = 'user' AND b.metadata_json = '{}')
+                OR (b.kind = 'followup' AND CASE WHEN json_valid(b.metadata_json) THEN
+                    json_extract(b.metadata_json, '$.state') = 'delivered'
+                    AND json_array_length(b.metadata_json, '$.images') = 0 END))
+              AND length(CAST(b.body AS BLOB)) BETWEEN 1 AND 262144
+            ORDER BY s.updated_at_ms DESC, s.id DESC, b.seq DESC
+            LIMIT 200
+            "#,
+        )
+        .bind(super::canonical_project_path(root))
+        .fetch(&self.pool);
+        let mut prompts = Vec::new();
+        let mut bytes = 0;
+        while let Some((id, text)) = rows
+            .try_next()
+            .await
+            .context("Failed to load prompt history")?
+        {
+            if text.trim().is_empty()
+                || crate::redact::first_secret(&text).is_some()
+                || text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+            {
+                continue;
+            }
+            bytes += text.len();
+            if bytes > MAX_BYTES {
+                break;
+            }
+            prompts.push((super::SessionId::from_raw(id), text));
+        }
+        prompts.reverse();
+        Ok(prompts)
+    }
+
     /// Sessions of `project` whose user or assistant messages hold `query`,
     /// most recently updated first. The last word may be incomplete, so a
     /// search can follow the typing. A non-empty `allowed` limits the sessions.
@@ -185,6 +238,50 @@ mod tests {
             .search_project_sessions(&project.to_string_lossy(), query, 10, &[])
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn prompt_history_uses_only_project_prompts_and_forgets_deleted_sessions() {
+        let fixture = TestStorage::new().await;
+        let root = fixture.project_path();
+        let store = &fixture.storage;
+        let first = fixture.start_session().await;
+        let second = fixture.start_session().await;
+        store
+            .replace_transcript_snapshot(
+                first,
+                &[
+                    user("first\nline"),
+                    assistant("never a prompt"),
+                    user(&format!("ghp_{}", "a1B2c3D4e5".repeat(4))),
+                    user(&"x".repeat(262145)),
+                ],
+            )
+            .await
+            .unwrap();
+        store
+            .replace_transcript_snapshot(second, &[user("next")])
+            .await
+            .unwrap();
+        let other = root.join("elsewhere");
+        std::fs::create_dir(&other).unwrap();
+        let foreign = store
+            .start_session(&other, "mock", "model", Default::default())
+            .await
+            .unwrap();
+        store
+            .replace_transcript_snapshot(foreign, &[user("other project")])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.recent_project_prompts(root).await.unwrap(),
+            [(first, "first\nline".into()), (second, "next".into())]
+        );
+        store.forget_session(root, first).await.unwrap();
+        assert_eq!(
+            store.recent_project_prompts(root).await.unwrap(),
+            [(second, "next".into())]
+        );
     }
 
     #[tokio::test]

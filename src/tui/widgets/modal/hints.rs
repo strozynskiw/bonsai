@@ -347,6 +347,9 @@ pub(super) fn session_picker_hints(
         ]
     }
 }
+pub(super) const PROMPT_HISTORY_HINTS: &[(&str, &str)] =
+    &[("↑↓", "move"), ("Enter", "insert"), ("Esc", "close")];
+
 pub(super) const PLAN_PICKER_HINTS: &[(&str, &str)] = &[
     ("Type", "search"),
     ("Up/Down", "move"),
@@ -588,6 +591,7 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
             model_picker_hints(state.active_pane)
         }
         ModalKind::Picker(PickerModal::History(state)) => history_hints(state),
+        ModalKind::Picker(PickerModal::PromptHistory { .. }) => PROMPT_HISTORY_HINTS,
         ModalKind::Picker(PickerModal::SessionPicker(picker)) => session_picker_hints(picker),
         ModalKind::Picker(PickerModal::PlanPicker { .. }) => PLAN_PICKER_HINTS,
         ModalKind::Picker(PickerModal::PlanOpenChoice { .. }) => PLAN_OPEN_CHOICE_HINTS,

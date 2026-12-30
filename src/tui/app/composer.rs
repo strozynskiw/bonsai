@@ -1,6 +1,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::{ImageAttachment, UntrustedReference, UserInput};
+use crate::storage::SessionId;
 use crate::tui::image_paste::{ENCODED_IMAGE_MIME, EncodedImage};
 use crate::tui::text_bounds;
 
@@ -167,8 +168,15 @@ enum HistoryOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HistoryEntry {
+    session: Option<SessionId>,
     content: ComposerContent,
     origin: HistoryOrigin,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HistoryLoad {
+    deleted: Vec<i64>,
+    previous: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -177,6 +185,8 @@ pub struct Composer {
     pub cursor: usize,
     // Delivery identity and payload share the same bounded lifetime.
     history: Vec<HistoryEntry>,
+    // A deletion made during the background read wins over its stale snapshot.
+    history_load: Option<HistoryLoad>,
     pub(super) recovery: Option<RecoveryId>,
     pub history_cursor: Option<usize>,
     draft: Option<ComposerDraft>,
@@ -681,33 +691,68 @@ impl Composer {
         }
     }
 
-    pub fn push_history(&mut self, mut text: String) {
+    #[cfg(test)]
+    pub(crate) fn push_history(&mut self, text: String) {
+        self.remember_prompt(None, text);
+    }
+
+    pub(super) fn remember_prompt(&mut self, session: Option<SessionId>, mut text: String) {
         text.retain(|ch| ch != CHIP_SENTINEL);
-        self.push_history_content(ComposerContent {
-            text,
-            chips: Vec::new(),
-        });
+        self.push_history_content(
+            session,
+            ComposerContent {
+                text,
+                chips: Vec::new(),
+            },
+        );
     }
 
-    pub(super) fn push_history_content(&mut self, content: ComposerContent) {
-        self.remember(content, HistoryOrigin::Submitted);
+    pub(super) fn push_history_content(
+        &mut self,
+        session: Option<SessionId>,
+        content: ComposerContent,
+    ) {
+        self.remember(session, content, HistoryOrigin::Submitted);
     }
 
-    pub(super) fn remember_queued(&mut self, id: u64, content: ComposerContent) {
-        self.remember(content, HistoryOrigin::Queued(id));
+    pub(super) fn remember_queued(
+        &mut self,
+        session: Option<SessionId>,
+        id: u64,
+        content: ComposerContent,
+    ) {
+        self.remember(session, content, HistoryOrigin::Queued(id));
     }
 
-    fn remember(&mut self, content: ComposerContent, origin: HistoryOrigin) {
-        if content.text.trim().is_empty() {
+    fn remember(
+        &mut self,
+        session: Option<SessionId>,
+        content: ComposerContent,
+        origin: HistoryOrigin,
+    ) {
+        if content.text.trim().is_empty()
+            || content
+                .history_parts()
+                .any(|text| crate::redact::first_secret(text).is_some())
+        {
             return;
         }
-        let entry = HistoryEntry { content, origin };
+        let entry = HistoryEntry {
+            session,
+            content,
+            origin,
+        };
         // Identical drafts with separate delivery receipts must stay distinct.
         if self.history.last() == Some(&entry) {
             self.reset_navigation();
             return;
         }
         self.history.push(entry);
+        self.trim_history();
+        self.reset_navigation();
+    }
+
+    fn trim_history(&mut self) {
         let mut bytes = 0;
         let keep = self
             .history
@@ -720,8 +765,77 @@ impl Composer {
             })
             .count()
             .max(1);
-        self.history.drain(..self.history.len() - keep);
-        self.reset_navigation();
+        self.history
+            .drain(..self.history.len().saturating_sub(keep));
+    }
+
+    pub(crate) fn begin_prompt_history_load(&mut self) {
+        self.history_load = Some(HistoryLoad::default());
+    }
+
+    /// The background load can finish after the first keystroke or submission.
+    /// Prepend saved entries so local drafts, receipts and cursor stay intact.
+    pub(super) fn seed_prompt_history(&mut self, prompts: Vec<(SessionId, String)>) -> bool {
+        let live = self.history.len();
+        let mut saved = Self::default();
+        let load = self.history_load.take().unwrap_or_default();
+        for (session, text) in prompts {
+            if !load.deleted.contains(&session.as_i64()) {
+                saved.remember_prompt(Some(session), text);
+            }
+        }
+        saved.history.append(&mut self.history);
+        self.history = saved.history;
+        self.trim_history();
+        if let Some(cursor) = &mut self.history_cursor {
+            *cursor += self.history.len() - live;
+        }
+        // Up can arrive on the first frame, before the database has replied.
+        // Never replace a draft or supersede a newer submission.
+        if load.previous > 0 && live == 0 && !self.history.is_empty() && self.text.is_empty() {
+            self.recall_history(self.history.len().saturating_sub(load.previous));
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn forget_prompts(&mut self, sessions: &[i64]) {
+        if let Some(load) = &mut self.history_load {
+            load.deleted.extend_from_slice(sessions);
+        }
+        let removed = |entry: &HistoryEntry| {
+            entry
+                .session
+                .is_some_and(|id| sessions.contains(&id.as_i64()))
+        };
+        if let Some(index) = self.history_cursor {
+            if removed(&self.history[index]) {
+                self.restore_history_draft();
+            } else {
+                self.history_cursor = Some(
+                    self.history[..index]
+                        .iter()
+                        .filter(|entry| !removed(entry))
+                        .count(),
+                );
+            }
+        }
+        self.history.retain(|entry| !removed(entry));
+    }
+
+    pub(crate) fn prompt_matches(&self, query: &str) -> impl Iterator<Item = (usize, &str)> {
+        let query = query.to_lowercase();
+        self.history
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(move |(index, entry)| {
+                entry
+                    .content
+                    .history_parts()
+                    .find(|part| query.is_empty() || part.to_lowercase().contains(&query))
+                    .map(|part| (index, part))
+            })
     }
 
     pub(super) fn mark_interrupted(&mut self, queued: u64, id: RecoveryId) {
@@ -753,7 +867,14 @@ impl Composer {
         })
     }
 
-    fn recall_history(&mut self, index: usize) {
+    pub(super) fn recall_history(&mut self, index: usize) {
+        if self.draft.is_none() {
+            self.draft = Some(ComposerDraft {
+                state: self.edit_state(),
+                undo: std::mem::take(&mut self.undo),
+                redo: std::mem::take(&mut self.redo),
+            });
+        }
         self.history_cursor = Some(index);
         let entry = self.history[index].clone();
         self.restore_content(entry.content);
@@ -771,23 +892,24 @@ impl Composer {
     }
 
     pub fn reset_navigation(&mut self) {
+        if let Some(load) = &mut self.history_load {
+            load.previous = 0;
+        }
         self.history_cursor = None;
         self.draft = None;
     }
 
     pub fn history_prev(&mut self) {
         if self.history.is_empty() {
+            if self.text.is_empty()
+                && let Some(load) = &mut self.history_load
+            {
+                load.previous = load.previous.saturating_add(1);
+            }
             return;
         }
         match self.history_cursor {
             None => {
-                if self.draft.is_none() {
-                    self.draft = Some(ComposerDraft {
-                        state: self.edit_state(),
-                        undo: std::mem::take(&mut self.undo),
-                        redo: std::mem::take(&mut self.redo),
-                    });
-                }
                 let last = self.history.len() - 1;
                 self.recall_history(last);
             }
@@ -800,21 +922,28 @@ impl Composer {
     }
 
     pub fn history_next(&mut self) {
+        if let Some(load) = &mut self.history_load {
+            load.previous = load.previous.saturating_sub(1);
+        }
         match self.history_cursor {
             None => {}
             Some(index) => {
                 if index + 1 >= self.history.len() {
-                    self.history_cursor = None;
-                    let draft = self.draft.take().unwrap_or_default();
-                    self.restore_edit_state(draft.state);
-                    self.undo = draft.undo;
-                    self.redo = draft.redo;
+                    self.restore_history_draft();
                 } else {
                     let next = index + 1;
                     self.recall_history(next);
                 }
             }
         }
+    }
+
+    fn restore_history_draft(&mut self) {
+        self.history_cursor = None;
+        let draft = self.draft.take().unwrap_or_default();
+        self.restore_edit_state(draft.state);
+        self.undo = draft.undo;
+        self.redo = draft.redo;
     }
 
     /// Move the cursor by a signed char count, extending the selection so
@@ -1121,6 +1250,17 @@ fn push_bounded(stack: &mut Vec<ComposerEditState>, state: ComposerEditState) {
 }
 
 impl ComposerContent {
+    // Match pasted text while it is still a chip. Images and external
+    // references contribute only their visible labels.
+    fn history_parts(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.text.as_str())
+            .filter(|text| !text.trim_matches(CHIP_SENTINEL).trim().is_empty())
+            .chain(self.chips.iter().map(|chip| match &chip.payload {
+                ChipPayload::Text(text) => text.as_str(),
+                _ => chip.label.as_str(),
+            }))
+    }
+
     fn payload_bytes(&self) -> usize {
         self.text.len()
             + self
@@ -1327,6 +1467,86 @@ mod tests {
 
         assert_eq!(app.composer.text, "a\nb");
         assert_eq!(app.input(), "a\nb");
+    }
+
+    #[test]
+    fn prompt_history_replays_early_up_without_overwriting_later_input() {
+        let session = crate::storage::SessionId::from_raw(1);
+        let saved = || vec![(session, "first".into()), (session, "latest".into())];
+        let mut c = super::Composer::default();
+        c.begin_prompt_history_load();
+        c.history_prev();
+        c.seed_prompt_history(saved());
+        assert_eq!(c.text, "latest");
+        c.history_next();
+        assert!(c.text.is_empty());
+
+        let mut c = super::Composer::default();
+        c.begin_prompt_history_load();
+        c.history_prev();
+        c.history_next();
+        c.seed_prompt_history(saved());
+        assert!(c.text.is_empty());
+
+        let mut c = super::Composer::default();
+        c.begin_prompt_history_load();
+        c.history_prev();
+        c.insert_text("new draft");
+        c.seed_prompt_history(saved());
+        assert_eq!(c.text, "new draft");
+        assert!(c.history_cursor.is_none());
+    }
+
+    #[test]
+    fn prompt_history_preserves_live_edits_and_prunes_deleted_sessions() {
+        let mut app = app();
+        let first = crate::storage::SessionId::from_raw(1);
+        let second = crate::storage::SessionId::from_raw(2);
+        let c = &mut app.composer;
+        c.begin_prompt_history_load();
+        c.forget_prompts(&[3]);
+        c.remember_prompt(Some(second), "live".into());
+        c.set_text("draft".into());
+        c.history_prev();
+        c.seed_prompt_history(vec![
+            (first, "old".into()),
+            (second, "saved".into()),
+            (crate::storage::SessionId::from_raw(3), "deleted".into()),
+        ]);
+        assert_eq!(c.text, "live");
+        c.history_prev();
+        assert_eq!(c.text, "saved");
+        c.forget_prompts(&[1]);
+        c.history_prev();
+        assert_eq!(c.text, "saved");
+        c.forget_prompts(&[2]);
+        assert_eq!(c.text, "draft");
+        assert!(c.history_contents().is_empty());
+    }
+
+    #[test]
+    fn prompt_history_matches_pasted_text_and_restores_the_original_chip() {
+        let mut app = app();
+        let c = &mut app.composer;
+        c.set_text("Review ".into());
+        c.insert_text_chip("three\npasted\nlines");
+        let original = c.content();
+        c.push_history_content(None, original.clone());
+        c.clear_content();
+        let (index, text) = c.prompt_matches("PASTED").next().unwrap();
+        assert_eq!(text, "three\npasted\nlines");
+        c.recall_history(index);
+        assert_eq!(c.content(), original);
+    }
+
+    #[test]
+    fn prompt_history_skips_typed_credentials() {
+        let mut app = app();
+        app.composer.push_history("keep this".into());
+        app.composer
+            .push_history(format!("ghp_{}", "a1B2c3D4e5".repeat(4)));
+        app.composer.history_prev();
+        assert_eq!(app.input(), "keep this");
     }
 
     #[test]

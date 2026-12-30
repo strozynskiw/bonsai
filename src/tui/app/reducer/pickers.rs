@@ -2,7 +2,7 @@ use crate::tui::event::{
     AgentComposerAction, LocalModelWizardAction, ModalAction, ModelPickerAction,
     PermissionsManagerAction, PickerAction, PlanPickerAction, ProviderManagerAction,
 };
-use crate::tui::event::{AppAction, ModalKind};
+use crate::tui::event::{AppAction, ModalKind, PickerModal};
 
 use super::super::{AppState, ModelPickerPane, move_index, step_cursor};
 
@@ -45,6 +45,38 @@ pub(super) fn handle(app: &mut AppState, action: PickerAction) {
 
         PickerAction::ModelPicker(action) => model_picker(app, action),
 
+        PickerAction::EditPromptFilter(edit) => {
+            if let Some(ModalKind::Picker(PickerModal::PromptHistory { query, cursor })) =
+                &mut app.modal
+                && query.edit(edit)
+            {
+                *cursor = 0;
+            }
+        }
+        PickerAction::MovePrompt(delta) => {
+            if let Some(ModalKind::Picker(PickerModal::PromptHistory { query, cursor })) =
+                &mut app.modal
+            {
+                step_cursor(
+                    cursor,
+                    delta,
+                    app.composer.prompt_matches(&query.text).count(),
+                );
+            }
+        }
+        PickerAction::RecallPrompt => {
+            let Some(ModalKind::Picker(PickerModal::PromptHistory { query, cursor })) = &app.modal
+            else {
+                return;
+            };
+            let Some((index, _)) = app.composer.prompt_matches(&query.text).nth(*cursor) else {
+                return;
+            };
+            app.dismiss_modal();
+            app.composer.recall_history(index);
+            app.scroll.composer_follow = true;
+            app.recompute_completion();
+        }
         PickerAction::History(action) => {
             if let Some(ModalKind::Picker(crate::tui::event::PickerModal::History(state))) =
                 &mut app.modal

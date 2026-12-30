@@ -12,6 +12,7 @@ fn surface_name(kind: &ModalKind) -> &'static str {
         }
         ModalKind::Picker(PickerModal::ModelPicker { .. }) => "ModelPicker",
         ModalKind::Picker(PickerModal::History(..)) => "History",
+        ModalKind::Picker(PickerModal::PromptHistory { .. }) => "PromptHistory",
         ModalKind::Picker(PickerModal::SessionPicker(..)) => "SessionPicker",
         ModalKind::Picker(PickerModal::PlanPicker { .. }) => "PlanPicker",
         ModalKind::Picker(PickerModal::PlanOpenChoice { .. }) => "PlanOpenChoice",
@@ -121,6 +122,13 @@ fn all_surface_states_fit_and_keep_an_exit() {
         }),
     );
     add("History", ModalKind::Picker(P::History(Default::default())));
+    add(
+        "PromptHistory",
+        ModalKind::Picker(P::PromptHistory {
+            query: Default::default(),
+            cursor: 0,
+        }),
+    );
     #[cfg(unix)]
     add(
         "RewindPicker",
@@ -548,7 +556,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
     surfaces.extend(["BlockDetail", "ToolDetail", "DiffPreview"]);
     assert_eq!(
         surfaces.len(),
-        58 + 2 * usize::from(cfg!(unix)),
+        59 + 2 * usize::from(cfg!(unix)),
         "{surfaces:?}"
     );
     let mut missing = Vec::new();

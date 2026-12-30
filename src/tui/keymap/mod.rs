@@ -193,6 +193,19 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 
     match app.modal.as_ref() {
         Some(modal) => map_modal_key(modal, key, app),
+        // Vim owns physical Ctrl+R in normal/visual mode even if the
+        // composer search binding moved or another action now uses Ctrl+R.
+        None if key.code == KeyCode::Char('r')
+            && key.modifiers == KeyModifiers::CONTROL
+            && app.focus == Focus::Input
+            && !app.scroll.composer_hidden
+            && matches!(
+                app.composer.vim_mode(),
+                Some(VimMode::Normal | VimMode::Visual)
+            ) =>
+        {
+            KeyIntent::Action(AppAction::Input(InputAction::ComposerRedo))
+        }
         None => match app.resources.keys.translate(key, app) {
             Some(key) => map_primary_key(key, app),
             None => KeyIntent::Noop,
@@ -281,6 +294,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::ForkPicker { .. } => map_fork_picker_key(key),
             PickerModal::ModelPicker { state, .. } => map_model_picker_key(key, state),
             PickerModal::History(state) => map_history_key(key, state),
+            PickerModal::PromptHistory { .. } => map_prompt_history_key(key),
             PickerModal::SessionPicker(picker) => map_session_picker_key(key, picker.editing()),
             PickerModal::PlanPicker { .. } => map_plan_picker_key(key),
             PickerModal::PlanOpenChoice { .. } => map_plan_open_choice_key(key),
@@ -443,6 +457,18 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         // cursor or completion. Global cancel and quit still work above.
         return map_unfocused_key(key, app);
     }
+    if key.code == KeyCode::Char('r')
+        && key.modifiers == KeyModifiers::CONTROL
+        && key.kind == KeyEventKind::Press
+        && app.focus == Focus::Input
+    {
+        return KeyIntent::Action(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+            PickerModal::PromptHistory {
+                query: Default::default(),
+                cursor: 0,
+            },
+        ))));
+    }
     if let Some(intent) = map_vim_key(key, app) {
         return intent;
     }
@@ -558,11 +584,6 @@ fn map_vim_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     }
     if key.code == KeyCode::Backspace && key.modifiers.is_empty() {
         return Some(command(VimKey::Char('h')));
-    }
-    if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL {
-        return Some(KeyIntent::Action(AppAction::Input(
-            InputAction::ComposerRedo,
-        )));
     }
     let Some(KeyIntent::Insert(ch)) = map_typing_key(key) else {
         return None;

@@ -62,6 +62,12 @@ impl AppState {
             RuntimeEvent::Modal(event) => self.apply_modal_event(event),
             // Peer messages and repository maps are handled by the event loop.
             RuntimeEvent::Peer(_) | RuntimeEvent::Workspace(WorkspaceEvent::RepoMapReady(_)) => {}
+            RuntimeEvent::Workspace(WorkspaceEvent::PromptHistory(prompts)) => {
+                if self.composer.seed_prompt_history(prompts) {
+                    self.scroll.composer_follow = true;
+                    self.recompute_completion();
+                }
+            }
             RuntimeEvent::Workspace(WorkspaceEvent::BranchChanged(branch)) => {
                 self.workspace.branch = branch
             }

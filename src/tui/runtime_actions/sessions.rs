@@ -196,7 +196,10 @@ async fn submit_session_delete_confirm(
             .forget_session(&deps.session_project_root, id)
             .await
         {
-            Ok(ForgetSessionOutcome::Forgotten) => format!("Deleted session #{id}."),
+            Ok(ForgetSessionOutcome::Forgotten) => {
+                app.composer.forget_prompts(&[id.as_i64()]);
+                format!("Deleted session #{id}.")
+            }
             Ok(ForgetSessionOutcome::Live) => format!("Cannot delete live session #{id}."),
             Ok(ForgetSessionOutcome::NotFound) => format!("Session #{id} not found."),
             Ok(ForgetSessionOutcome::DifferentProject) => {
@@ -333,8 +336,14 @@ async fn manage_history(
             "Active session included. Run /new first.".into()
         } else {
             match deps.storage.forget_history(&first.path, &ids, scope).await {
-                Ok(true) if ids.len() == 1 => "Deleted 1 session.".into(),
-                Ok(true) => format!("Deleted {} sessions.", ids.len()),
+                Ok(true) => {
+                    app.composer.forget_prompts(&ids);
+                    if ids.len() == 1 {
+                        "Deleted 1 session.".into()
+                    } else {
+                        format!("Deleted {} sessions.", ids.len())
+                    }
+                }
                 Ok(false) => "History changed or a session is live. Nothing deleted.".into(),
                 Err(error) => error.to_string(),
             }

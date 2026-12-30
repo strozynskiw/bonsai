@@ -72,6 +72,10 @@ pub enum PickerModal {
         entries: Vec<ModelOption>,
     },
     History(HistoryPicker),
+    PromptHistory {
+        query: crate::tui::filter::Filter<256>,
+        cursor: usize,
+    },
     SessionPicker(crate::tui::session_picker::SessionPicker),
     PlanPicker {
         plans: Vec<crate::storage::SavedPlanSummary>,
@@ -1092,6 +1096,8 @@ pub enum WorkspaceEvent {
     /// The async repository-map build finished; inject it into the agent's
     /// context. Carries the rendered, non-empty map.
     RepoMapReady(String),
+    /// Project prompts read after automatic history cleanup.
+    PromptHistory(Vec<(crate::storage::SessionId, String)>),
     /// The git branch changed since the last poll (e.g. the user ran
     /// `git checkout` in another terminal). Carries the new branch, or `None`
     /// when the working copy left a branch (detached HEAD) or the repo went
@@ -1851,6 +1857,9 @@ pub enum PickerAction {
     UnauthorizeConfirmSubmit,
     ModelPicker(ModelPickerAction),
     History(HistoryAction),
+    EditPromptFilter(crate::tui::filter::Edit),
+    MovePrompt(i16),
+    RecallPrompt,
     SessionBrowse(crate::tui::session_picker::BrowserAction),
     SessionToggleArchive,
     SessionPickerSubmit,

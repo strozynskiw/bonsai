@@ -260,9 +260,10 @@ impl AppState {
 
     pub(super) fn finish_input_submission(&mut self, text: String) {
         if self.composer.chips.is_empty() {
-            self.composer.push_history(text);
+            self.composer.remember_prompt(self.session.id, text);
         } else {
-            self.composer.push_history_content(self.composer.content());
+            self.composer
+                .push_history_content(self.session.id, self.composer.content());
         }
         self.composer.clear_content();
         self.composer.reset_navigation();
@@ -286,7 +287,7 @@ impl AppState {
         } else {
             content.clone()
         };
-        self.composer.remember_queued(id, history);
+        self.composer.remember_queued(self.session.id, id, history);
         self.composer.clear_content();
         self.composer.reset_navigation();
         self.reset_composer_scroll();

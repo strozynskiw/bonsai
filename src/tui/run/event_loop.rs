@@ -774,6 +774,13 @@ fn handle_paste_event(
                     crate::tui::finish::TextInput(Edit::Paste(text)),
                 ));
             }
+            ModalKind::Picker(PickerModal::PromptHistory { .. }) => {
+                if crate::redact::first_secret(&text).is_none() {
+                    app.reduce(AppAction::Picker(PickerAction::EditPromptFilter(
+                        Edit::Paste(text),
+                    )));
+                }
+            }
             ModalKind::Picker(PickerModal::SessionPicker(picker)) if picker.editing() => {
                 let edit = BrowserAction::Change(Edit::Paste(text));
                 app.reduce(AppAction::Picker(PickerAction::SessionBrowse(edit)));
@@ -2828,10 +2835,23 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     // opening it above is what protects it.
     {
         let storage = storage.clone();
+        app.composer.begin_prompt_history_load();
+        let project = session_project_root.clone();
+        let sender = runtime_sender.clone();
         background_spawns.spawn(async move {
             if let Err(err) = storage.clean_up_history().await {
                 tracing::debug!(%err, "session cleanup failed");
             }
+            let prompts = storage
+                .recent_project_prompts(&project)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::debug!(%err, "prompt history unavailable");
+                    Vec::new()
+                });
+            let _ = sender.send(RuntimeEvent::Workspace(WorkspaceEvent::PromptHistory(
+                prompts,
+            )));
         });
     }
 
