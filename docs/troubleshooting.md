@@ -97,9 +97,16 @@ leftovers appear as *interrupted* and resume normally.
 request/response traffic (large; debugging only). Headless stderr stays
 warn-only so script output remains clean.
 
-**Upgrade went wrong.** Every migration is preceded by an automatic snapshot
-in `$BONSAI_HOME/backups/`; a failed migration restores it automatically.
-Manual backup/rollback procedure: [Compatibility](compatibility.md).
+**The session database is newer than Bonsai can open.** Desktop and the CLI
+share a database. Run `bonsai doctor` to compare its schema number with the
+highest one this build supports. Update the older app. For the standalone
+CLI, run `bonsai update`. For a packaged install, use its package manager.
+To try an older CLI without opening your current sessions, point
+`BONSAI_HOME` at a separate, empty directory.
+
+**An upgrade failed.** Bonsai rolls back the migration transaction and keeps
+a snapshot of the previous database in `$BONSAI_HOME/backups/`. See the
+[backup and rollback instructions](compatibility.md) before restoring it.
 
 ## Support checklist
 

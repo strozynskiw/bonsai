@@ -97,6 +97,14 @@ pub(super) fn prune_migration_backups(home: &Path) -> Result<u64> {
     Ok(remove as u64)
 }
 
+pub(super) fn has_upgrade_backup(home: &Path, version: i64) -> bool {
+    let target = format!("-before-v{version}-");
+    generated_files(&home.join(UPGRADE_BACKUP_DIR), |name| {
+        name.contains(&target) && is_migration_backup(name)
+    })
+    .is_ok_and(|files| !files.is_empty())
+}
+
 fn is_migration_backup(name: &str) -> bool {
     let Some((source, tail)) = name
         .strip_prefix("bonsai-")

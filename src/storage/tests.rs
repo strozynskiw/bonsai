@@ -3409,6 +3409,75 @@ async fn schema_upgrade_preserves_state_and_creates_restorable_backup() {
 }
 
 #[tokio::test]
+async fn newer_database_is_rejected_before_changing_journal_mode_or_backups() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let paths = BonsaiPaths::from_home_dir(home.path().to_path_buf());
+    let older = upgrade_test_migrator(&[(1, "initial", "CREATE TABLE data (value TEXT);")]);
+    let newer = upgrade_test_migrator(&[(99, "later", "CREATE TABLE data (value TEXT);")]);
+    let pool = SqlitePoolOptions::new()
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(paths.db_path())
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Delete),
+        )
+        .await?;
+    newer.run(&pool).await?;
+    pool.close().await;
+    let before = std::fs::read(paths.db_path())?;
+    let backups = home.path().join(UPGRADE_BACKUP_DIR);
+    std::fs::create_dir(&backups)?;
+    for version in [2, 99] {
+        let name = format!("bonsai-v1-before-v{version}-100-{}.db", uuid::Uuid::nil());
+        std::fs::write(backups.join(name), &before)?;
+        let error = Storage::open_paths_with_migrator(paths.clone(), &older)
+            .await
+            .unwrap_err();
+        assert!(std::fs::read(paths.db_path())? == before);
+        let message = error.to_string();
+        assert!(
+            message.contains("newer") && message.contains("schema 99"),
+            "{message}"
+        );
+        assert!(message.contains("schema 1") && message.contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(message.contains("backups/"), version == 99);
+        assert!(!message.contains(&home.path().display().to_string()));
+    }
+    assert_eq!(upgrade_backup_files(&paths).len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn newer_database_is_detected_in_an_active_wal() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let paths = BonsaiPaths::from_home_dir(home.path().to_path_buf());
+    seed_upgrade_test_database(&paths).await;
+    let pool = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(paths.db_path()))
+        .await?;
+    let before = std::fs::read(paths.db_path())?;
+    sqlx::query("UPDATE _sqlx_migrations SET version = 99")
+        .execute(&pool)
+        .await?;
+    assert!(std::fs::read(paths.db_path())? == before);
+    let error = Storage::open_paths(paths.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("schema 99"), "{error}");
+    assert!(std::fs::read(paths.db_path())? == before);
+    assert!(!home.path().join(UPGRADE_BACKUP_DIR).exists());
+    pool.close().await;
+
+    // With no writer left, even a read-only connection can create WAL sidecars.
+    let files = || {
+        ["", "-wal", "-shm"].map(|suffix| std::fs::read(sidecar_path(paths.db_path(), suffix)).ok())
+    };
+    let idle = files();
+    let error = Storage::open_paths(paths.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("schema 99"), "{error}");
+    assert!(files() == idle);
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_schema_upgrade_rolls_back_all_pending_migrations() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let paths = BonsaiPaths::from_home_dir(temp_dir.path().to_path_buf());
@@ -3556,9 +3625,9 @@ async fn failed_upgrade_preserves_existing_clients_writes_after_backup() {
     let _guard = startup_lock::StartupLock::acquire(paths.db_path())
         .await
         .unwrap();
-    let backup = prepare_upgrade_backup(&client, &paths, &broken_v2, true)
+    let upgrade = pending_upgrade(&paths, &broken_v2).await.unwrap().unwrap();
+    let backup = prepare_upgrade_backup(&client, &paths, upgrade)
         .await
-        .unwrap()
         .unwrap();
     // A running older client does not acquire the new startup lock.
     sqlx::query("INSERT INTO public_state VALUES ('after-backup')")
@@ -3578,7 +3647,10 @@ async fn failed_upgrade_preserves_existing_clients_writes_after_backup() {
         .await
         .unwrap();
     assert_eq!(values, ["keep-me", "after-backup", "after-failure"]);
-    assert_eq!(current_migration_version(&client).await.unwrap(), Some(1));
+    assert_eq!(
+        current_migration_version(paths.db_path()).await.unwrap(),
+        Some(1)
+    );
     let backup_pool = SqlitePoolOptions::new()
         .connect_with(
             SqliteConnectOptions::new()
@@ -3606,12 +3678,13 @@ async fn simultaneous_upgrade_snapshots_have_independent_destinations() {
         .await
         .unwrap();
     let v2 = upgrade_test_migrator(&[(2, "later schema", "CREATE TABLE later (value TEXT);")]);
+    let upgrade = pending_upgrade(&paths, &v2).await.unwrap().unwrap();
     let (first, second) = tokio::join!(
-        prepare_upgrade_backup(&pool, &paths, &v2, true),
-        prepare_upgrade_backup(&pool, &paths, &v2, true),
+        prepare_upgrade_backup(&pool, &paths, upgrade),
+        prepare_upgrade_backup(&pool, &paths, upgrade),
     );
-    let first = first.unwrap().unwrap();
-    let second = second.unwrap().unwrap();
+    let first = first.unwrap();
+    let second = second.unwrap();
     assert_ne!(first.path, second.path);
     assert_eq!(upgrade_backup_files(&paths).len(), 2);
     pool.close().await;

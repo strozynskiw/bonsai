@@ -124,14 +124,7 @@ impl Storage {
     pub(crate) async fn read_workspace_trust(database: &Path, root: &Path) -> Result<bool> {
         use sqlx::Connection;
 
-        let path = database.canonicalize()?;
-        let idle = !sidecar_path(&path, "-wal").try_exists()?
-            && !sidecar_path(&path, "-journal").try_exists()?;
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .read_only(true)
-            .immutable(idle);
-        let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+        let mut connection = inspect_database(database).await?;
         let project: Option<i64> = sqlx::query_scalar("SELECT id FROM projects WHERE path = ?")
             .bind(canonical_project_path(root))
             .fetch_optional(&mut connection)

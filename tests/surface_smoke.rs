@@ -1733,6 +1733,40 @@ async fn artifact_startup_upgrades_supported_store_and_preserves_failures() -> R
     .await?;
     assert!(!output.status.success());
     assert!(requests.is_empty(), "unsupported store reached provider");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("newer") && message.contains("schema 999999"),
+        "{message}"
+    );
+    let doctor = tokio::process::Command::new(surface_binary()?)
+        .args(["doctor", "--json"])
+        .current_dir(project.path())
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BONSAI_HOME", &state)
+        .env("PATH", inherited_path())
+        .env("BONSAI_DOTENV", "0")
+        .env("BONSAI_DISABLE_KEYRING", "1")
+        .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+        .output()
+        .await?;
+    assert!(!doctor.status.success());
+    let report: Value = serde_json::from_slice(&doctor.stdout)?;
+    let database_check = report["checks"]
+        .as_array()
+        .context("missing checks")?
+        .iter()
+        .find(|check| check["id"] == "database")
+        .context("missing database check")?;
+    assert_eq!(database_check["status"], "fail");
+    let summary = database_check["summary"]
+        .as_str()
+        .context("missing summary")?;
+    let next = database_check["next_action"]
+        .as_str()
+        .context("missing next action")?;
+    assert!(message.contains(&format!("{summary} {next}")), "{message}");
+    assert!(next.contains("bonsai update") || next.contains("brew upgrade"));
     assert_eq!(std::fs::read(&database)?, before);
     std::fs::write(&database, b"corrupt qualification store")?;
     let (output, requests) = scenario_at(

@@ -294,23 +294,35 @@ pub(crate) async fn collect_standalone(
     network_mode: DoctorNetworkMode,
 ) -> DoctorReport {
     let discovered_paths = crate::storage::BonsaiPaths::discover().ok();
-    let storage = Storage::open().await.ok();
+    let storage = Storage::open().await;
     let home_dir = storage
         .as_ref()
+        .ok()
         .map(|storage| storage.home_dir().to_path_buf())
         .or_else(|| discovered_paths.map(|paths| paths.home_dir().to_path_buf()))
         .unwrap_or_else(|| PathBuf::from(".bonsai"));
     let requested = std::env::var(PROVIDER_ENV).ok();
-    let report = collect_from_storage(
+    let mut report = collect_from_storage(
         project_root,
         network_mode,
-        storage.as_ref(),
+        storage.as_ref().ok(),
         &home_dir,
         requested.as_deref(),
     )
     .await;
-    if let Some(storage) = storage {
-        storage.close().await;
+    match storage {
+        Ok(storage) => storage.close().await,
+        Err(error) => {
+            if let Some(newer) = error.downcast_ref::<crate::storage::NewerSessionDatabase>()
+                && let Some(check) = report
+                    .checks
+                    .iter_mut()
+                    .find(|check| check.id == "database")
+            {
+                *check =
+                    DoctorCheck::fail("database", "Database", &newer.summary, &newer.next_action);
+            }
+        }
     }
     report
 }

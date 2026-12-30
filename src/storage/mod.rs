@@ -520,6 +520,13 @@ impl Storage {
         let database_existed =
             std::fs::metadata(paths.db_path()).is_ok_and(|metadata| metadata.len() > 0);
 
+        // Even switching the journal to WAL changes a previously untouched file.
+        // Inspect the committed schema under the startup lock before opening for writes.
+        let upgrade = if database_existed {
+            pending_upgrade(&paths, migrator).await?
+        } else {
+            None
+        };
         let options = SqliteConnectOptions::new()
             .filename(paths.db_path())
             .create_if_missing(true)
@@ -532,7 +539,10 @@ impl Storage {
             .await
             .with_context(|| format!("Failed to open SQLite database {:?}", paths.db_path()))?;
 
-        let backup = prepare_upgrade_backup(&pool, &paths, migrator, database_existed).await?;
+        let backup = match upgrade {
+            Some(upgrade) => Some(prepare_upgrade_backup(&pool, &paths, upgrade).await?),
+            None => None,
+        };
         if let Err(error) = run_startup_migrations(&pool, migrator, backup.as_ref()).await {
             pool.close().await;
             return Err(error);
@@ -793,16 +803,24 @@ struct UpgradeBackup {
     path: PathBuf,
 }
 
-async fn prepare_upgrade_backup(
-    pool: &SqlitePool,
+/// Path-free diagnosis shared by startup and the doctor support report.
+#[derive(Debug, thiserror::Error)]
+#[error("{summary} {next_action}")]
+pub(crate) struct NewerSessionDatabase {
+    pub(crate) summary: String,
+    pub(crate) next_action: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingUpgrade {
+    current_version: Option<i64>,
+    target_version: i64,
+}
+
+async fn pending_upgrade(
     paths: &BonsaiPaths,
     migrator: &Migrator,
-    database_existed: bool,
-) -> Result<Option<UpgradeBackup>> {
-    if !database_existed {
-        return Ok(None);
-    }
-
+) -> Result<Option<PendingUpgrade>> {
     let Some(target_version) = migrator
         .iter()
         .filter(|migration| migration.migration_type.is_up_migration())
@@ -811,11 +829,41 @@ async fn prepare_upgrade_backup(
     else {
         return Ok(None);
     };
-    let current_version = current_migration_version(pool).await?;
-    if current_version.is_some_and(|version| version >= target_version) {
+    let current_version = current_migration_version(paths.db_path()).await?;
+    if let Some(version) = current_version
+        && version > target_version
+    {
+        let summary = format!(
+            "The session database uses schema {version}, newer than Bonsai {} can open (up to schema {target_version}).",
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut next_action = "Run `bonsai update` or use a separate BONSAI_HOME.".to_string();
+        if garbage_collection::has_upgrade_backup(paths.home_dir(), version) {
+            next_action.push_str(" A pre-upgrade backup is in `$BONSAI_HOME/backups/`.");
+        }
+        return Err(NewerSessionDatabase {
+            summary,
+            next_action,
+        }
+        .into());
+    }
+    if current_version == Some(target_version) {
         return Ok(None);
     }
+    Ok(Some(PendingUpgrade {
+        current_version,
+        target_version,
+    }))
+}
 
+async fn prepare_upgrade_backup(
+    pool: &SqlitePool,
+    paths: &BonsaiPaths,
+    PendingUpgrade {
+        current_version,
+        target_version,
+    }: PendingUpgrade,
+) -> Result<UpgradeBackup> {
     let backup_dir = paths.home_dir().join(UPGRADE_BACKUP_DIR);
     std::fs::create_dir_all(&backup_dir)
         .with_context(|| format!("Failed to create upgrade backup directory {backup_dir:?}"))?;
@@ -844,24 +892,46 @@ async fn prepare_upgrade_backup(
         to_version = target_version,
         "created pre-upgrade SQLite backup"
     );
-    Ok(Some(UpgradeBackup { path: backup_path }))
+    Ok(UpgradeBackup { path: backup_path })
 }
 
-async fn current_migration_version(pool: &SqlitePool) -> Result<Option<i64>> {
+async fn inspect_database(path: &Path) -> Result<sqlx::SqliteConnection> {
+    use sqlx::Connection;
+
+    // A normal read-only WAL connection can still create an empty WAL and
+    // shared-memory file. Never ignore a live journal, even through a symlink.
+    let path = path.canonicalize()?;
+    let idle = !sidecar_path(&path, "-wal").try_exists()?
+        && !sidecar_path(&path, "-journal").try_exists()?;
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .read_only(true)
+        .immutable(idle);
+    sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .with_context(|| format!("Failed to inspect SQLite database {path:?}"))
+}
+
+async fn current_migration_version(path: &Path) -> Result<Option<i64>> {
+    use sqlx::Connection;
+
+    let mut connection = inspect_database(path).await?;
     let migration_table_exists: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut connection)
     .await
     .context("Failed to inspect the SQLite migration table")?;
-    if migration_table_exists == 0 {
-        return Ok(None);
-    }
-
-    sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1")
-        .fetch_one(pool)
-        .await
-        .context("Failed to read the current SQLite migration version")
+    let version = if migration_table_exists == 0 {
+        None
+    } else {
+        sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1")
+            .fetch_one(&mut connection)
+            .await
+            .context("Failed to read the current SQLite migration version")?
+    };
+    connection.close().await?;
+    Ok(version)
 }
 
 /// SQLite's migrator uses savepoints inside this transaction. Roll back the
