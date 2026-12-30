@@ -27,6 +27,14 @@
     },
     {
       "sessionUpdate": "tool_call_update",
+      "toolCallId": "call-1",
+      "status": "in_progress",
+      "content": [
+        { "type": "content", "content": { "type": "text", "text": "running 1 test\ntest first ... ok" } }
+      ]
+    },
+    {
+      "sessionUpdate": "tool_call_update",
       "toolCallId": "call-2",
       "status": "completed",
       "content": [

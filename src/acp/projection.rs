@@ -25,7 +25,7 @@ use crate::server::sink::SessionEvent;
 const MAX_DIFF_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// Prefix of the authorization audit line tools stream before their output.
 const AUTHORIZATION_PREFIX: &str = "[authorization] ";
-/// Streamed tool output kept per call; ACP replaces content on every update.
+/// Maximum byte length of each live tool preview shown in ACP.
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// How one `SessionEvent` crosses (or does not cross) the ACP boundary.
@@ -99,12 +99,11 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
     }
 }
 
-/// Per-prompt projection state: in-flight tool calls and their streamed output.
+/// Per-prompt projection state for in-flight tool calls.
 #[derive(Debug)]
 pub(crate) struct Projector {
     root: std::path::PathBuf,
     in_flight: Vec<(String, String)>,
-    output: std::collections::HashMap<String, String>,
 }
 
 impl Projector {
@@ -112,7 +111,6 @@ impl Projector {
         Self {
             root: root.to_path_buf(),
             in_flight: Vec::new(),
-            output: std::collections::HashMap::new(),
         }
     }
 
@@ -156,20 +154,14 @@ impl Projector {
                 if visible.is_empty() {
                     return None;
                 }
-                let buffer = self.output.entry(id.clone()).or_default();
-                buffer.push_str(&visible);
-                if buffer.len() > MAX_TOOL_OUTPUT_BYTES {
-                    let cut = buffer.len() - MAX_TOOL_OUTPUT_BYTES;
-                    let cut = (cut..buffer.len())
-                        .find(|i| buffer.is_char_boundary(*i))
-                        .unwrap_or(buffer.len());
-                    buffer.drain(..cut);
-                }
+                // Both ToolOutput and ACP updates replace the current preview.
+                let cut = visible.len().saturating_sub(MAX_TOOL_OUTPUT_BYTES);
+                let preview = &visible[visible.ceil_char_boundary(cut)..];
                 Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
                     ToolCallId::new(id.as_str()),
                     ToolCallUpdateFields::new()
                         .status(ToolCallStatus::InProgress)
-                        .content(vec![text_content(buffer)]),
+                        .content(vec![text_content(preview)]),
                 )))
             }
             SessionEvent::ToolResult { id, result, .. } => {
@@ -230,7 +222,6 @@ impl Projector {
 
     fn finish(&mut self, id: &str) {
         self.in_flight.retain(|(open, _)| open != id);
-        self.output.remove(id);
     }
 }
 
@@ -722,6 +713,23 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_replaces_even_a_truncated_multibyte_preview() {
+        let mut projector = Projector::new(Path::new("/w"));
+        let mut preview = |text| {
+            let event = SessionEvent::ToolOutput {
+                id: "call-1".into(),
+                text,
+            };
+            serde_json::to_value(projector.update(&event).unwrap()).unwrap()
+        };
+        let tail = "x".repeat(MAX_TOOL_OUTPUT_BYTES - 1);
+        let large = preview(format!("界{tail}"));
+        assert_eq!(large["content"][0]["content"]["text"], tail);
+        let next = preview("Waiting for an answer".into());
+        assert!(next["content"][0]["content"]["text"] == "Waiting for an answer");
+    }
+
+    #[test]
     fn canonical_interruption_keeps_the_reason_and_partial_output_without_audit_lines() {
         let mut projector = Projector::new(Path::new("/w"));
         let result = ToolResult::legacy(
@@ -799,6 +807,10 @@ mod tests {
             SessionEvent::ToolOutput {
                 id: "call-1".into(),
                 text: "running 1 test".into(),
+            },
+            SessionEvent::ToolOutput {
+                id: "call-1".into(),
+                text: "running 1 test\ntest first ... ok".into(),
             },
             SessionEvent::ToolResult {
                 id: "call-2".into(),
