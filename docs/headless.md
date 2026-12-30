@@ -86,9 +86,14 @@ Every JSON object and stream event carries `schema_version: 1`; the
 [compatibility contract](compatibility.md) governs changes. Human-readable
 text and TUI layout are *not* machine-readable surfaces.
 
-**`text`** — assistant output streams to **stdout**; reasoning (prefixed
-`[reasoning]`), progress, tool activity, errors, the compact completion
-report, and `Resume: bonsai -c <id>` go to **stderr**.
+**`text`** streams the assistant’s answer to **stdout**. Progress, tool
+activity, errors, the compact completion report and
+`Resume: bonsai -c <id>` go to **stderr**.
+
+In `text` and `json`, reasoning fragments on stderr join up into lines.
+Each nonempty line starts with `[reasoning]`. Use `--report brief` for a
+quiet JSON summary or `--output-format stream-json` for the individual
+`reasoning_delta` events.
 
 A finished run's status output ends with one line naming the runtime breakdown
 — the clock the budget charged, critical path, active compute, waiting, and a

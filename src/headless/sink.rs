@@ -13,10 +13,41 @@ type SharedWriter = Arc<StdMutex<Box<dyn Write + Send>>>;
 /// backward compatible; a breaking payload change must increment this value.
 const HEADLESS_OUTPUT_SCHEMA_VERSION: u32 = 1;
 
+/// Buffer short fragments while allowing long lines to stream with one label.
+struct ProgressWriter {
+    writer: io::BufWriter<Box<dyn Write + Send>>,
+    reasoning_open: bool,
+}
+
+impl ProgressWriter {
+    fn reasoning_delta(&mut self, text: &str) -> io::Result<()> {
+        for part in text.split_inclusive('\n') {
+            if !self.reasoning_open && part != "\n" {
+                self.writer.write_all(b"[reasoning] ")?;
+            }
+            self.writer.write_all(part.as_bytes())?;
+            self.reasoning_open = !part.ends_with('\n');
+            if !self.reasoning_open {
+                self.writer.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_reasoning(&mut self) -> io::Result<()> {
+        if self.reasoning_open {
+            self.writer.write_all(b"\n")?;
+            self.reasoning_open = false;
+            self.writer.flush()?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct HeadlessSink {
     format: OutputFormat,
     stdout: SharedWriter,
-    stderr: SharedWriter,
+    stderr: StdMutex<ProgressWriter>,
     assistant_output: StdMutex<String>,
     assistant_line_open: StdMutex<bool>,
     write_error: StdMutex<Option<String>>,
@@ -112,7 +143,10 @@ impl HeadlessSink {
         Self {
             format,
             stdout: Arc::new(StdMutex::new(stdout)),
-            stderr: Arc::new(StdMutex::new(stderr)),
+            stderr: StdMutex::new(ProgressWriter {
+                writer: io::BufWriter::new(stderr),
+                reasoning_open: false,
+            }),
             assistant_output: StdMutex::new(String::new()),
             assistant_line_open: StdMutex::new(false),
             write_error: StdMutex::new(None),
@@ -177,6 +211,7 @@ impl HeadlessSink {
     }
 
     pub(crate) fn finish(&self, output: &HeadlessFinalOutput) -> Result<()> {
+        self.with_stderr(ProgressWriter::finish_reasoning);
         if let Some(outcome) = output.managed.as_ref()
             && let Ok(mut capture) = self.managed_capture.lock()
         {
@@ -238,6 +273,7 @@ impl HeadlessSink {
     }
 
     pub(crate) fn finish_pending_writes(&self) -> Result<()> {
+        self.with_stderr(ProgressWriter::finish_reasoning);
         if let Some(error) = self.take_write_error() {
             anyhow::bail!("{error}");
         }
@@ -294,7 +330,20 @@ impl HeadlessSink {
     }
 
     fn write_stderr(&self, text: &str) {
-        if let Err(err) = Self::write_to(&self.stderr, text) {
+        self.with_stderr(|progress| {
+            progress.finish_reasoning()?;
+            progress.writer.write_all(text.as_bytes())?;
+            progress.writer.flush()
+        });
+    }
+
+    fn with_stderr(&self, write: impl FnOnce(&mut ProgressWriter) -> io::Result<()>) {
+        let result = self
+            .stderr
+            .lock()
+            .map_err(|err| io::Error::other(format!("output lock poisoned: {err}")))
+            .and_then(|mut progress| write(&mut progress));
+        if let Err(err) = result {
             self.remember_write_error(err.to_string());
         }
     }
@@ -408,6 +457,9 @@ impl OutputSink for HeadlessSink {
     }
 
     fn assistant_delta(&self, text: &str) {
+        if !text.is_empty() {
+            self.with_stderr(ProgressWriter::finish_reasoning);
+        }
         self.recorder.assistant_delta(text);
         if let Ok(mut output) = self.assistant_output.lock() {
             output.push_str(text);
@@ -430,6 +482,7 @@ impl OutputSink for HeadlessSink {
     }
 
     fn assistant_done(&self) {
+        self.with_stderr(ProgressWriter::finish_reasoning);
         self.recorder.assistant_done();
         let had_open_line = self
             .assistant_line_open
@@ -448,7 +501,7 @@ impl OutputSink for HeadlessSink {
         self.recorder.reasoning_delta(text);
         match self.format {
             OutputFormat::Text | OutputFormat::Json => {
-                self.write_stderr(&format!("[reasoning] {text}\n"));
+                self.with_stderr(|progress| progress.reasoning_delta(text));
             }
             OutputFormat::StreamJson => {
                 let _ = self.write_stream_event(&StreamTextEvent {
@@ -460,6 +513,7 @@ impl OutputSink for HeadlessSink {
     }
 
     fn attempt_started(&self) {
+        self.with_stderr(ProgressWriter::finish_reasoning);
         self.recorder.attempt_started();
     }
 
@@ -922,6 +976,76 @@ mod tests {
         assert_eq!(events[0]["type"], "error");
         assert_eq!(events[0]["text"], "provider missing");
         assert!(read_buffer(&stderr_buffer).is_empty());
+    }
+
+    #[test]
+    fn reasoning_joins_fragments_and_preserves_lines_on_stderr() {
+        for format in [OutputFormat::Text, OutputFormat::Json] {
+            let (stdout, out) = BufferWriter::new();
+            let (stderr, err) = BufferWriter::new();
+            let sink = HeadlessSink::new(format, Box::new(stdout), Box::new(stderr));
+            for text in ["", "Fix", " parse", "_amount", "  café\n\n", "  Nex", "t"] {
+                sink.reasoning_delta(text);
+            }
+            assert_eq!(read_buffer(&err), "[reasoning] Fix parse_amount  café\n\n");
+            sink.tool_output("1", "ready");
+            sink.reasoning_delta("done\n");
+            sink.status("finished");
+            sink.finish_pending_writes().unwrap();
+            assert_eq!(
+                read_buffer(&err),
+                "[reasoning] Fix parse_amount  café\n\n[reasoning]   Next\n[tool:1 output] ready\n[reasoning] done\nfinished\n"
+            );
+            assert!(read_buffer(&out).is_empty());
+        }
+    }
+
+    #[test]
+    fn reasoning_flushes_at_retry_answer_and_run_boundaries() {
+        let (stdout, out) = BufferWriter::new();
+        let (stderr, err) = BufferWriter::new();
+        let sink = HeadlessSink::new(OutputFormat::Json, Box::new(stdout), Box::new(stderr));
+        sink.attempt_started();
+        sink.reasoning_delta("fir");
+        sink.reasoning_delta("st");
+        sink.attempt_discarded();
+        sink.attempt_started();
+        sink.reasoning_delta("sec");
+        sink.reasoning_delta("ond");
+        sink.assistant_delta("answer");
+        sink.reasoning_delta("th");
+        sink.reasoning_delta("ird");
+        sink.finish(&sample_final()).unwrap();
+
+        assert_eq!(
+            read_buffer(&err),
+            "[reasoning] first\n[retry] discarded streamed output from a failed attempt\n[reasoning] second\n[reasoning] third\n"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&read_buffer(&out)).unwrap()["output"],
+            "done"
+        );
+    }
+
+    #[test]
+    fn stream_json_preserves_individual_reasoning_deltas() {
+        let (stdout, out) = BufferWriter::new();
+        let (stderr, err) = BufferWriter::new();
+        let sink = HeadlessSink::new(OutputFormat::StreamJson, Box::new(stdout), Box::new(stderr));
+        let parts = ["Fix", " parse", "_amount\n", ""];
+        for text in parts {
+            sink.reasoning_delta(text);
+        }
+        sink.finish_pending_writes().unwrap();
+        let events: Vec<Value> = read_buffer(&out)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            events,
+            parts.map(|text| serde_json::json!({"schema_version": 1, "type": "reasoning_delta", "text": text}))
+        );
+        assert!(read_buffer(&err).is_empty());
     }
 
     #[test]
