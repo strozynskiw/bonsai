@@ -17,6 +17,7 @@ pub(super) struct CtrlCExitPrompt {
 pub(super) enum CtrlCExitPromptKind {
     Exit,
     Cancelling,
+    StopHint,
 }
 
 impl CtrlCExitPromptKind {
@@ -24,6 +25,7 @@ impl CtrlCExitPromptKind {
         match self {
             Self::Exit => "Ctrl+C again to exit",
             Self::Cancelling => "Cancelling...",
+            Self::StopHint => "Press Ctrl+C to stop the run.",
         }
     }
 }
@@ -45,10 +47,11 @@ pub(super) fn next_ctrl_c_action(
     now: Instant,
 ) -> CtrlCAction {
     if let Some(prompt) = prompt.filter(|prompt| prompt.expires_at > now) {
-        return match prompt.kind {
-            CtrlCExitPromptKind::Exit => CtrlCAction::ConfirmExit,
-            CtrlCExitPromptKind::Cancelling => CtrlCAction::ArmExit,
-        };
+        match prompt.kind {
+            CtrlCExitPromptKind::Exit => return CtrlCAction::ConfirmExit,
+            CtrlCExitPromptKind::Cancelling => return CtrlCAction::ArmExit,
+            CtrlCExitPromptKind::StopHint => {}
+        }
     }
 
     match task_state {
@@ -89,8 +92,13 @@ pub(super) fn clear_stale_ctrl_c_prompt(
 ) -> bool {
     let stale = prompt.is_some_and(|prompt| {
         prompt.expires_at <= now
-            || (prompt.kind == CtrlCExitPromptKind::Cancelling
-                && !matches!(app.task_state, TaskState::Cancelling | TaskState::Shell))
+            || match prompt.kind {
+                CtrlCExitPromptKind::Exit => false,
+                CtrlCExitPromptKind::Cancelling => {
+                    !matches!(app.task_state, TaskState::Cancelling | TaskState::Shell)
+                }
+                CtrlCExitPromptKind::StopHint => app.task_state != TaskState::Running,
+            }
     });
     if stale {
         clear_ctrl_c_prompt(app, prompt);

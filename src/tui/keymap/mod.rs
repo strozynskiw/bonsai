@@ -30,6 +30,8 @@ pub enum KeyIntent {
     Submit,
     SubmitReplacement(String),
     Steer,
+    /// Briefly show the stop shortcut without interrupting the run.
+    StopHint,
     /// Stop the running `!` command; the draft stays.
     StopShell,
     CancelOrQuit,
@@ -729,6 +731,8 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
                 KeyIntent::Action(AppAction::Transcript(TranscriptAction::ClearSelection))
             } else if !app.input().is_empty() && app.composer.vim_mode().is_none() {
                 KeyIntent::Action(AppAction::Input(InputAction::ClearInput))
+            } else if key.modifiers.is_empty() && app.task_state == TaskState::Running {
+                KeyIntent::StopHint
             } else {
                 KeyIntent::Noop
             });
@@ -3988,6 +3992,48 @@ mod tests {
             intent,
             KeyIntent::Action(AppAction::Input(InputAction::ClearInput))
         ));
+    }
+
+    #[test]
+    fn esc_hints_how_to_stop_only_while_running() {
+        let mut app = input_app_with_text("");
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        for state in [TaskState::Idle, TaskState::Cancelling, TaskState::Command] {
+            app.task_state = state;
+            assert!(matches!(map_key(esc, &app), KeyIntent::Noop));
+        }
+        app.task_state = TaskState::Running;
+        let repeat =
+            KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert!(matches!(map_key(repeat, &app), KeyIntent::Noop));
+        assert!(matches!(map_key(esc, &app), KeyIntent::StopHint));
+    }
+
+    #[test]
+    fn esc_hints_only_after_popups_and_vim_insert_mode_are_done() {
+        let mut app = input_app_with_text("/he");
+        app.task_state = TaskState::Running;
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(matches!(
+            map_key(esc, &app),
+            KeyIntent::Action(AppAction::Input(InputAction::CompletionDismiss))
+        ));
+        app.modal = Some(ModalKind::Detail(DetailModal::CommandHelp));
+        assert!(matches!(
+            map_key(esc, &app),
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
+
+        let mut app = input_app_with_text("private draft");
+        app.task_state = TaskState::Running;
+        app.composer.set_vim(true);
+        let KeyIntent::Action(action) = map_key(esc, &app) else {
+            panic!("Esc must leave Vim insert mode first")
+        };
+        app.reduce(action);
+        assert_eq!(app.composer.vim_mode(), Some(VimMode::Normal));
+        assert!(matches!(map_key(esc, &app), KeyIntent::StopHint));
+        assert_eq!(app.input(), "private draft");
     }
 
     #[test]

@@ -959,6 +959,12 @@ impl TuiLoop {
             KeyIntent::Steer => {
                 steer_active_run(&mut self.app, &self.tasks);
             }
+            KeyIntent::StopHint => set_ctrl_c_prompt(
+                &mut self.app,
+                &mut self.ctrl_c_prompt,
+                CtrlCExitPromptKind::StopHint,
+                Instant::now(),
+            ),
             KeyIntent::StopShell => {
                 self.tasks.interrupt_foreground();
                 self.app.activity.phase = Some("Stopping command".to_string());

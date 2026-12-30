@@ -335,8 +335,10 @@ brackets mark the current value. Changes apply immediately.
   Once a message is queued, `Esc` in the composer or transcript interrupts the
   foreground turn and sends the queued messages in order. Detached subagents
   keep running. In the sidebar or plan canvas, `Esc` returns to the composer.
-  `Esc` never submits the live draft and does not stop a run when no message
-  is queued. If you press `Ctrl+C` after steering but before the replacement
+  `Esc` never submits the live draft. With nothing queued, it clears an
+  ordinary draft. In an empty composer, it briefly shows how to stop the
+  run with `Ctrl+C`. Popups, selections and Vim insert mode take priority.
+  If you press `Ctrl+C` after steering but before the replacement
   starts, the steered messages stay unsent. Press `F3` on an empty composer
   to restore the latest available draft.
   Withdraw a pending message with `Up` on an empty composer, or cancel a focused
@@ -439,7 +441,7 @@ These are the defaults. You can change most of them in
 | `F7` | find text in the current session |
 | `F9` | inspect session work |
 | `F8` while idle | draft the active or next pending task. With an existing draft or attachment, preview the suggestion separately. Nothing is sent. |
-| `Esc` while running | leave the sidebar or plan canvas, clear a selection, or steer queued messages from chat. The draft stays unsent |
+| `Esc` while running | leave the sidebar or plan canvas, clear a selection, or steer queued messages from chat. With an empty composer and queue, show the `Ctrl+C` hint |
 | `Esc` while a `!` command runs | stop the command from the composer or transcript. The draft stays |
 | `Esc` otherwise | progressive: dismiss popup → clear selection → clear draft → close modal |
 

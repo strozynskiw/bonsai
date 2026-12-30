@@ -324,9 +324,10 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
                 Fixed("! at the start"),
                 "run the draft as a shell command; Esc stops it",
             ),
+            (Fixed("Esc"), "return from sidebar or plan"),
             (
-                Fixed("Esc"),
-                "return from sidebar or plan, steer queued messages in chat",
+                Fixed("Esc in chat"),
+                "steer queued messages, or show Ctrl+C on an empty draft",
             ),
             (All(A::SwitchAgent), "switch agent"),
             (Fixed("Tab"), "complete / cycle focus"),

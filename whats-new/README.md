@@ -21,6 +21,12 @@ in one and type a draft in the other. Open **Inbox** from the top bar.
 Check that the request is there, then press **Esc**. Your draft and
 scroll position should be just as you left them.
 
+## Find the stop key (next release)
+
+Press Esc while Bonsai is working with an empty draft and no queued
+messages. The hint explains that Ctrl+C stops the run. Check that the run
+continues until you actually press Ctrl+C.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open

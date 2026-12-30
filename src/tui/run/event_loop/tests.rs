@@ -2448,6 +2448,33 @@ fn ctrl_c_cancelling_after_escape_stops_remaining_subagents() {
 }
 
 #[test]
+fn esc_hints_expire_on_timeout_or_stop_and_never_arm_exit() {
+    let now = Instant::now();
+    let mut app = app();
+    let mut prompt = None;
+    for (state, at) in [
+        (TaskState::Running, now + CTRL_C_EXIT_WINDOW),
+        (TaskState::Idle, now),
+    ] {
+        app.task_state = TaskState::Running;
+        set_ctrl_c_prompt(&mut app, &mut prompt, CtrlCExitPromptKind::StopHint, now);
+        assert!(!clear_stale_ctrl_c_prompt(&mut app, &mut prompt, now));
+        assert_eq!(
+            app.notices.shutdown.as_deref(),
+            Some("Press Ctrl+C to stop the run.")
+        );
+        assert_eq!(
+            next_ctrl_c_action(app.task_state, false, prompt, now),
+            CtrlCAction::CancelRun
+        );
+        app.task_state = state;
+        assert!(clear_stale_ctrl_c_prompt(&mut app, &mut prompt, at));
+        assert!(app.notices.shutdown.is_none());
+        assert!(prompt.is_none());
+    }
+}
+
+#[test]
 fn ctrl_c_idle_with_running_subagents_cancels_them() {
     let now = Instant::now();
     assert_eq!(
