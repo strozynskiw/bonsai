@@ -1467,14 +1467,25 @@ async fn failed_command_tail_requires_the_original_capture_and_both_exit_codes()
 
 #[tokio::test]
 async fn failed_command_tail_requires_both_streams_in_one_exact_order() {
+    check_two_stream_command_tail(
+        1,
+        "[Command failure summary]\ncommand: run-tests\nexit_code: 1\ntimed_out: false\n\n",
+    );
+}
+
+#[tokio::test]
+async fn worker_command_tail_requires_both_success_streams_in_one_exact_order() {
+    check_two_stream_command_tail(0, "");
+}
+
+fn check_two_stream_command_tail(code: i32, prefix: &str) {
     let fixture = TestFixture::new();
     let mut agent = review_agent(&fixture, String::new());
     agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
-    let call = test_tool_call("failed", "bash", r#"{"command":"run-tests"}"#);
+    let call = test_tool_call("check", "bash", r#"{"command":"run-tests"}"#);
     let mut check = |stdout: &str, stderr: &str, body: &str, duplicate: bool| {
         let kept = format!(
-            "[Command failure summary]\ncommand: run-tests\nexit_code: 1\ntimed_out: false\n\n\
-             {body}\n\n[Command summary]\ncommand: run-tests\nexit_code: 1\ntimed_out: false\n\
+            "{prefix}{body}\n\n[Command summary]\ncommand: run-tests\nexit_code: {code}\ntimed_out: false\n\
              duration: 1s\nstdout_bytes: {}\nstderr_bytes: {}\ncombined_output_chars: {}",
             stdout.len(),
             stderr.len(),
@@ -1487,13 +1498,13 @@ async fn failed_command_tail_requires_both_streams_in_one_exact_order() {
             rendered: raw.clone(),
             stdout: stdout.into(),
             stderr: stderr.into(),
-            exit_code: Some(1),
+            exit_code: Some(code),
             timed_out: false,
             truncation: None,
         };
         let detail = crate::agent::output::tool_context_detail(&call, &result);
         agent.tool_context_details.insert(call.id.clone(), detail);
-        let wire = agent.outgoing_messages_for(&[tool_result_message("failed", &raw)]);
+        let wire = agent.outgoing_messages_for(&[tool_result_message("check", &raw)]);
         let text = crate::agent::message_content_string(&wire[0]);
         assert_eq!(text, if duplicate { kept } else { raw });
     };
