@@ -233,6 +233,9 @@ the split, such as package boundaries. Balance by work and group tiny edits \
 with shared setup. For small jobs prefer two balanced tasks unless asked otherwise. Add workers \
 for substantial independent work (maximum {MAX_PARALLEL_TASKS}). If the goal cannot split, \
 explain why and draft an ordinary plan.
+- For equally balanced splits within one scope, group changes that can share one test \
+invocation. Merges can replay each check. When implementations must agree, share an example \
+and expected result where runtime defaults differ.
 - Give each task an `id` and list every file it may change in `files`, including tests. For another \
 opened repository set `folder` and use paths relative to it. Review repositories separately.
 - Use `depends_on` for true prerequisites such as a package API. Order edits to the same file.
@@ -524,6 +527,10 @@ mod tests {
         let prompt = split_goal_prompt("Update the parser and the API");
         for instruction in [
             "Balance by work",
+            "For equally balanced splits within one scope",
+            "group changes that can share one test invocation",
+            "When implementations must agree",
+            "example and expected result where runtime defaults differ",
             "For small jobs prefer two balanced tasks unless asked otherwise",
             "For a routine split, aim for a one-sentence overview",
             "2–3 short bullets in `Implementation details`",

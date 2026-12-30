@@ -11,6 +11,19 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Review how a batch groups tests (unreleased)
+
+In a project with independent Python and JavaScript clients, try
+
+```text
+/batch Fix CSV parsing and reporting in both clients. Keep their output identical.
+```
+
+When two splits balance the work equally well, the planner now favors
+tasks that can run related tests together. Look for an example both
+clients should handle the same way. Check each task’s files before you
+start, then confirm both suites pass on the combined result.
+
 ## See why a batch asks again (unreleased)
 
 In Ask mode, try `/batch Fix the parser, report and export in separate

@@ -252,6 +252,14 @@ phase as a dependency for this shortcut. Implicit or partial dependencies,
 unresolved questions, overlapping paths or a failed planning step keep
 the planner involved. Review the scope and dependencies before starting.
 
+If two splits have similar workloads, look for tests that can run
+together in one checkout. For example, two independent implementations
+might each have parser and report tests. A single worker can check both
+Python components with `python3 -m unittest test_parse test_report`.
+This can reduce repeated checks when the changes come together.
+Keep real dependencies and package boundaries intact. Agree on an
+example input and expected output if the implementations must match.
+
 The planner and built-in writers can use `read_files` to inspect two to
 eight named text files in one turn. For up to four files it requests the
 first 100 lines of each. For five to eight files it skips files over 12 KiB
