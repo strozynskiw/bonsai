@@ -1000,7 +1000,10 @@ mod tests {
         let fixture = TestStorage::new().await;
         let writer = fixture.start_session().await;
         std::fs::write(fixture.project_path().join("visible.txt"), "current\n").unwrap();
-        let _write_guard = fixture
+        // Keep physical filesystem/scheduler latency outside the logical
+        // deadline. Waiting for a lease still advances this controlled clock.
+        let _clock = PausedClock::start();
+        let write_guard = fixture
             .storage
             .acquire_workspace_write_lock(fixture.project_path(), writer)
             .await
@@ -1019,6 +1022,29 @@ mod tests {
             panic!("read tool returned an unexpected output variant");
         };
         assert!(text.contains("current"), "{text}");
+        let _io = hold_clock();
+        write_guard.confirm_held().await.unwrap();
+        assert_eq!(write_guard.status(), WorkspaceLeaseStatus::Held);
+        let contender = fixture.start_session().await;
+        let project_id = fixture
+            .storage
+            .ensure_project(fixture.project_path())
+            .await
+            .unwrap();
+        assert!(
+            fixture
+                .storage
+                .try_acquire_workspace_write_lock(
+                    project_id,
+                    contender,
+                    i64::from(std::process::id()),
+                    now_ms(),
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "the successful reader must leave the original writer exclusive"
+        );
     }
 
     #[tokio::test]
