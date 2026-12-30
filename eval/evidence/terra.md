@@ -223,11 +223,11 @@ Parallel finished 44% sooner in this pair and used 69% more uncached
 input. One pair with two incomplete results cannot justify changing
 the experimental status.
 
-#### Four more pairs on the same importer
+#### Five more pairs on the same importer
 
 The starting tree, grader, model, effort, approval policy and shell
 network restrictions stayed fixed. We alternated which mode ran first.
-Solo went first on 72d8ad0 and eb8d8b3. Elapsed time includes any
+Solo went first on 72d8ad0, eb8d8b3 and 26c37d9. Elapsed time includes
 waits, which can overlap other work.
 
 | Build | Mode | Elapsed (s) | Wait (s) | Requests | Cached input | Uncached input | Output | Visible | Hidden | Reverts caught by assertion |
@@ -240,6 +240,8 @@ waits, which can overlap other work.
 | eb8d8b3 | Parallel | 148.430 | 55.109 | 38 | 226,626 | 39,068 | 9,451 | 21 | 115/115 | 4/6 |
 | 3939986 | Parallel | 158.195 | 46.171 | 40 | 260,544 | 42,751 | 9,722 | 27 | 115/115 | 6/6 |
 | 3939986 | Solo | 206.491 | 5.856 | 27 | 313,596 | 18,961 | 7,492 | 21 | 115/115 | 6/6 |
+| 26c37d9 | Solo | 200.351 | 7.853 | 27 | 319,067 | 19,245 | 7,239 | 19 | 115/115 | 6/6 |
+| 26c37d9 | Parallel | 136.720 | 39.196 | 40 | 283,877 | 43,127 | 9,521 | 25 | 115/115 | 6/6 |
 
 On 72d8ad0 two research agents inspected the same components as the planner.
 Planning took 69.165 seconds, review 4.073 and execution 113.809. The parallel
@@ -267,9 +269,17 @@ answers in new regression tests. Planning took 19.016 seconds, review
 Chrome exercises. The parallel workers edited all six test files before
 their corresponding implementations. Solo edited all six afterwards.
 
-**Keep parallel work experimental.** Parallel finished 23% sooner in the
-latest pair but used 2.25 times the uncached input. Across all five
-pairs, two parallel and four solo exports passed the full rubric.
-The builds changed between pairs. These runs cannot establish that the
-guidance caused the improvement. The subscription reported token counts
-without a monetary cost.
+On 26c37d9 both clean exports passed the full rubric and Chrome exercise.
+The planner spent 17.896 seconds splitting the task, followed by 2.169
+seconds of review and 116.654 seconds of execution. Parallel needed 13
+one-time Python approvals compared with two solo. Five of those 13 were
+for targeted checks on the two successive merged trees. The change to
+follow-up requests in this build takes effect after the timed task.
+
+**Keep parallel work experimental.** The sixth parallel run finished
+31.8% sooner but used 2.24 times the uncached input. Across all six pairs
+the median elapsed times were 142.6 seconds parallel and 207.5 seconds
+solo. Three parallel exports and five solo exports passed the full
+rubric. The builds changed between pairs, so this comparison cannot
+isolate the effect of any single change. The subscription reported
+token counts without a monetary cost.
