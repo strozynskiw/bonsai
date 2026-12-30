@@ -321,8 +321,8 @@ option { background: var(--surface); color: var(--text); }
 .menu { position: absolute; z-index: 5; top: 100%; left: 0; width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 48px var(--shadow); }
 .menu button { display: block; width: 100%; min-height: 36px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--text-2); text-align: left; font-size: var(--type-small); cursor: pointer; }
 .menu button:hover { background: var(--surface-active); color: var(--text); }
-/* One row at every width: the title gives way first. A connection problem adds its own row. */
-.topbar:has(#conn:empty) { flex-wrap: nowrap; }
+/* Prefer a single row. On phones allow a long goal or connection status to wrap. */
+.topbar:where(:has(#conn:empty)) { flex-wrap: nowrap; }
 @media (max-width: 1000px) {
   .ctx-word, .shell:not(.home) #usage { display: none; }
   /* An open chat keeps its panels and context here. Other tools move into Chat options. */
@@ -1674,7 +1674,7 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .topbar :is(.brand, .panel-open, #needs-you) { height: 44px; min-width: 44px; }
   .topbar #session-title { flex: 1 1 5ch; max-width: none; }
   .shell .topbar:has(#chat-menu:not([hidden])) { padding: 4px 6px; min-height: 52px; gap: 0; }
-  .topbar:has(#chat-menu:not([hidden])) #session-title { flex: 1 1 0; padding-inline: 5px; }
+  .topbar:has(#chat-menu:not([hidden])) #session-title { flex: 1 1 48px; padding-inline: 5px; }
   .topbar #chat-menu { order: 2; }
   .topbar #chat-menu-open { font-size: 1.25rem; }
   .topbar #ctx-meter { flex-direction: column-reverse; gap: 2px; min-width: 44px; height: 44px; justify-content: center; padding-inline: 6px; font-size: var(--type-meta); }
@@ -1690,8 +1690,7 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .shell:has(#approval:not([hidden])) #needs-you span { margin-left: 5px; }
   .palette-open { font-size: 0; border: 0; padding: 0; }
   .palette-open::after { content: '>_'; font: bold 1rem var(--mono); }
-  .shell:not(.reviewing) .run-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; order: 3; flex: 1 1 9ch; justify-content: flex-end; white-space: normal; }
-  .shell:not(.reviewing) #run-summary { flex: 1 0 calc(100% - 130px); justify-content: flex-start; margin: 0 6px; }
+  .shell:not(.reviewing) #run-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; order: 3; margin: 0 6px; white-space: normal; }
   .shell:not(.reviewing) #run-summary:has([data-state="idle"] + :empty) { display: none; }
   #run-progress { text-wrap: balance; }
   .shell.home #needs-you { display: none; }

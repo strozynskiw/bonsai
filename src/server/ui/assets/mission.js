@@ -820,7 +820,7 @@ export class MissionView {
               if (name !== 'discover_tools') lines.push([(name === 'bash' ? '$' : name) + ' ' + summarizeArgs({ name, args: tool.arguments }),
                 status === 'succeeded' ? '' : TOOL_STATUS[status]]);
             }
-          } else if (type === 'assistant_message' && data.text) lines.push([data.text.replaceAll('`', ''), 'Bonsai']);
+          } else if (type === 'assistant_message' && data.text) lines.push([data.text.replace(/(^|[^`\\])`([^`\n]+)`(?!`)/g, '$1$2'), 'Bonsai']);
         }
         if (!lines.length) return;
         this.log.append(el('h2', '', 'Recent activity'));

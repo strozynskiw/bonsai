@@ -55,6 +55,30 @@ async function check() {
       assert.ok(await fits());
       assert.equal(await size(), width <= 600 ? 16 : 15);
       if (width <= 600) {
+        // Exercise the non-idle header synchronously, without racing a short mock run.
+        const header = await page.evaluate(() => {
+          const state = document.getElementById('run-state');
+          const detail = document.getElementById('run-progress');
+          const title = document.getElementById('session-title');
+          const saved = [state.dataset.state, state.textContent, detail.textContent];
+          const layouts = [];
+          for (const [status, progress] of [['running', ''], ['goal active 2m 15s', '12/18 tasks']]) {
+            state.dataset.state = 'running';
+            state.textContent = status;
+            detail.textContent = progress;
+            layouts.push({
+              fits: document.documentElement.scrollWidth <= innerWidth,
+              title: title.clientWidth,
+              status: state.clientWidth,
+            });
+          }
+          [state.dataset.state, state.textContent, detail.textContent] = saved;
+          return layouts;
+        });
+        for (const layout of header) {
+          assert.ok(layout.fits, 'Keep the active header inside ' + width);
+          assert.ok(layout.title >= 48 && layout.status > 0, 'Leave room for the title and status at ' + width);
+        }
         // Measure the idle space reserved for the dock, independent of
         // scroll position and any transient Jump to latest button.
         const { gap, insets } = await page.evaluate(() => {
@@ -132,7 +156,9 @@ async function check() {
     // A project with no build command needs to show the full setting,
     // even beside a persistent sidebar and at larger text sizes.
     await page.setViewportSize({width:768, height:750});
-    await page.click('#palette-open');
+    assert.ok(await page.locator('#palette-open').isHidden());
+    await page.click('#chat-menu-open');
+    await page.click('#chat-commands');
     await page.fill('#palette-input', 'Run build');
     await page.locator('#palette-list').getByText('Run build', {exact:true}).waitFor();
     await page.press('#palette-input', 'Enter');
