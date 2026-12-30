@@ -68,17 +68,22 @@ pub(crate) fn shell_name(shell: &str) -> &str {
         .unwrap_or("custom")
 }
 
+/// Compare tool names without changing the displayed or executed command.
+/// Only a Windows .exe suffix opts into case-insensitive comparison.
+pub(crate) fn executable_name(path: &str) -> Cow<'_, str> {
+    let name = shell_name(path);
+    match name.rsplit_once('.') {
+        Some((stem, suffix)) if suffix.eq_ignore_ascii_case("exe") => {
+            Cow::Owned(stem.to_ascii_lowercase())
+        }
+        _ => Cow::Borrowed(name),
+    }
+}
+
 /// Configure the spawned shell without changing the displayed or authorized
 /// command. A fallback sh may lack pipefail, depending on its implementation.
 pub(crate) fn model_shell_script<'a>(shell: &str, command: &'a str) -> Cow<'a, str> {
-    // Keep POSIX executable names case-sensitive. Windows launchers
-    // can vary the case of both the interpreter and its extension.
-    let name = shell_name(shell);
-    let executable = name
-        .rsplit_once('.')
-        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("exe"))
-        .map(|(stem, _)| stem.to_ascii_lowercase());
-    match executable.as_deref().unwrap_or(name) {
+    match executable_name(shell).as_ref() {
         "bash" | "zsh" | "ksh" => Cow::Owned(format!("set -o pipefail\n{command}")),
         "sh" => Cow::Owned(format!(
             "if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi\n{command}"

@@ -4,6 +4,7 @@ mod go;
 
 use super::*;
 use crate::tool::ScriptLink;
+use crate::util::shell::executable_name;
 
 /// Recognize only unambiguous imperative requests for conventionally named
 /// shell checks. Quoted prose, conditional, and negative language stays unclassified.
@@ -828,16 +829,18 @@ enum FileTest {
 }
 
 fn file_test(command: &str) -> Option<FileTest> {
-    if !matches!(
-        command.split_ascii_whitespace().next(),
-        Some("ruby" | "prove")
-    ) {
+    let binary = command.split_ascii_whitespace().next()?;
+    let name = executable_name(binary);
+    let runner = name.as_ref();
+    if !matches!(runner, "ruby" | "prove") {
         return None;
     }
     let script = crate::tool::shell_script(command)?;
     let (first, rest) = script.commands.split_first()?;
     let mut args = first.words.iter().map(String::as_str);
-    let runner = args.next()?;
+    if args.next()? != binary {
+        return None;
+    }
     let file = match (runner, args.next()?) {
         ("ruby", "-Ilib" | "-Itest") | ("prove", "-l") => args.next()?,
         (_, file) => file,
@@ -990,7 +993,8 @@ fn classify_verification_check(
     };
 
     let (binary, arguments) = arguments.split_first()?;
-    let program = binary.rsplit('/').next()?;
+    let name = executable_name(binary);
+    let program = name.as_ref();
     let args = arguments.iter().map(String::as_str).collect::<Vec<_>>();
     // These flags exit without running a check, even with a zero exit status.
     if args.iter().any(|arg| {
@@ -1754,6 +1758,60 @@ mod tests {
                 observed_check_output(command, stdout, stderr),
                 status,
                 "{command}: {stdout} {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_runner_names_require_the_same_test_evidence() {
+        use VerificationCheckStatus::{Passed, Pending};
+
+        for (command, empty) in [
+            (
+                r#""C:/QA tools/PyThOn.ExE" -B -m unittest"#,
+                "Ran 0 tests in 0.001s\nOK\n",
+            ),
+            ("python3.exe -m unittest", "Ran 0 tests in 0.001s\nOK\n"),
+            (
+                "Ruby.Exe -Ilib test/test_pages.rb",
+                "0 runs, 0 assertions, 0 failures, 0 errors, 0 skips",
+            ),
+            (
+                "prove.exe -l t/export.t",
+                "Files=1, Tests=0\nResult: NOTESTS",
+            ),
+            ("NODE.EXE --test", "# tests 0\n# pass 0\n# fail 0\n"),
+            ("go.exe test ./...", "?  example.org/app\t[no test files]\n"),
+            (
+                "Cargo.Exe test",
+                "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+            ),
+        ] {
+            assert_eq!(
+                observed_check_output(command, empty, ""),
+                Pending,
+                "{command}"
+            );
+            assert_eq!(
+                observed_verification_kind(command),
+                Some(VerificationKind::Test),
+                "{command}"
+            );
+        }
+
+        assert_eq!(
+            observed_check_output("python.exe -m unittest", "", "Ran 1 test in 0.001s\nOK\n"),
+            Passed
+        );
+        assert_eq!(
+            observed_verification_kind("GO.EXE build ./..."),
+            Some(VerificationKind::Build)
+        );
+        for name in ["Python", "python.exe.cmd", "python.exe.exe", "mypython.exe"] {
+            assert_eq!(
+                observed_verification_kind(&format!("{name} -m unittest")),
+                None,
+                "{name}"
             );
         }
     }

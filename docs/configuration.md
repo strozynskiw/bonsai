@@ -211,6 +211,11 @@ space. For readability, quote arguments such as `'invoice '` in the
 command so the last space is visible. This applies to the combined
 project checks in `/batch` and to `bonsai recheck` as well.
 
+Test output checks also recognize runner names ending in `.exe` regardless
+of case. For example, `Python.exe -m unittest` reporting zero tests leaves
+verification incomplete, just like `python -m unittest`. This applies to
+how Bonsai reads test results. Native Windows support is still in progress.
+
 For a Make project, ask the agent to run `make test` from the project root.
 Bonsai can use that exact command as test evidence when it runs on the
 delivered files and exits successfully. A Makefile alone selects no test
