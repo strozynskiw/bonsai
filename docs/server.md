@@ -71,7 +71,9 @@ In a narrow chat, open **⋯** for **Find in chat**, **Command palette** and
 right. The agent, model and autonomy controls sit below the draft. For file
 edits, **Allow once** and **Deny** sit side by side. Open **More options**
 to see any session or project rules before deciding.
-On short screens, scroll the preview to see the rest of the change.
+For a single workspace file, the heading shows the action, path and line
+counts above the changed lines. Scroll a long path to see its end, or
+scroll through a large diff while keeping the decision buttons in reach.
 
 Phone replies use the browser’s base text size and follow Appearance.
 Tap the context percentage to open the run tabs. Code blocks wrap by default.

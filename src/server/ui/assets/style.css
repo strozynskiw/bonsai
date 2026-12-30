@@ -721,23 +721,29 @@ button.file-count:hover { color: var(--link); }
 .approval .prompt { border: 0; padding: 0; margin: 0; background: none; }
 .approval .prompt:focus { outline: 0; }
 .approval:has(.prompt:focus-visible) { outline: 2px solid var(--link); outline-offset: -2px; }
-/* A short window shortens the request, never the answers. */
-.approval .prompt .target { max-height: min(340px, calc(56dvh - 150px)); }
-.approval div.target > :first-child { color: var(--text); }
+/* Give the preview the space left by the actual heading, actions and queue. */
+.approval:has(.prompt:not([hidden]) > .target) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  & .pending { display: grid; min-height: 0; min-width: 0; }
+  & .prompt { min-height: 0; min-width: 0; }
+  & .target { min-height: 44px; max-height: none; }
+  & .queue { max-height: clamp(44px, 56dvh - 18rem, 206px); }
+}
 .queue { list-style: none; margin: 10px -6px 0; padding: 6px 0 0; border-top: 1px solid var(--hairline); max-height: 206px; overflow-y: auto; }
 .queue button { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; min-height: 32px; padding: 0 6px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: var(--type-small); color: var(--text-2); cursor: pointer; }
 .queue button:enabled:hover { color: var(--text); }
 .queue button:disabled { color: var(--meta); }
 .queue .marker { font-family: var(--mono); color: var(--accent); }
 .queue .what { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.approval:has(.queue:not([hidden])) .target { height: clamp(84px, 14dvh, 120px); }
 @media (max-height: 640px) {
   .queue { display: none; }
-  .approval:has(.queue:not([hidden])) .target { height: auto; }
 }
 .prompt { border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
 .prompt .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .prompt .title { font-weight: 600; overflow-wrap: anywhere; }
+.prompt .title:has(.path) { display: flex; min-width: 0; white-space: pre; }
+.prompt .title .path { overflow: auto; text-overflow: ellipsis; }
 .prompt .detail { color: var(--meta); font-size: var(--type-meta); }
 .prompt .question { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .prompt .target { margin: 0; font-family: var(--mono); font-size: var(--type-small); color: var(--text-2); white-space: pre-wrap; word-break: break-word; max-height: 190px; overflow-y: auto; }
@@ -1752,18 +1758,6 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .prompt { padding: 14px; }
   .approval { padding: 12px 12px 6px; margin-bottom: 8px; border-radius: 14px; }
   .approval .prompt { gap: 8px; }
-  /* Fit the command above its reason and decisions. A queue needs
-     the whole card to scroll, as on short screens. */
-  @media (height > 450px) {
-    .approval:has(pre.target + .question):has(.queue[hidden]) {
-      display: grid;
-      & .pending { display: grid; min-height: 0; }
-      & .prompt { min-height: 0; }
-      & .target { min-height: 44px; }
-    }
-  }
-  .approval .target .stats:has(+ .file), .approval .target .stats + .file { display: inline; }
-  .approval .target .stats + .file { margin-left: 1em; }
   .approval .actions > .button.quiet { color: var(--text); border: 1px solid var(--border); }
   .prompt .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prompt .actions > .button { height: auto; padding: 8px 10px; }
@@ -1843,7 +1837,6 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .approval { padding: 8px; }
   .approval .prompt { gap: 6px; }
   .approval .attention-label { display: none; }
-  .approval .prompt .target { max-height: clamp(44px, 100dvh - 360px, 150px); }
 }
 /* A landscape phone or an open keyboard leaves little room for a second
    scroll area. Scroll the whole request and keep its answers together. */
@@ -1867,7 +1860,8 @@ p.verification { margin: 0; font-size: var(--type-meta); }
     .prompt:has(pre.target) .head::after { content: "Scroll ↓"; font-size: var(--type-meta); font-weight: 600; }
   }
   .approval .prompt .target { max-height: none; padding-block: 4px; line-height: 1.4; }
-  .approval .prompt div.target { padding-block: 2px; line-height: 1.25; }
+  .approval .prompt:has(div.target) { gap: 2px; line-height: 1.15; }
+  .approval .prompt div.target { padding-block: 2px; line-height: inherit; }
   .approval .target ~ .actions {
     background: var(--surface);
     border-top: 1px solid var(--hairline);

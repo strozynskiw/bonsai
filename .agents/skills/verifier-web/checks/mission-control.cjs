@@ -30,8 +30,10 @@ async function check() {
     await send('ask checks');
     await page.waitForSelector('.pending .option');
     await page.click('#new-session');
-    await send('write example.txt');
+    const file = 'exchange_rates_'.repeat(7) + 'example.txt';
+    await send('write ' + file);
     await page.waitForSelector('.pending .button.primary');
+    assert.equal(await page.locator('#pending .title').textContent(), 'Write new ' + file + ' · +1 -0');
     const waiting = page.locator('#conversation .tool.running .tool-state').last();
     await waiting.waitFor();
     assert.equal(await waiting.innerText(), 'Awaiting approval');
@@ -57,7 +59,8 @@ async function check() {
         assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height);
         for (const name of ['Allow once', 'Deny']) {
           const box = await panel.getByRole('button', {name, exact:true}).boundingBox();
-          assert.ok(box && box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height,
+          assert.ok(box && box.x >= bounds.x && box.x + box.width <= bounds.x + bounds.width
+            && box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height,
             name + ' clipped at ' + width + '×' + height + ' (' + size + ')');
         }
         const target = await panel.locator('.target').boundingBox();
@@ -65,8 +68,12 @@ async function check() {
           'Keep the file preview readable at ' + width + '×' + height);
         const line = await panel.locator('.target .added').first().boundingBox();
         const actions = await panel.locator('.target ~ .actions').boundingBox();
-        assert.ok(line && actions && line.y >= target.y && line.y + line.height <= actions.y,
+        assert.ok(line && actions && line.y >= target.y && line.y + line.height <= Math.min(target.y + target.height, actions.y),
           'The approval buttons covered the changed line at ' + width + '×' + height + ' (' + size + ')');
+        // A long, unbreakable name must scroll independently of the decisions.
+        const path = panel.locator('.title .path');
+        assert.ok(await path.evaluate(n => n.scrollWidth > n.clientWidth && n.clientWidth > 0));
+        assert.ok(await panel.evaluate(n => n.scrollWidth <= n.clientWidth));
         const stop = await page.locator('#stop').boundingBox();
         assert.ok(stop && stop.y >= bounds.y + bounds.height && stop.y + stop.height <= height);
       }
@@ -74,6 +81,12 @@ async function check() {
     // When the keyboard is up, two follow-ups must leave enough room
     // above Allow and Deny to read the diff, even at the largest text size.
     await page.setViewportSize({width:320,height:320});
+    const pathLabel = page.locator('#approval .title .path');
+    await pathLabel.evaluate(n => { n.scrollLeft = n.scrollWidth; });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await pathLabel.evaluate(n => n.scrollLeft > 0 && getComputedStyle(n).textOverflow === 'clip'),
+      'An ellipsis must not hide the rest of the path after horizontal scrolling');
+    await pathLabel.evaluate(n => { n.scrollLeft = 0; });
     const queue = page.locator('#replies');
     for (const text of ['First', 'Second']) {
       await page.fill('#message', text);

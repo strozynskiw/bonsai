@@ -198,7 +198,27 @@ for (const [kind, scope, access, recommended, expected] of [
   const diff = '\n\n[Diff preview] +1 -0\ndiff --bonsai created file.txt\n--- /dev/null\n+++ file.txt\n@@ -0 +1 @@\n+hello';
   const preview = (command, scope = 'files') => labels(renderPrompt({ ...request, scope, command }, assert.fail)
     .querySelector('.target').children);
-  assert.deepEqual(preview(write + diff), ['New file · file.txt', 'Workspace write · +1 -0', '@@ -0 +1 @@', '+hello']);
+  const title = command => renderPrompt({ ...request, scope: 'files', command }, assert.fail)
+    .querySelector('.head').querySelector('.title');
+  const heading = command => title(command).children.map(n => n.textContent ?? n).join('');
+  assert.equal(heading(write + diff), 'Write new file.txt · +1 -0');
+  assert.deepEqual(preview(write + diff), ['@@ -0 +1 @@', '+hello']);
+  const edit = 'edit: "src/money.py" [workspace-write]';
+  const lines = '\n\n[Diff preview] +1 -1\ndiff --bonsai modified src/money.py\n--- src/money.py\n+++ src/money.py\n@@ -6 +6 @@\n-    return a - b\n+    return a + b';
+  assert.equal(heading(edit + lines), 'Edit src/money.py · +1 -1');
+  const long = 'src/' + 'exchange_rates_'.repeat(7) + 'money.py';
+  const path = title((edit + lines).replaceAll('src/money.py', long)).querySelector('.path');
+  assert.equal(path.textContent, long);
+  assert.equal(path.title, long);
+  assert.equal(path.tabIndex, 0);
+  assert.deepEqual(preview(edit + lines), ['@@ -6 +6 @@', '-    return a - b', '+    return a + b']);
+  assert.equal(heading(edit.replace('edit:', 'write:') + lines), 'Write src/money.py · +1 -1');
+  assert.equal(preview(edit + lines.replace('+++ src/money.py', '+++ other.py'))[0], edit);
+  assert.equal(preview(edit + lines + diff.slice(diff.indexOf('\ndiff --bonsai')))[0], edit);
+  assert.equal(preview(edit + lines, 'once')[0], edit);
+  const scope = edit + '\nNeeds approval · command rule';
+  assert.equal(preview(scope + lines)[0], scope);
+  assert.equal(preview(write.replace('write:', 'edit:') + diff)[0], write.replace('write:', 'edit:'));
   for (const other of [write.replace('file.txt', 'another.txt'), write.replace('workspace-write', 'outside-write'), 'echo test']) {
     assert.equal(preview(other + diff)[0], other);
   }

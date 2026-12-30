@@ -1570,7 +1570,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
     const target = promptTarget(request);
     // The reason follows the command. Keep it in sight below a long script.
     const [, shown, reason] = /^([^]*)\n((?:Always ask|Needs approval) · .+)$/.exec(target) ?? [, target];
-    if (shown) card.append(renderTarget(shown, request.scope === 'files'));
+    if (shown) card.append(renderTarget(shown, request.scope === 'files' && head.firstChild));
     if (reason) card.append(el('div', 'question', reason));
     const kind = request.kind === 'sandbox' ? 'sandbox' : 'permission';
     const decisions = request.decisions ?? [];
@@ -1723,27 +1723,31 @@ const FILE_CHANGE = {created: 'New file', deleted: 'Deleted file', modified: 'Ch
 
 /** Keep the request verbatim unless a single file header confirms the
  * exact workspace write. Every changed line stays. */
-export function renderTarget(text, files = false) {
+export function renderTarget(text, heading) {
   const at = text.indexOf('\n\n[Diff preview]');
   if (at < 0) return el('pre', 'target', text);
   const box = el('div', 'target');
   const [stats, ...lines] = text.slice(at + '\n\n[Diff preview]'.length).split('\n');
   const command = text.slice(0, at);
-  const title = el('div', '', command);
-  const count = el('div', 'stats', stats.trim());
-  box.append(title, count);
+  box.append(el('div', '', command), el('div', 'stats', stats.trim()));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const [, change, path] = /^diff --bonsai (created|deleted|modified) (.+)$/.exec(line) ?? [];
     if (path && lines[i + 1] === '--- ' + (change === 'created' ? '/dev/null' : path)
         && lines[i + 2] === '+++ ' + (change === 'deleted' ? '/dev/null' : path)) {
-      const label = FILE_CHANGE[change] + ' · ' + path;
-      if (files && i === 0 && change !== 'deleted' && command === `write: "${path}" [workspace-write]`
+      const edit = change === 'modified' && command.startsWith('edit:');
+      if (heading && i === 0 && change !== 'deleted' && command === `${edit ? 'edit' : 'write'}: "${path}" [workspace-write]`
           && !lines.some((s, j) => j && s.startsWith('diff --bonsai '))) {
-        title.textContent = label;
-        count.textContent = 'Workspace write · ' + stats.trim();
+        const file = el('span', 'path', path);
+        file.title = path;
+        file.tabIndex = 0;
+        // An ellipsis can keep hiding the suffix even after scrolling.
+        file.onscroll = () => { file.style.textOverflow = file.scrollLeft ? 'clip' : ''; };
+        heading.replaceChildren(edit ? 'Edit ' : change === 'created' ? 'Write new ' : 'Write ',
+          file, ' · ' + stats.trim());
+        box.replaceChildren();
       } else {
-        box.append(el('div', 'file', label));
+        box.append(el('div', 'file', FILE_CHANGE[change] + ' · ' + path));
       }
       i += 2;
     } else if (line || i < lines.length - 1) {
