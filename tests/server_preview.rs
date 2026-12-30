@@ -773,7 +773,21 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
             .as_array()
             .is_some_and(|schemas| schemas.contains(&json!("events@0")))
     );
-    let created = server.python(&["--request-id", "create", "create"]).await?;
+    let create = ["--request-id", "create", "create"];
+    let created = server.python(&create).await?;
+    // An empty shell variable on a retry must not mint a new mutation ID.
+    let rejected = server
+        .python(&["--request-id", "", "create"])
+        .await
+        .expect_err("empty retry ID must not create another session");
+    assert!(
+        rejected
+            .to_string()
+            .contains("--request-id must not be empty"),
+        "{rejected}"
+    );
+    let retried = server.python(&create).await?;
+    assert_eq!(retried["session_id"], created["session_id"]);
     let id = created["session_id"].as_i64().context("session ID")?;
     server
         .post(

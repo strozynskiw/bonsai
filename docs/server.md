@@ -634,6 +634,12 @@ python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" answe
 python3 examples/server_client.py --url "$BASE" --token-file "$TOKEN_FILE" interrupt 12 --run-id RUN
 ```
 
+For a mutation you may need to retry, save a unique ID before the first
+attempt and pass it with `--request-id` before the command. Repeat the
+same command with that ID if the response is lost. Omitting the option
+generates a fresh ID on every invocation. An explicitly empty ID is
+rejected before sending.
+
 Replace `RUN` with the displayed `run_id`. On HTTP failure the example exits
 nonzero and prints the status and, when available, the protocol error code
 to standard error. Three stop failures can return 409.

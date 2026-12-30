@@ -109,7 +109,9 @@ def main() -> None:
         if args.operation == "events" and args.last_event_id:
             headers["Last-Event-ID"] = args.last_event_id
     if payload is not None:
-        payload["request_id"] = args.request_id or str(uuid.uuid4())
+        if args.request_id == "":
+            parser.error("--request-id must not be empty")
+        payload["request_id"] = str(uuid.uuid4()) if args.request_id is None else args.request_id
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(args.url.rstrip("/") + path,
                                      data=None if payload is None else json.dumps(payload).encode("utf-8"),
