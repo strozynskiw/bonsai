@@ -171,6 +171,13 @@ to manage its history. Choose a session or **All project history** and
 check the folder and session count before confirming. Deletion permanently
 removes the selected history and keeps project files, settings and saved plans.
 
+### Steps in a finished turn
+
+After a turn finishes, routine activity moves under its **steps** disclosure
+in chat. Open it to see the actions in order. Adjacent thoughts share one
+entry. Failures, pending requests and decisions stay visible. The disclosure
+shows the recorded time for the commands it contains when available.
+
 ### Terminal output
 
 File searches stay in the normal flow of chat. Expand a search result to

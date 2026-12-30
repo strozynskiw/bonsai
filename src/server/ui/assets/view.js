@@ -12,6 +12,14 @@ const detailLoaders = new WeakMap();
 const previewLines = new WeakMap();
 export const completionLinks = new WeakMap();
 const inspectionViews = new WeakMap();
+const workGroups = new WeakMap();
+
+export function revealWork(node) {
+  const group = workGroups.get(node.closest('.item'));
+  if (!group || group.open) return;
+  group.open = true;
+  group.ontoggle();
+}
 
 /** A recorded start distinguishes calls whose provider id was reused. */
 export function toolDisclosureKey(item, forReview = false) {
@@ -75,11 +83,15 @@ function restoreDisclosure(node, row) {
 
 export function captureToolDisclosures(items, cache) {
   const saved = [];
+  let focusedGroup;
   for (const item of items) {
     const identity = toolDisclosureKey(item), {node, group} = cache.get(item.key) ?? {};
     if (!identity || !(node instanceof HTMLDetailsElement)) continue;
     const row = disclosure(node);
-    if (group && node === node.parentElement.firstChild && document.activeElement === group.firstChild) row.focus = 'group';
+    if (group && focusedGroup !== group && document.activeElement === group.firstChild) {
+      row.focus = 'group';
+      focusedGroup = group;
+    }
     saved.push({identity, groupOpen:group?.open, ...row});
   }
   return saved;
@@ -89,7 +101,10 @@ export function restoreToolDisclosures(items, cache, saved) {
   for (const [key,row] of matchToolDisclosures(items,saved)) {
     const {node, group} = cache.get(key) ?? {};
     if (!(node instanceof HTMLDetailsElement)) continue;
-    if (group && (row.groupOpen ?? (row.open || row.focus))) group.open = true;
+    if (group && (row.groupOpen ?? (row.open || row.focus))) {
+      group.open = true;
+      group.ontoggle?.();
+    }
     const target = restoreDisclosure(node, row);
     (row.focus === 'group' ? (group ?? node).firstChild : target)?.focus({preventScroll:true});
   }
@@ -163,7 +178,7 @@ export function completedReviewTurns(items, unique, onRequest, onIncomplete) {
 const transcriptFrames = new WeakMap();
 
 /** Returns true if only the tail needs checking for unread updates. */
-export function renderTranscript(container, session, cache, inspect, images, requests) {
+export function renderTranscript(container, session, cache, inspect, images, requests, fold = true) {
   const { items, historyVersion, pending, offset, paging } = session;
   const tail = items.at(-1);
   if (!tail && !offset) {
@@ -175,7 +190,7 @@ export function renderTranscript(container, session, cache, inspect, images, req
   }
   const frame = transcriptFrames.get(items);
   const last = cache.get(tail?.key);
-  if (last && last === frame?.last && frame.historyVersion === historyVersion &&
+  if (last && last === frame?.last && frame.fold === fold && frame.historyVersion === historyVersion &&
       frame.pending === pending && frame.paging === paging && frame.requests === requests &&
       (last.version === tail.version || updateItem(last.node, tail))) {
     last.version = tail.version;
@@ -190,9 +205,19 @@ export function renderTranscript(container, session, cache, inspect, images, req
   // Keep the report positions too. Searching the whole history for
   // each completion would make long conversations quadratic.
   const keep = new Map(items.map((item, index) => [item.key, index]));
-  const rows = groupActivity(items);
+  const rows = groupActivity(items, fold);
   if (offset > 0) rows.unshift({ key: 'earlier', kind: 'earlier', version: `${offset}:${paging}`, offset, paging });
-  for (const row of rows) if (row.kind === 'reads' || row.kind === 'earlier') keep.set(row.key, -1);
+  const mergeFocus = new Map();
+  for (const row of rows) {
+    if (!keep.has(row.key)) keep.set(row.key, -1);
+    for (const key of row.merged ?? []) {
+      keep.delete(key);
+      const old = cache.get(key)?.node;
+      if (old?.open || old?.contains(focused)) {
+        mergeFocus.set(row.key, mergeFocus.get(row.key) || old.contains(focused));
+      }
+    }
+  }
   for (const [key, entry] of cache) {
     if (!keep.has(key)) {
       entry.node.remove();
@@ -253,10 +278,18 @@ export function renderTranscript(container, session, cache, inspect, images, req
   }
   let previous = null;
   const background = new Map();
+  const worked = new Map();
   const newestTurn = rows.findLastIndex((item) => item.kind === 'user');
   for (const [index, item] of rows.entries()) {
     const updateList = item.kind === 'reads' && cache.get(item.key)?.version !== item.version;
-    previous = place(item, container, previous, index >= newestTurn);
+    const work = worked.get(item.worked);
+    previous = place(item, container, previous, index >= newestTurn, work?.node);
+    if (!work && workGroups.delete(previous)) previous.hidden = false;
+    if (mergeFocus.has(item.key)) {
+      previous.open = true;
+      if (mergeFocus.get(item.key)) focused = previous.firstChild;
+      if (work) work.node.open = true;
+    }
     // Wait receipts have no inspection ID. Only fold one behind an
     // unambiguous terminal task card already visible in this turn.
     if (['completion', 'user', 'retried'].includes(item.kind)) background.clear();
@@ -268,11 +301,26 @@ export function renderTranscript(container, session, cache, inspect, images, req
       previous.hidden = item.status === 'succeeded' && action === 'wait' && !!task?.id &&
         ['succeeded','failed','timed_out','stopped','cancelled'].includes(task.state);
     }
+    if (item.kind === 'worked') {
+      const node = previous, steps = [];
+      worked.set(item.key, { node, steps });
+      node.ontoggle = () => {
+        for (const step of steps) if (step.hidden !== !node.open) step.hidden = !node.open;
+      };
+    } else if (work) {
+      if (!workGroups.has(previous)) previous.id = 'step-' + item.key;
+      workGroups.set(previous, work.node);
+      work.steps.push(previous);
+    }
     if (updateList) {
       const list = previous.querySelector('.reads-list');
       let child = null;
       for (const tool of item.tools) child = place(tool, list, child, false, previous);
     }
+  }
+  for (const { node, steps } of worked.values()) {
+    node.firstChild.setAttribute('aria-controls', steps.map(step => step.id).join(' '));
+    node.ontoggle();
   }
   const requestsInOrder = items.filter(item => item.kind === 'user');
   for (const [i, request] of requestsInOrder.entries()) {
@@ -296,7 +344,7 @@ export function renderTranscript(container, session, cache, inspect, images, req
   if (focused && focused !== document.activeElement && focused.isConnected && document.activeElement === document.body) {
     focused.focus({preventScroll:true});
   }
-  transcriptFrames.set(items, { last: cache.get(tail?.key), historyVersion, pending, paging, requests, turns });
+  transcriptFrames.set(items, { last: cache.get(tail?.key), historyVersion, pending, paging, requests, turns, fold });
   return false;
 }
 
@@ -305,6 +353,10 @@ export function renderTranscript(container, session, cache, inspect, images, req
  * does many times a second. Returns false when the node must be rebuilt.
  */
 function updateItem(node, item) {
+  if (item.kind === 'worked') {
+    updateWorkSummary(node.firstChild, item);
+    return true;
+  }
   if (item.kind === 'reads') {
     updateReadSummary(node.firstChild, item.tools);
     return true;
@@ -357,14 +409,63 @@ function isRead(item) {
     && (item.status === 'running' || item.status === 'succeeded') && routineActivity(item);
 }
 
+// A completion report is the boundary for a settled turn. Leave queued
+// messages and narrow interruptions within their original sequence.
+export function groupActivity(items, fold = false) {
+  const rows = [];
+  let start = 0, emitted = 0;
+  if (fold) for (const [end, item] of items.entries()) {
+    if (item.kind === 'completion') {
+      groupLive(items.slice(emitted, start), rows);
+      groupCompleted(items.slice(start, end), item, rows, start === 0);
+      rows.push(item);
+      emitted = end + 1;
+    }
+    if (item.kind === 'completion' || item.kind === 'retried' ||
+        item.kind === 'user' && !item.requestId && !item.queued) start = end + 1;
+  }
+  groupLive(items.slice(emitted), rows);
+  return rows;
+}
+
+function succeededTool(item) {
+  return item.kind === 'tool' && item.status === 'succeeded' && !taskNotice(item) && routineActivity(item);
+}
+
+function groupCompleted(items, report, rows, partial) {
+  const group = { kind: 'worked', key: 'worked-' + report.key };
+  const commands = [];
+  let count = 0;
+  for (const item of items) {
+    if (!(item.kind === 'reasoning' && !item.streaming || item.name !== 'question' && succeededTool(item))) {
+      rows.push(item);
+      continue;
+    }
+    const last = rows.at(-1);
+    if (item.kind === 'reasoning' && last?.kind === 'reasoning' && last.worked === group.key) {
+      last.text += '\n\n' + item.text;
+      last.version += ':' + item.key + ':' + item.version;
+      (last.merged ??= []).push(item.key);
+      continue;
+    }
+    if (count++ === 0) rows.push(group);
+    rows.push({ ...item, worked: group.key });
+    if (item.name === 'bash' || item.content?.type === 'command') commands.push(item.execution);
+  }
+  const files = report.report?.changed_files?.length;
+  group.label = (partial ? 'Showing ' : '') + plural(count, 'step') +
+    (files ? ' · ' + plural(files, 'file') + ' changed' : '');
+  group.elapsed = commandDuration(commands);
+  group.version = group.label + group.elapsed;
+}
+
 // Group routine work and one-time receipts. Active reads have a live
 // summary. Other active calls, failures and persistent decisions stay visible.
-export function groupActivity(items) {
+function groupLive(items, out) {
   function routine(item, withTools) {
     if (item.kind === 'answered') return item.decision === 'allow_once';
-    return withTools && item.kind === 'tool' && item.status === 'succeeded' && !taskNotice(item) && routineActivity(item);
+    return withTools && succeededTool(item);
   }
-  const out = [];
   for (let i = 0; i < items.length; ) {
     let j = i;
     // A group starting with a receipt ends before the next tool.
@@ -381,7 +482,6 @@ export function groupActivity(items) {
       i += 1;
     }
   }
-  return out;
 }
 
 function capitalize(word) {
@@ -477,6 +577,11 @@ function updateReadSummary(summary, entries) {
   if (elapsed) summary.append(el('span', 'group-duration', tools.length === commands.length ? elapsed : 'commands ' + elapsed));
 }
 
+function updateWorkSummary(summary, item) {
+  summary.replaceChildren(el('span', 'group-action', item.label));
+  if (item.elapsed) summary.append(el('span', 'group-duration', 'commands ' + item.elapsed));
+}
+
 function renderReads(item) {
   const details = el('details', 'item tool reads');
   const summary = el('summary');
@@ -498,6 +603,13 @@ function renderItem(item, inspect, images, request, items, waiting, index) {
       return earlierButton(item);
     case 'reads':
       return renderReads(item);
+    case 'worked': {
+      const disclosure = el('details', 'item tool reads');
+      const summary = el('summary');
+      updateWorkSummary(summary, item);
+      disclosure.append(summary);
+      return disclosure;
+    }
     case 'answered':
       return el('div', 'item answered', item.text);
     case 'user': {

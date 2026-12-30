@@ -10,6 +10,13 @@ cargo build --release --locked
 Try features that write files in a project you can throw away. The most
 important ones to test come first.
 
+## Review a finished turn in chat (next release)
+
+In the browser or desktop app, ask Bonsai to inspect a file and run the
+project's tests. Watch the steps appear while it works. After the answer,
+open the **steps** row to see the recorded actions in order. Check that
+failed calls and any approval decisions stay visible with the row closed.
+
 ## Follow several agents (next release)
 
 In the browser or desktop app, open **Mission Control**. Choose **List**

@@ -1,6 +1,6 @@
 // Find reads the rendered chat only. Do not fetch inspections, images, or
 // additional history just because the user typed a query.
-import { prepareSearch } from './view.js';
+import { prepareSearch, revealWork } from './view.js';
 
 const CHAT = '.user .body, .review-request .open-review, .assistant .md :is(p,li,h1,h2,h3,h4,h5,h6,pre,td,th), .edit-head .path, .edit-preview-row, .run-error-message';
 // Only local outcomes. Opening a background task or agent would request an inspection.
@@ -78,6 +78,7 @@ export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
     state.followTail = false;
     // Reserve the return row before centering the match.
     dom.jumpLatest.hidden = false;
+    revealWork(block);
     for (let node = block.parentElement?.closest('details'); node; node = node.parentElement?.closest('details')) {
       node.open = true;
     }

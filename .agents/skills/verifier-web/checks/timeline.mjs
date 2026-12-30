@@ -42,3 +42,25 @@ assert.deepEqual([...reportTools(result.report, history)], [write, read]);
 assert.deepEqual([...reportTools(next.report, history)], [write]);
 assert.deepEqual([...reportTools(undefined, history)], [read]);
 assert.deepEqual([...reportTools({...result.report}, history)], []);
+
+// A prompt delivered into a run does not erase the earlier recorded steps.
+// An already ended run keeps its own disclosure when the next one starts.
+{
+  const request = {kind:'user',key:'request'};
+  const followup = {...request,key:'followup',requestId:'during-run',queued:'delivered'};
+  const report = {kind:'completion',key:'completed',report:{status:'completed',changed_files:[]}};
+  const failure = {...command,key:'failure',status:'failed'};
+  const active = {...command,key:'pending',status:'running'};
+  const rows = groupActivity([request,read,followup,receipt,failure,write,report,active],true);
+  assert.equal(rows[1].label, '2 steps');
+  assert.equal(rows[2].worked, rows[1].key);
+  assert.equal(rows[3], followup);
+  assert.equal(rows[4], receipt);
+  assert.equal(rows[5], failure);
+  assert.equal(rows[6].worked, rows[1].key);
+  assert.equal(rows[7], report);
+  assert.equal(rows[8], active);
+  const old = groupActivity([read,report],true);
+  assert.equal(old[0].label,'Showing 1 step','do not count missing rows from older pages');
+  assert.equal(old[0].elapsed,null,'absence of timing does not turn into zero');
+}

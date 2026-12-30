@@ -360,3 +360,66 @@ assert.equal(rows.children.includes(thought), false);
   render(grants.slice(0, 1));
   assert.equal(transcript.firstChild, plain);
 }
+
+// A finished turn has one disclosure for routine steps. Opening it reveals
+// the same timeline order, with failures and decisions visible either way.
+{
+  const user = {kind:'user', key:'request', text:'Check the parser', version:0};
+  const thought = {kind:'reasoning', key:'thought', text:'Inspect the code.', version:0};
+  const following = {...thought, key:'more', text:'Read the tests.'};
+  const asked = {...read('question'), name:'question'};
+  const command = {...read('verify'), name:'bash', args:'{"command":"make test"}',
+    execution:{started_at_ms:30, duration_ms:1200}};
+  const failure = {...command, key:'failed', id:'failed', status:'failed'};
+  const skipped = {...command, key:'skipped', id:'skipped', status:'skipped'};
+  const approved = {kind:'answered', key:'approved', decision:'allow_once', text:'Allowed once'};
+  const answered = {kind:'answered', key:'answered', text:'Answered A'};
+  const result = {kind:'completion', key:'finished', report:{status:'completed', changed_files:[]}};
+  const turn = [user, thought, following, first, approved, asked, answered, failure, skipped, command];
+  render(turn);
+  const old = cache.get(command.key).node;
+  assert.ok(!old.hidden && !cache.get(thought.key).node.hidden, 'live steps keep their current shape');
+  old.open = true;
+  old.firstChild.focus();
+  render([...turn, result]);
+  const group = cache.get(command.key).group;
+  assert.ok(group && group.open, 'keep focus and disclosure when the run finishes');
+  assert.equal(cache.get(command.key).node, old, 'do not rebuild the command on completion');
+  assert.equal(document.activeElement, old.firstChild);
+  assert.match(group.firstChild.firstChild.textContent, /^3 steps/);
+  assert.match(group.firstChild.children[1].textContent, /commands 1\.2 s/);
+  const work = [...turn.filter(item => item !== following), result].map(item => cache.get(item.key).node);
+  assert.deepEqual(transcript.children.filter(node => node !== group), work, 'keep order with the disclosure expanded');
+  const merged = cache.get(thought.key).node.children[1];
+  assert.equal(merged.textContent, 'Inspect the code.\n\nRead the tests.');
+  group.open = false;
+  group.ontoggle();
+  for (const item of [thought, first, command]) assert.ok(cache.get(item.key).node.hidden, item.key);
+  for (const item of [user, approved, asked, answered, failure, skipped]) {
+    assert.ok(!cache.get(item.key).node.hidden, item.key);
+  }
+  group.open = true;
+  group.ontoggle();
+  for (const item of [thought, first, command]) assert.ok(!cache.get(item.key).node.hidden, item.key);
+  render([...turn, result, {...user, key:'second-request'}, {...thought, key:'second-thought'}]);
+  assert.ok(!cache.get('second-thought').node.hidden, 'a newer active turn stays live');
+  assert.equal(cache.get(command.key).group, group, 'keep the past disclosure open');
+
+  // A resync or older history page can rebuild the turn. Restore the same
+  // open group and focused exact command using the normal disclosure keys.
+  old.firstChild.focus();
+  const next = [...turn, result].map(item => ({...item, key:'resumed-' + item.key}));
+  reconnect([...turn, result], next);
+  const resumed = cache.get('resumed-verify');
+  assert.ok(resumed.group.open && resumed.node.open && !resumed.node.hidden);
+  assert.equal(document.activeElement, resumed.node.firstChild);
+  resumed.group.open = false;
+  resumed.group.ontoggle();
+  resumed.group.firstChild.focus();
+  reconnect(next, [...turn, result]);
+  assert.equal(document.activeElement, cache.get(command.key).group.firstChild);
+  assert.ok(cache.get(command.key).node.hidden, 'remember a closed group across snapshots');
+
+  renderTranscript(transcript, {items:[...turn,result]}, cache, undefined, undefined, undefined, false);
+  assert.ok(!cache.get(command.key).group, 'the planner keeps its activity view');
+}

@@ -58,6 +58,7 @@ const transcript = {
 };
 const blocks = [1000, 4000].map(y => ({
   y, offset: 0, length: 6, textContent: 'result', isConnected: true, parentElement: transcript,
+  closest: () => null,
   classList: { add() {}, remove() {} },
   scrollIntoView() { conversation.scrollTop = this.y - 150; },
   getBoundingClientRect() { return { top: this.y - conversation.scrollTop }; },

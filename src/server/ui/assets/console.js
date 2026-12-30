@@ -221,7 +221,7 @@ export function createConsole({
     } else if (s) {
       state.queuePreviewKey = '';
       tailOnly = renderTranscript(dom.transcript, s, state.cache,
-        (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images), requests);
+        (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images), requests, !state.planning);
       if (state.toolDisclosures) {
         const saved = state.toolDisclosures;
         state.toolDisclosures = null;
