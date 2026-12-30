@@ -387,18 +387,43 @@ impl Drop for WorkspaceOwner {
 }
 
 fn workspace_owner(home: &Path, root: &Path) -> Result<WorkspaceOwner> {
-    use std::os::unix::fs::OpenOptionsExt;
     let key = blake3::hash(root.as_os_str().as_encoded_bytes()).to_hex();
     let path = home.join(format!("serve-{key}.lock"));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(path)?;
-    ensure!(file.metadata()?.is_file(), "Invalid workspace lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(path)?
+    };
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        // Open the link itself for inspection. Allow competing owners to
+        // try the OS lock, but keep the name in place while it is open.
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)?
+    };
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "Invalid workspace lock");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        // Some reparse points appear as ordinary files.
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "Invalid workspace lock"
+        );
+    }
     file.try_lock()
         .context("Another server owns this workspace")?;
     Ok(WorkspaceOwner(file))
@@ -407,6 +432,28 @@ fn workspace_owner(home: &Path, root: &Path) -> Result<WorkspaceOwner> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_owner_preserves_the_existing_lock_file() {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let key = blake3::hash(root.path().as_os_str().as_encoded_bytes()).to_hex();
+        let path = home.path().join(format!("serve-{key}.lock"));
+        std::fs::write(&path, "existing").unwrap();
+
+        let owner = workspace_owner(home.path(), root.path()).unwrap();
+        #[cfg(windows)]
+        assert!(std::fs::rename(&path, home.path().join("moved")).is_err());
+        drop(owner);
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        let moved = home.path().join("released");
+        std::fs::rename(&path, &moved).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&moved, &path).unwrap();
+            assert!(workspace_owner(home.path(), root.path()).is_err());
+        }
+    }
 
     #[test]
     fn released_workspace_owner_unlocks_with_duplicate_descriptor_open() {
