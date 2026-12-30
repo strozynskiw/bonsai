@@ -311,11 +311,6 @@ it wants to edit in its own checkout.
   checks and the project's final checks need fresh results on the combined
   files. A successful `unittest` exit with zero tests still leaves verification
   incomplete, even for a configured command.
-- **Repeated approvals.** `batch merge · 3 tasks · check 2/3` means the
-  second of three scheduled checks on the files from three tasks. The
-  count restarts when the combined files change or a repair is ready.
-  The final project checks have their own count. Each command still
-  follows your approval rules.
 - **Checks that rewrite files.** If a check rewrites a source file in the
   combined worktree, Bonsai restores the file before the next check. A
   successful exit on the temporary version leaves the restored files
@@ -332,10 +327,15 @@ it wants to edit in its own checkout.
   checks without replaying them. Expand the agent tool to find the task
   and run its checks separately. “No combined checks recorded” leaves
   integration unverified.
+- **File approvals.** If several workers are waiting, check the task
+  name above the diff to see which worker proposed the change. Review
+  the exact targets and effects. The name identifies the requester and
+  does not limit a saved rule to that worker.
 - **Repeated approvals.** A command that passed on two tasks can fail
-  when a third joins them. The prompt shows how many tasks are being
-  merged or checked after a repair. Final batch and package checks have
-  their own labels. Each one-time approval covers only that run.
+  when a third joins them. For example, `batch merge · 3 tasks · check 2/3`
+  is the second of three scheduled checks on files from three tasks.
+  Each merge, repair and final suite has its own count. Final package
+  checks have their own label. Each one-time approval covers one run.
 - **If you deny a combined check**, Bonsai leaves the result that needed
   the check separate for review. It does not send the worker back for a
   repair or ask again for that command in the same directory during the

@@ -29,6 +29,10 @@ start, then confirm both suites pass on the combined result.
 In Ask mode, try `/batch Fix the parser, report and export in separate
 tasks. Run each component’s tests.` Review the split before starting.
 
+When two workers propose file changes at once, look for the task
+name above each diff. Try **Allow once** for one change and deny
+the other. Confirm each decision applies to the displayed file.
+
 If a test needs approval again as the results come together, look for
 **batch merge · 2 tasks** and then **batch merge · 3 tasks**. The same
 command now tests different files. Check the command before approving

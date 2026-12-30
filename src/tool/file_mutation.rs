@@ -52,6 +52,7 @@ pub(crate) struct FileMutationGuard<'a> {
     workspace_locks: &'a WorkspaceLockContext,
     policy: &'a ActionPolicy,
     action: FileMutationAction,
+    origin: Option<&'a str>,
     memory: Option<&'a Arc<crate::memory::MemoryService>>,
     review_files: Option<&'a HashSet<PathBuf>>,
 }
@@ -74,9 +75,17 @@ impl<'a> FileMutationGuard<'a> {
             workspace_locks,
             policy,
             action,
+            origin: None,
             memory: None,
             review_files: None,
         }
+    }
+
+    /// Identify the caller on this approval only, outside the shared permission scope.
+    #[must_use]
+    pub(crate) fn with_origin(mut self, origin: Option<&'a str>) -> Self {
+        self.origin = origin;
+        self
     }
 
     pub(crate) fn yolo_enabled(&self) -> bool {
@@ -95,7 +104,9 @@ impl<'a> FileMutationGuard<'a> {
         plan: &ActionPlan,
         diff: Option<&crate::diff::FileDiff>,
     ) -> Result<()> {
-        self.policy.authorize_with_diff(plan, diff).await
+        self.policy
+            .authorize_with_diff(plan, diff, self.origin)
+            .await
     }
 
     pub(crate) fn resolve_path(&self, args_path: &str) -> Result<ResolvedMutationPath> {
@@ -1079,6 +1090,92 @@ mod tests {
     use super::*;
     use crate::storage::test_utils::TestStorage;
     use crate::tool::test_utils::TestFixture;
+
+    #[tokio::test]
+    async fn file_approvals_identify_the_requesting_worker_only_for_its_own_call() {
+        use crate::interaction::{
+            ApprovalScope, InteractionOutcome, InteractionRequest, InteractionService,
+            PermissionDecision,
+        };
+        use crate::tool::registry_assembly::{build_tool_registries, tests::fixture};
+        use crate::tool::{ApprovalLevel, ToolExecutionContext};
+        use serde_json::json;
+
+        let db = TestStorage::new().await;
+        let mut deps = fixture(&db);
+        let (service, mut prompts) = InteractionService::new();
+        let service = Arc::new(service);
+        deps.interaction = service.clone();
+        deps.yolo_mode = YoloMode::with_level(ApprovalLevel::Ask);
+        let root = db.project_path().canonicalize().unwrap();
+        let path = root.join("existing.txt");
+        std::fs::write(&path, "first second").unwrap();
+        deps.read_tracker.mark_read(&path).await;
+        // Only the custom subagent registry exposes apply_patch.
+        deps.subagent_provider_factory = Some(Arc::new(|_, _| {
+            Box::pin(async { unreachable!("only the tools run") })
+        }));
+        let (tools, _, _, runner) = build_tool_registries(deps);
+        let runner = runner.unwrap();
+        let write = json!({"path":"new.txt","content":"new"});
+        let replace = json!({"path":"existing.txt","old_string":"first","new_string":"1"});
+        let multiple = json!({"path":"existing.txt","edits":[
+            {"old_string":"first","new_string":"1"},
+            {"old_string":"second","new_string":"2"}
+        ]});
+        let create = json!({"path":"new.txt","old_string":"","new_string":"new"});
+        let patch = "*** Begin Patch\n*** Add File: other.txt\n+other\n*** End Patch";
+        for (name, args, expected) in [
+            ("write", write.clone(), Some("task 'parse'")),
+            ("edit", replace, Some("task 'report'")),
+            ("edit", multiple, Some("task 'both'")),
+            ("edit", create, Some("task 'create'")),
+            ("apply_patch", json!({"input":patch}), Some("task 'patch'")),
+            ("write", write, None),
+        ] {
+            let registry = if name == "apply_patch" {
+                runner.full_registry()
+            } else {
+                &tools
+            };
+            let tool = registry.get(name).unwrap();
+            let mut context =
+                ToolExecutionContext::new(name.into(), Arc::new(crate::output::StdoutSink));
+            if let Some(worker) = expected {
+                context = context.with_origin(worker);
+            }
+            let run = tool.execute_with_context(args, context);
+            tokio::pin!(run);
+            let request = tokio::select! {
+                result = &mut run => panic!("{name} did not ask for approval: {result:?}"),
+                request = prompts.recv() => request,
+            };
+            let Some(InteractionRequest::Permission {
+                request_id,
+                origin,
+                scope,
+                command,
+            }) = request
+            else {
+                panic!("expected a file approval for {name}");
+            };
+            assert_eq!(scope, ApprovalScope::Files);
+            assert_eq!(origin.as_deref(), expected, "{command}");
+            assert!(command.starts_with(&format!("{name}: ")));
+            assert!(command.contains("[Diff preview]"));
+            service
+                .respond(
+                    request_id,
+                    InteractionOutcome::Permission(PermissionDecision::Deny),
+                )
+                .await
+                .unwrap();
+            assert!(run.await.is_err());
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "first second");
+        assert!(!root.join("new.txt").exists());
+        assert!(!root.join("other.txt").exists());
+    }
 
     #[test]
     fn file_write_request_keeps_optional_path_roles_distinct() {

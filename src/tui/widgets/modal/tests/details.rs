@@ -1201,6 +1201,57 @@ fn tool_detail_scroll_changes_visible_result_rows() {
 }
 
 #[test]
+fn permission_prompt_keeps_a_worker_file_change_visible_on_narrow_terminals() {
+    let request = concat!(
+        "write: \"output.txt\" [workspace-write]\n\n[Diff preview] +1 -0\n",
+        "diff --bonsai created output.txt\n--- /dev/null\n+++ output.txt\n",
+        "@@ -0 +1 @@\n+output-ready",
+    );
+    let approval = |command| {
+        app_with_modal(ModalKind::Detail(DetailModal::PermissionPrompt {
+            scope: crate::interaction::ApprovalScope::Files,
+            request_id: 7,
+            origin: Some("task 'output', subagent batch (sub-3)".into()),
+            command,
+        }))
+    };
+    for width in [40, 49] {
+        let area = Rect::new(0, 0, width, 22);
+        let app = approval(request.to_owned());
+        let text = buffer_text(&render_full_modal(area, &app));
+        for marker in [
+            "Allow this file change?",
+            "from task 'output'",
+            "(sub-3)",
+            "S/P/N apply only",
+            "write: \"output.txt\"",
+            "[workspace-write]",
+            "+output-ready",
+            "A/Enter once",
+            "D/Esc deny",
+            "S session",
+            "P project allow",
+            "N never",
+        ] {
+            assert!(
+                text.contains(marker),
+                "missing {marker} at {width}:\n{text}"
+            );
+        }
+        assert_eq!(max_modal_scroll(&app, area), Some(0));
+
+        let mut long = approval(format!("{request}{}\n+last", "\n+another".repeat(80)));
+        let limit = max_modal_scroll(&long, area).unwrap();
+        assert!(limit > 0);
+        long.modal_ui.modal_scroll = limit;
+        let end = buffer_text(&render_full_modal(area, &long));
+        for marker in ["from task 'output'", "+last", "D/Esc deny", "N never"] {
+            assert!(end.contains(marker), "missing {marker} at {width}:\n{end}");
+        }
+    }
+}
+
+#[test]
 fn permission_prompt_pages_follow_the_visible_body_on_resize() {
     use crate::tui::event::{
         AppAction, PendingConfirmation, PromptDecision, PromptFamily, ScrollAction,

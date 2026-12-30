@@ -15,7 +15,10 @@ use crate::tool::schema::{
     array_property, boolean_property, object, parse_args_with_schema, path_property,
     string_property,
 };
-use crate::tool::{ActionPlan, ActionPolicy, ReadTracker, Tool, ToolOutput, WorkspaceLockContext};
+use crate::tool::{
+    ActionPlan, ActionPolicy, ReadTracker, Tool, ToolExecutionContext, ToolOutput,
+    WorkspaceLockContext,
+};
 use crate::yolo::YoloMode;
 
 #[derive(Deserialize)]
@@ -522,13 +525,27 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
         ))
     }
 
-    async fn execute(&self, mut args: serde_json::Value) -> Result<ToolOutput> {
+    async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
+        self.run(args, None).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: serde_json::Value,
+        context: ToolExecutionContext,
+    ) -> Result<ToolOutput> {
+        self.run(args, context.origin()).await
+    }
+}
+
+impl EditTool {
+    async fn run(&self, mut args: serde_json::Value, origin: Option<&str>) -> Result<ToolOutput> {
         normalize_edit_args(&mut args);
         reject_uncoerced_edits(&args)?;
         reject_unusable_alias(&args)?;
         let schema = self.parameters_schema();
         let args: EditArgs = parse_args_with_schema("edit tool", args, Some(&schema))?;
-        let guard = self.ctx.guard(FileMutationAction::Edit);
+        let guard = self.ctx.guard(FileMutationAction::Edit).with_origin(origin);
         let workspace_lock = guard.acquire_write_lock().await?;
         let yolo_enabled = guard.yolo_enabled();
         let resolved_path = guard.resolve_path(&args.path)?;

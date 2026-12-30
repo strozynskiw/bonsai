@@ -158,10 +158,25 @@ fn detail_area_prompt(item: &DetailModal, area: Rect) -> Rect {
         DetailModal::ApiKeyPrompt { .. } => {
             ModalFootprint::Form.area(area, Some(10 + MODAL_CHROME_ROWS))
         }
-        _ => ModalFootprint::Prompt.area(
-            area,
-            confirmation(item).map(|prompt| confirm_prompt_rows(area, &prompt)),
-        ),
+        _ => {
+            // A wrapped worker name and scope can push even a one-line change
+            // below the fold. Use the taller form cap only on narrow terminals
+            // where the measured prompt width and form width already agree.
+            let footprint = match item {
+                DetailModal::PermissionPrompt {
+                    scope: crate::interaction::ApprovalScope::Files,
+                    origin: Some(_),
+                    ..
+                } if ModalFootprint::Form.width(area) == ModalFootprint::Prompt.width(area) => {
+                    ModalFootprint::Form
+                }
+                _ => ModalFootprint::Prompt,
+            };
+            footprint.area(
+                area,
+                confirmation(item).map(|prompt| confirm_prompt_rows(area, &prompt)),
+            )
+        }
     }
 }
 

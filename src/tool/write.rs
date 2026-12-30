@@ -11,7 +11,10 @@ use crate::tool::file_mutation::{
     reject_replayed_elision_marker, write_effects,
 };
 use crate::tool::schema::{object, parse_args, path_property, string_property};
-use crate::tool::{ActionPlan, ActionPolicy, ReadTracker, Tool, ToolOutput, WorkspaceLockContext};
+use crate::tool::{
+    ActionPlan, ActionPolicy, ReadTracker, Tool, ToolExecutionContext, ToolOutput,
+    WorkspaceLockContext,
+};
 use crate::yolo::YoloMode;
 
 #[derive(Deserialize)]
@@ -77,9 +80,26 @@ impl Tool for WriteTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
+        self.run(args, None).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: serde_json::Value,
+        context: ToolExecutionContext,
+    ) -> Result<ToolOutput> {
+        self.run(args, context.origin()).await
+    }
+}
+
+impl WriteTool {
+    async fn run(&self, args: serde_json::Value, origin: Option<&str>) -> Result<ToolOutput> {
         let args: WriteArgs = parse_args("write tool", args)?;
         reject_replayed_elision_marker(&args.content, &args.path)?;
-        let guard = self.ctx.guard(FileMutationAction::Write);
+        let guard = self
+            .ctx
+            .guard(FileMutationAction::Write)
+            .with_origin(origin);
         let workspace_lock = guard.acquire_write_lock().await?;
         let resolved_path = guard.resolve_path(&args.path)?;
 

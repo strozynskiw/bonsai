@@ -763,13 +763,14 @@ impl ActionPolicy {
 
     /// Authorize the whole plan before its caller mutates state.
     pub(crate) async fn authorize(&self, plan: &ActionPlan) -> Result<()> {
-        self.authorize_with_diff(plan, None).await
+        self.authorize_with_diff(plan, None, None).await
     }
 
     pub(crate) async fn authorize_with_diff(
         &self,
         plan: &ActionPlan,
         diff: Option<&crate::diff::FileDiff>,
+        origin: Option<&str>,
     ) -> Result<()> {
         if let Some(violation) = plan.scope_violation.as_deref() {
             anyhow::bail!("{violation}");
@@ -800,7 +801,7 @@ impl ActionPolicy {
             AuthorizationVerdict::AutoApproved { .. }
                 if plan.effects.contains(&ActionEffect::OutsidePullRequest) =>
             {
-                self.prompt(plan, permission, level, diff).await
+                self.prompt(plan, permission, level, diff, origin).await
             }
             AuthorizationVerdict::AutoApproved {
                 matched_allow_rule, ..
@@ -820,7 +821,9 @@ impl ActionPolicy {
                     .await?;
                 Ok(())
             }
-            AuthorizationVerdict::NeedsPrompt => self.prompt(plan, permission, level, diff).await,
+            AuthorizationVerdict::NeedsPrompt => {
+                self.prompt(plan, permission, level, diff, origin).await
+            }
         }
     }
 
@@ -830,6 +833,7 @@ impl ActionPolicy {
         permission: PermissionMatch,
         level: ApprovalLevel,
         diff: Option<&crate::diff::FileDiff>,
+        origin: Option<&str>,
     ) -> Result<()> {
         let review = self
             .ledger
@@ -879,7 +883,7 @@ impl ActionPolicy {
                         scope: plan.approval_scope(),
                         request_id,
                         command,
-                        origin: None,
+                        origin: origin.map(str::to_owned),
                     })
                     .await
             }
@@ -1419,7 +1423,7 @@ mod tests {
         );
         let (ran, _) = crate::approval_review::collect_usage(async {
             tokio::select! {
-                result = policy.authorize_with_diff(plan, diff) => result.is_ok(),
+                result = policy.authorize_with_diff(plan, diff, None) => result.is_ok(),
                 _ = prompts.recv() => false,
             }
         })

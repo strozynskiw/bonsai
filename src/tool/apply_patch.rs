@@ -27,8 +27,8 @@ use crate::tool::file_mutation::{
 };
 use crate::tool::schema::{object, parse_args, string_property};
 use crate::tool::{
-    ActionEffect, ActionPlan, ActionPolicy, MutationTarget, ReadTracker, Tool, ToolOutput,
-    WorkspaceLockContext,
+    ActionEffect, ActionPlan, ActionPolicy, MutationTarget, ReadTracker, Tool,
+    ToolExecutionContext, ToolOutput, WorkspaceLockContext,
 };
 use crate::yolo::YoloMode;
 
@@ -1178,11 +1178,28 @@ impl Tool for ApplyPatchTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
+        self.run(args, None).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: serde_json::Value,
+        context: ToolExecutionContext,
+    ) -> Result<ToolOutput> {
+        self.run(args, context.origin()).await
+    }
+}
+
+impl ApplyPatchTool {
+    async fn run(&self, args: serde_json::Value, origin: Option<&str>) -> Result<ToolOutput> {
         let ops = patch_operations(args)?;
         let allow_fuzzy_edit_fallback =
             matches!(ops.as_slice(), [PatchOp::Update { hunks, .. }] if hunks.len() == 1);
 
-        let patch_guard = self.ctx.guard(FileMutationAction::Write);
+        let patch_guard = self
+            .ctx
+            .guard(FileMutationAction::Write)
+            .with_origin(origin);
         let workspace_lock = patch_guard.acquire_write_lock().await?;
 
         let PatchPlan {
