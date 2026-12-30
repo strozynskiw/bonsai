@@ -49,6 +49,8 @@ pub struct UserInput {
     pub images: Vec<ImageAttachment>,
     /// Kept out of `text`, which is read as the user's own words.
     pub(crate) references: Vec<UntrustedReference>,
+    /// Instructions and a framed selection for the planner, separate from the author's feedback.
+    pub(crate) plan_context: Option<Box<str>>,
     pub(crate) external_dirs: Vec<std::path::PathBuf>,
     pub(crate) checkpoint_position: Option<usize>,
     pub(crate) completion: CompletionSource,

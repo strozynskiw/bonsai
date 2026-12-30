@@ -261,3 +261,42 @@ async fn the_agents_of_a_plan_get_the_goal_and_what_was_said_about_it() {
         format!("{goal}\n\nLeave the docs alone")
     );
 }
+
+#[tokio::test]
+async fn batch_handoff_keeps_feedback_and_drops_planner_context_after_restore() {
+    let mut agent = agent_without_tools();
+    let goal = "Check inventory on export.";
+    agent.push_user_message_raw(&crate::plan::split_goal_prompt(goal));
+    let feedback =
+        "Plan revision request for task export (revision 4)\n\nMy comment:\nTest refunds.";
+    let finding = "Plan finding for task parse (revision 5)\n\nMy comment:\nCover blank lines.";
+    let planner = "Selected plan context:\nPrivate notes. Stay in planning mode.";
+    for text in [feedback, finding] {
+        let row = serde_json::from_value(serde_json::json!({
+            "role": "user",
+            "content": [{"type":"text","text":text}, {"type":"text","text":planner}]
+        }))
+        .unwrap();
+        agent.push_message(row);
+    }
+    // Older, unstructured comments and ordinary user messages are indistinguishable.
+    let plain = "Stay in planning mode.\n\nMy comment:\nCheck the output.";
+    agent.push_user_message_raw(plain);
+    agent.push_harness_note("Do not forward this.");
+    let expected = format!("{goal}\n\n{feedback}\n\n{finding}\n\n{plain}");
+    let saved = agent.context_message_snapshot();
+    let bytes = serde_json::to_vec(&saved.messages).unwrap();
+    let mut resumed = agent_without_tools();
+    resumed
+        .restore_persisted_context_messages_with_ids(
+            serde_json::from_slice(&bytes).unwrap(),
+            saved.ids,
+        )
+        .await;
+    for session in [agent, resumed] {
+        assert_eq!(
+            session.request_to_split().as_deref(),
+            Some(expected.as_str())
+        );
+    }
+}

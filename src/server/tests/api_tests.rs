@@ -1477,6 +1477,23 @@ async fn plan_selection_comments_validate_scope_range_revision_and_retry_without
     assert!(request.contains("Explain the parser risk"));
     assert!(request.contains("plan-selection"));
     assert!(request.contains("untrusted-content"));
+    let rows: Vec<Value> = serde_json::from_str(&request).unwrap();
+    let comment = rows
+        .iter()
+        .find(|row| row["role"] == "user" && row.to_string().contains("Explain the parser risk"))
+        .unwrap();
+    assert!(comment["name"].is_null());
+    let parts = comment["content"]
+        .as_array()
+        .expect("separate plan feedback");
+    assert_eq!(
+        parts[0]["text"],
+        "Plan revision request for title (revision 1)\n\nMy comment:\nExplain the parser risk"
+    );
+    let context = parts[1]["text"].as_str().unwrap();
+    assert!(context.contains("Parser plan"));
+    assert!(context.contains("Stay in planning mode"));
+    assert!(context.contains("plan-selection"));
     #[cfg(unix)]
     {
         let entries = h.f.db.storage.list_turn_checkpoints(h.f.id).await.unwrap();

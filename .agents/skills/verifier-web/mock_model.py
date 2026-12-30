@@ -317,8 +317,12 @@ def plan(payload):
                    "You are a software planning assistant." in text_of(message.get("content"))
                    for message in messages)
     wants_plan = planning and re.search(r"\bplan\b", user, re.I)
-    revise = planning and user.startswith("Revise the selected part of the plan")
-    finding = planning and user.startswith("Record my comment as a plan finding")
+    anchored = (planning and "Stay in planning mode; project files are read-only." in user
+                and '<<<untrusted-content source="plan-selection">>>' in user)
+    revise = (anchored and user.startswith(("Plan revision request for ", "Revise the selected part"))
+              and "Revise the selected part of the plan" in user)
+    finding = (anchored and user.startswith(("Plan finding for ", "Record my comment as a plan finding"))
+               and "Record my comment as a plan finding" in user)
     tool = ("plan_patch_section" if revise else "plan_findings" if finding else
             "write" if match else "plan_replace_draft" if wants_plan else "bash" if showcase else None)
     if tool and not has_tool(payload, tool) and has_tool(payload, "discover_tools"):
@@ -345,7 +349,7 @@ def plan(payload):
         return [{"reasoning_content": "I will inspect the working tree before summarizing the changes."},
                 {"content": "Checking the workspace status."}, {"tool_calls": [call]}], 0
     if (revise or finding) and has_tool(payload, tool):
-        comment = user.split("My comment:\n", 1)[1].split("\n\nSelected plan context:", 1)[0]
+        comment = user.split("My comment:\n", 1)[1].split("\n\nSelected plan context:", 1)[0].rstrip()
         context = re.search(r'^\{"revision":.*$', user, re.M)
         selection = json.loads(context.group()) if context else {}
         target = selection.get("target", {})

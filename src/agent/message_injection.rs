@@ -83,10 +83,14 @@ impl Agent {
         for update in scoped_updates {
             self.push_message(scoped_steering_message(&update.render()));
         }
-        let message_id = if input.images.is_empty() {
+        let message_id = if input.images.is_empty() && input.plan_context.is_none() {
             self.push_user_message_raw(&expansion.text)
         } else {
-            self.push_message(user_message_with_images(&expansion.text, &input.images))
+            self.push_message(user_message_with_attachments(
+                &expansion.text,
+                &input.images,
+                input.plan_context.as_deref(),
+            ))
         };
         // Open on the human row before attachments or reminders can add
         // harness messages. This also covers queued steering.

@@ -316,7 +316,7 @@ enum TurnInput {
     Images(Vec<crate::storage::SessionImage>),
     PlanComment {
         display: String,
-        discovery: crate::tool::discovery::DiscoveryMode,
+        input: Box<crate::agent::UserInput>,
     },
     Plan {
         plan: Box<crate::plan::PlanDoc>,
@@ -1391,16 +1391,10 @@ impl Controller {
         if !comment.is_valid() || !comment.selection.matches(&plan) {
             return Ok(PlanCommentResult::Invalid);
         }
+        let input = comment.planner_input(&plan)?;
         drop(plan);
         let command = self
-            .run_planner(
-                loaded,
-                id,
-                request,
-                &prompt,
-                comment.display_text(),
-                crate::tool::discovery::DiscoveryMode::Standard,
-            )
+            .run_planner(loaded, id, request, &prompt, comment.display_text(), input)
             .await?;
         Ok(PlanCommentResult::Sent(command))
     }
@@ -1429,20 +1423,15 @@ impl Controller {
             return Ok(None);
         }
         let display = format!("/batch {goal}");
-        self.run_planner(
-            loaded,
-            id,
-            request,
-            &prompt,
-            display,
-            crate::tool::discovery::DiscoveryMode::BatchDraft,
-        )
-        .await
-        .map(Some)
+        let mut input = crate::agent::UserInput::from_text(&prompt);
+        input.discovery = crate::tool::discovery::DiscoveryMode::BatchDraft;
+        self.run_planner(loaded, id, request, &prompt, display, input)
+            .await
+            .map(Some)
     }
 
-    /// Switch an idle session to the planner and run `prompt`, which shows as
-    /// `display`.
+    /// Switch an idle session to the planner. Keep the command key, visible
+    /// transcript and model input distinct.
     async fn run_planner(
         &self,
         loaded: &mut Loaded,
@@ -1450,7 +1439,7 @@ impl Controller {
         request: &str,
         prompt: &str,
         display: String,
-        discovery: crate::tool::discovery::DiscoveryMode,
+        input: crate::agent::UserInput,
     ) -> Result<crate::storage::ServerCommand> {
         self.storage
             .set_session_agent_mode(id, SessionMode::Planning.as_str())
@@ -1461,7 +1450,10 @@ impl Controller {
             loaded.sink.context_updated(core.agent.context_report());
         }
         loaded.control.lock().await.mode = SessionMode::Planning;
-        let input = TurnInput::PlanComment { display, discovery };
+        let input = TurnInput::PlanComment {
+            display,
+            input: Box::new(input),
+        };
         self.spawn_run(loaded, id, request, prompt, input).await
     }
 

@@ -103,27 +103,81 @@ impl PlanComment {
         )
     }
 
-    /// The author supplies the instruction; quoted plan bytes remain data.
-    ///
-    /// # Errors
-    /// Fails if serializing the selection context fails.
-    pub(crate) fn prompt(&self) -> anyhow::Result<String> {
-        let action = match self.intent {
+    fn action(&self) -> &'static str {
+        match self.intent {
             PlanCommentIntent::Revise => {
                 "Revise the selected part of the plan to address my comment. Use the plan tools to update the canvas."
             }
             PlanCommentIntent::Finding => {
                 "Record my comment as a plan finding using the plan tools. Associate it with the selected section or task; do not revise the plan prose yet."
             }
-        };
-        // JSON preserves the exact quote while preventing source text from
-        // acquiring file/MCP mention semantics during user-input expansion.
+        }
+    }
+
+    fn context(&self) -> anyhow::Result<String> {
+        // Preserve the exact quote without treating its @mentions as attachments.
         let context = serde_json::to_string(&self.selection)?.replace('@', "\\u0040");
+        Ok(crate::tool::wrap_untrusted_content(
+            "plan-selection",
+            &context,
+        ))
+    }
+
+    /// Keep the request key byte-identical across upgrades. The planner sees
+    /// the structured version so a later writer gets just the author's feedback.
+    ///
+    /// # Errors
+    /// Fails if serializing the selection context fails.
+    pub(crate) fn prompt(&self) -> anyhow::Result<String> {
+        let action = self.action();
         Ok(format!(
             "{action}\nStay in planning mode; project files are read-only.\n\nMy comment:\n{}\n\nSelected plan context:\n{}",
             self.text.trim(),
-            crate::tool::wrap_untrusted_content("plan-selection", &context)
+            self.context()?
         ))
+    }
+
+    /// Carry the feedback forward with its original target, without copying
+    /// the selection from one task or package into another writer's request.
+    ///
+    /// # Errors
+    /// Fails if serializing the selection context fails.
+    pub(crate) fn planner_input(&self, plan: &PlanDoc) -> anyhow::Result<crate::agent::UserInput> {
+        let intent = match self.intent {
+            PlanCommentIntent::Revise => "revision request",
+            PlanCommentIntent::Finding => "finding",
+        };
+        let target = match self.selection.target {
+            PlanTextTarget::Title => "title".to_owned(),
+            PlanTextTarget::SectionHeading { index } | PlanTextTarget::SectionBody { index } => {
+                format!("section {}", index + 1)
+            }
+            PlanTextTarget::Question { index } => format!("question {}", index + 1),
+            PlanTextTarget::PhaseName { phase } => format!("phase {}", phase + 1),
+            PlanTextTarget::Task { phase, index } => {
+                let task = match phase {
+                    Some(i) => plan.phases.get(i).and_then(|phase| phase.tasks.get(index)),
+                    None => plan.tasks.get(index),
+                };
+                match task.and_then(|task| task.id.as_ref()) {
+                    Some(id) => format!("task {}", id.as_str()),
+                    None => match phase {
+                        Some(i) => format!("phase {} task {}", i + 1, index + 1),
+                        None => format!("task {}", index + 1),
+                    },
+                }
+            }
+        };
+        let mut input = crate::agent::UserInput::from_text(format!(
+            "Plan {intent} for {target} (revision {})\n\nMy comment:\n{}",
+            self.selection.revision,
+            self.text.trim()
+        ));
+        input.plan_context = Some(format!(
+            "\n\nSelected plan context:\n{}\n\n{}\nStay in planning mode; project files are read-only.",
+            self.context()?, self.action()
+        ).into_boxed_str());
+        Ok(input)
     }
 }
 
@@ -160,6 +214,45 @@ mod tests {
         assert!(selection.matches(&plan));
         selection.target = PlanTextTarget::SectionBody { index: usize::MAX };
         assert!(!selection.matches(&plan));
+    }
+
+    #[test]
+    fn batch_handoff_keeps_the_task_id_without_copying_the_selected_text() {
+        let task = crate::plan::PlanTask {
+            id: Some(crate::plan::PlanTaskId::try_from("parse".to_owned()).unwrap()),
+            ..crate::plan::PlanTask::new("Remove blank lines")
+        };
+        let plan = PlanDoc {
+            revision: 5,
+            phases: vec![crate::plan::PlanPhase {
+                name: "Preparation".into(),
+                tasks: vec![task],
+            }],
+            ..Default::default()
+        };
+        let comment = PlanComment {
+            selection: PlanSelection {
+                revision: 5,
+                target: PlanTextTarget::Task {
+                    phase: Some(0),
+                    index: 0,
+                },
+                start: 0,
+                end: 18,
+                quote: "Remove blank lines".into(),
+            },
+            intent: PlanCommentIntent::Finding,
+            text: "Cover blank lines.".into(),
+        };
+        assert!(comment.selection.matches(&plan));
+        let input = comment.planner_input(&plan).unwrap();
+        assert_eq!(
+            input.text,
+            "Plan finding for task parse (revision 5)\n\nMy comment:\nCover blank lines."
+        );
+        let context = input.plan_context.unwrap();
+        assert!(context.contains("Record my comment as a plan finding"));
+        assert!(context.contains("Remove blank lines"));
     }
 
     #[test]

@@ -191,21 +191,22 @@ pub(super) fn user_text_message(text: &str) -> ChatCompletionRequestMessage {
     })
 }
 
-/// A `User` message carrying text plus one or more attached images, each as a
-/// base64 data URI. Mirrors [`image_user_message`](super::run_loop_executor)
-/// but for a real user turn with pasted images.
-pub(super) fn user_message_with_images(
+/// The first part is the user text. Attachments follow it, including
+/// planner-only context that must stay separate through a saved session.
+pub(super) fn user_message_with_attachments(
     text: &str,
     images: &[ImageAttachment],
+    plan_context: Option<&str>,
 ) -> ChatCompletionRequestMessage {
-    let mut parts: Vec<ChatCompletionRequestUserMessageContentPart> =
-        Vec::with_capacity(1 + images.len());
-    parts.push(ChatCompletionRequestUserMessageContentPart::Text(
-        ChatCompletionRequestMessageContentPartText {
-            prompt_cache_breakpoint: None,
-            text: text.to_string(),
-        },
-    ));
+    let mut parts = Vec::with_capacity(1 + images.len() + usize::from(plan_context.is_some()));
+    for text in std::iter::once(text).chain(plan_context) {
+        parts.push(ChatCompletionRequestUserMessageContentPart::Text(
+            ChatCompletionRequestMessageContentPartText {
+                prompt_cache_breakpoint: None,
+                text: text.to_string(),
+            },
+        ));
+    }
     for image in images {
         // Ingest gate: a media type no wire target accepts (e.g. an SVG pasted
         // as `image/svg+xml`) must never enter the history, where it would
@@ -291,7 +292,8 @@ mod image_message_tests {
 
     #[test]
     fn unsupported_attachment_media_type_becomes_placeholder_text() {
-        let message = user_message_with_images("look at this", &[attachment("image/svg+xml")]);
+        let message =
+            user_message_with_attachments("look at this", &[attachment("image/svg+xml")], None);
         let json = serde_json::to_string(&message).unwrap();
         assert!(!json.contains("data:image/svg+xml"));
         assert!(!json.contains("image_url"));
@@ -301,7 +303,8 @@ mod image_message_tests {
 
     #[test]
     fn supported_attachment_media_type_stays_an_image_part() {
-        let message = user_message_with_images("look at this", &[attachment("image/png")]);
+        let message =
+            user_message_with_attachments("look at this", &[attachment("image/png")], None);
         let json = serde_json::to_string(&message).unwrap();
         assert!(json.contains("data:image/png;base64,QUJD"));
         assert!(!json.contains("prompt_cache_breakpoint"));

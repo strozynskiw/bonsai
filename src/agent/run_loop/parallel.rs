@@ -129,15 +129,29 @@ applied to the project."
             if !is_human_user_message(message) {
                 continue;
             }
-            let Some(text) = try_message_content_string(message) else {
+            let ChatCompletionRequestMessage::User(user) = message else {
                 continue;
             };
-            if let Some(goal) = crate::plan::goal_to_split(&text) {
+            // Mention expansions and planner attachments are context, not
+            // instructions from the user. Legacy plain text remains intact.
+            let text = match &user.content {
+                ChatCompletionRequestUserMessageContent::Text(text) => text,
+                ChatCompletionRequestUserMessageContent::Array(parts) => {
+                    let Some(ChatCompletionRequestUserMessageContentPart::Text(first)) =
+                        parts.first()
+                    else {
+                        continue;
+                    };
+                    &first.text
+                }
+            };
+            let text = crate::mention::typed_text(text);
+            if let Some(goal) = crate::plan::goal_to_split(text) {
                 said.push(goal.to_string());
                 said.reverse();
                 return Some(said.join("\n\n"));
             }
-            let text = crate::mention::typed_text(&text).trim();
+            let text = text.trim();
             if !text.is_empty() && !TaskPromptKind::classify(text).is_continuation() {
                 said.push(text.to_string());
             }
