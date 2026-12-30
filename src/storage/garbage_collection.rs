@@ -24,12 +24,12 @@ pub(crate) async fn collect_garbage(project_root: &Path) -> Result<GarbageCollec
     let paths = BonsaiPaths::discover()?;
     fs::create_dir_all(paths.home_dir()).context("Create Bonsai maintenance directory")?;
     let _startup = startup_lock::StartupLock::acquire(paths.db_path()).await?;
+    let migration_backups = prune_migration_backups(&paths, None).await?;
     let session_locks = if paths.db_path().is_file() {
         session_owner::remove_stale_session_owner_locks(paths.db_path())?
     } else {
         0
     };
-    let migration_backups = prune_migration_backups(paths.home_dir())?;
     let invalid_session_backups = prune_aged_files(paths.home_dir(), |name| {
         name.strip_prefix("sessions.toml.invalid-")
             .and_then(|tail| tail.strip_suffix(".bak"))
@@ -80,18 +80,103 @@ fn is_bash_spool(name: &str) -> bool {
             .all(|field| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-pub(super) fn prune_migration_backups(home: &Path) -> Result<u64> {
-    let directory = home.join(UPGRADE_BACKUP_DIR);
-    let mut backups = generated_files(&directory, is_migration_backup)?;
-    backups.sort_unstable_by_key(|path| {
-        (
-            path.metadata().and_then(|meta| meta.modified()).ok(),
-            path.clone(),
+pub(super) fn backup_summary(directory: &Path) -> Result<String> {
+    let backups = generated_files(directory, is_migration_backup)?;
+    let bytes = backups.iter().try_fold(0_u64, |sum, path| {
+        path.symlink_metadata()
+            .map(|meta| sum.saturating_add(meta.len()))
+    })?;
+    let count = backups.len();
+    let plural = if count == 1 { "" } else { "s" };
+    let mut summary = format!(
+        "{count} upgrade backup{plural} ({}).",
+        super::backup_size(bytes)
+    );
+    if count > MIGRATION_BACKUPS_TO_KEEP {
+        summary.push_str(" Run `bonsai doctor --gc` to clean up older backups.");
+    }
+    Ok(summary)
+}
+
+async fn usable_backup(path: &Path) -> Result<bool> {
+    if path.symlink_metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    let mut db = super::inspect_database(path).await?;
+    let populated: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')")
+            .fetch_one(&mut db)
+            .await?;
+    Ok(populated
+        && sqlx::query_scalar::<_, String>("PRAGMA quick_check(1)")
+            .fetch_one(&mut db)
+            .await?
+            == "ok")
+}
+
+/// Caller holds the startup lock. Explicit maintenance never starts an
+/// upgrade or creates a replacement for a missing database.
+pub(super) async fn prune_migration_backups(
+    paths: &BonsaiPaths,
+    created: Option<&Path>,
+) -> Result<u64> {
+    let directory = paths.home_dir().join(UPGRADE_BACKUP_DIR);
+    let files = generated_files(&directory, is_migration_backup)?;
+    let remove = files.len().saturating_sub(MIGRATION_BACKUPS_TO_KEEP);
+    if remove == 0 {
+        return Ok(0);
+    }
+    if created.is_none() {
+        anyhow::ensure!(
+            paths.db_path().is_file()
+                && super::pending_upgrade(paths, &super::MIGRATOR)
+                    .await?
+                    .is_none(),
+            "Open the session database and finish upgrading before cleaning up its backups."
+        );
+        let mut db = super::inspect_database(paths.db_path()).await?;
+        let applied = sqlx::query_as::<_, (i64, Vec<u8>, bool)>(
+            "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version",
         )
-    });
-    let remove = backups.len().saturating_sub(MIGRATION_BACKUPS_TO_KEEP);
-    for path in backups.into_iter().take(remove) {
-        fs::remove_file(&path)
+        .fetch_all(&mut db)
+        .await?;
+        let expected = super::MIGRATOR
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration());
+        anyhow::ensure!(
+            expected
+                .map(|m| (m.version, m.checksum.as_ref(), true))
+                .eq(applied.iter().map(|(v, sum, ok)| (*v, sum.as_slice(), *ok)))
+                && sqlx::query_scalar::<_, String>("PRAGMA quick_check(1)")
+                    .fetch_one(&mut db)
+                    .await?
+                    == "ok",
+            "The database did not pass its upgrade checks. Run `bonsai doctor` before cleanup."
+        );
+    }
+    let mut backups = files
+        .into_iter()
+        .map(|path| Ok((path.symlink_metadata()?.modified()?, path)))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    backups.sort_unstable();
+    let (older, recent) = backups.split_at(remove);
+    if created.is_some_and(|path| older.iter().any(|(_, file)| file == path)) {
+        return Ok(0);
+    }
+    // A failed copy can leave a zero-length or damaged file with a recent
+    // timestamp. Preserve all earlier copies if neither survivor is usable.
+    let mut verified = false;
+    for (_, path) in recent.iter().rev() {
+        if usable_backup(path).await.unwrap_or(false) {
+            verified = true;
+            break;
+        }
+    }
+    if !verified {
+        return Ok(0);
+    }
+    for (_, path) in older {
+        fs::remove_file(path)
             .with_context(|| format!("Remove outdated migration backup {path:?}"))?;
     }
     Ok(remove as u64)
@@ -179,9 +264,55 @@ fn generated_files(
 mod tests {
     use super::*;
 
-    #[test]
-    fn migration_retention_keeps_the_two_newest_generated_backups() {
+    #[tokio::test]
+    async fn migration_retention_protects_the_last_usable_snapshot() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let backups = home.path().join(UPGRADE_BACKUP_DIR);
+        fs::create_dir(&backups)?;
+        let path = |n| backups.join(format!("bonsai-v1-before-v2-{n}-{}.db", uuid::Uuid::nil()));
+        let storage = super::super::Storage::open_at(home.path().join("bonsai.db")).await?;
+        storage.close().await;
+        fs::copy(storage.db_path(), path(1))?;
+        fs::write(path(2), b"interrupted copy")?;
+        fs::write(path(3), b"")?;
+        for n in 1..=3 {
+            fs::File::open(path(n))?
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(n))?;
+        }
+        assert_eq!(prune_migration_backups(&storage.paths, None).await?, 0);
+        assert!(path(1).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_retention_requires_a_current_database() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let storage = super::super::Storage::open_at(home.path().join("bonsai.db")).await?;
+        let backups = storage.upgrade_backup_dir();
+        fs::create_dir(&backups)?;
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = X'00'")
+            .execute(&storage.pool)
+            .await?;
+        storage.close().await;
+        for n in 1..=3 {
+            let file = format!("bonsai-v1-before-v2-{n}-{}.db", uuid::Uuid::nil());
+            fs::copy(storage.db_path(), backups.join(file))?;
+        }
+        assert!(prune_migration_backups(&storage.paths, None).await.is_err());
+        fs::rename(storage.db_path(), home.path().join("saved.db"))?;
+        assert!(prune_migration_backups(&storage.paths, None).await.is_err());
+        assert!(!storage.db_path().exists());
+        assert_eq!(fs::read_dir(backups)?.count(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_retention_keeps_the_two_newest_generated_backups() {
         let home = tempfile::tempdir().unwrap();
+        let storage = super::super::Storage::open_at(home.path().join("bonsai.db"))
+            .await
+            .unwrap();
+        storage.close().await;
         let backups = home.path().join(UPGRADE_BACKUP_DIR);
         fs::create_dir(&backups).unwrap();
         let backup = |n| {
@@ -192,12 +323,16 @@ mod tests {
         };
         for n in 1..=4 {
             let path = backup(n);
-            let file = fs::File::create(path).unwrap();
+            fs::copy(storage.db_path(), &path).unwrap();
+            let file = fs::File::open(path).unwrap();
             file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(n))
                 .unwrap();
         }
         fs::write(backups.join("export.db"), "unrelated").unwrap();
-        assert_eq!(prune_migration_backups(home.path()).unwrap(), 2);
+        assert_eq!(
+            prune_migration_backups(&storage.paths, None).await.unwrap(),
+            2
+        );
         assert!(!backup(1).exists());
         assert!(backup(3).exists());
         assert!(backup(4).exists());

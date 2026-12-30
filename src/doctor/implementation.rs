@@ -313,14 +313,14 @@ pub(crate) async fn collect_standalone(
     match storage {
         Ok(storage) => storage.close().await,
         Err(error) => {
-            if let Some(newer) = error.downcast_ref::<crate::storage::NewerSessionDatabase>()
+            if let Some(issue) = error.downcast_ref::<crate::storage::DatabaseStartupIssue>()
                 && let Some(check) = report
                     .checks
                     .iter_mut()
                     .find(|check| check.id == "database")
             {
                 *check =
-                    DoctorCheck::fail("database", "Database", &newer.summary, &newer.next_action);
+                    DoctorCheck::fail("database", "Database", &issue.summary, &issue.next_action);
             }
         }
     }
@@ -452,11 +452,16 @@ async fn database_check(storage: Option<&Storage>) -> DoctorCheck {
         );
     };
     match storage.health_check().await {
-        Ok(()) => DoctorCheck::pass(
-            "database",
-            "Database",
-            "Migrations, integrity check, and temporary write probe passed.",
-        ),
+        Ok(()) => {
+            let backups = storage
+                .upgrade_backup_summary()
+                .unwrap_or_else(|_| "Upgrade backup size unavailable.".into());
+            DoctorCheck::pass(
+                "database",
+                "Database",
+                format!("Migrations, integrity check, and temporary write probe passed. {backups}"),
+            )
+        }
         Err(_) => DoctorCheck::fail(
             "database",
             "Database",
@@ -1580,6 +1585,26 @@ default_base_url = "http://localhost:11434/v1"
             &outside,
             std::slice::from_ref(&allowed),
         ));
+    }
+
+    #[tokio::test]
+    async fn database_reports_only_generated_upgrade_backups() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let storage = Storage::open_at(temp.path().join("bonsai.db")).await?;
+        let dir = storage.upgrade_backup_dir();
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join("export.db"), [0; 8192])?;
+        for n in 1..=3 {
+            let file = format!("bonsai-v1-before-v2-{n}-{}.db", uuid::Uuid::nil());
+            std::fs::write(dir.join(file), [0; 1024])?;
+        }
+        let report = database_check(Some(&storage)).await;
+        assert_eq!(report.status, DoctorStatus::Pass);
+        assert!(report.summary.contains("3 upgrade backups"), "{report:?}");
+        assert!(report.summary.contains("3.0 KiB"), "{report:?}");
+        assert!(report.summary.contains("bonsai doctor --gc"));
+        assert!(!report.summary.contains(&temp.path().display().to_string()));
+        Ok(())
     }
 
     #[tokio::test]

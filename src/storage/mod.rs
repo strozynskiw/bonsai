@@ -554,8 +554,9 @@ impl Storage {
         if let Err(error) = session_owner::remove_stale_session_owner_locks(paths.db_path()) {
             tracing::warn!(%error, "stale session owner lock cleanup failed");
         }
-        if backup.is_some()
-            && let Err(error) = garbage_collection::prune_migration_backups(paths.home_dir())
+        if let Some(backup) = &backup
+            && let Err(error) =
+                garbage_collection::prune_migration_backups(&paths, Some(&backup.path)).await
         {
             tracing::warn!(%error, "migration backup retention failed");
         }
@@ -584,6 +585,10 @@ impl Storage {
 
     pub(crate) fn upgrade_backup_dir(&self) -> PathBuf {
         self.paths.home_dir().join(UPGRADE_BACKUP_DIR)
+    }
+
+    pub(crate) fn upgrade_backup_summary(&self) -> Result<String> {
+        garbage_collection::backup_summary(&self.upgrade_backup_dir())
     }
 
     /// Verify that the migrated database can be read and written without
@@ -806,7 +811,7 @@ struct UpgradeBackup {
 /// Path-free diagnosis shared by startup and the doctor support report.
 #[derive(Debug, thiserror::Error)]
 #[error("{summary} {next_action}")]
-pub(crate) struct NewerSessionDatabase {
+pub(crate) struct DatabaseStartupIssue {
     pub(crate) summary: String,
     pub(crate) next_action: String,
 }
@@ -841,7 +846,7 @@ async fn pending_upgrade(
         if garbage_collection::has_upgrade_backup(paths.home_dir(), version) {
             next_action.push_str(" A pre-upgrade backup is in `$BONSAI_HOME/backups/`.");
         }
-        return Err(NewerSessionDatabase {
+        return Err(DatabaseStartupIssue {
             summary,
             next_action,
         }
@@ -870,6 +875,18 @@ async fn prepare_upgrade_backup(
     #[cfg(unix)]
     set_unix_mode(&backup_dir, 0o700)?;
 
+    // Include committed WAL pages, excluding free pages VACUUM will discard.
+    let estimate: i64 = sqlx::query_scalar(
+        "SELECT (page_count - freelist_count) * page_size
+         FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+    )
+    .fetch_one(pool)
+    .await
+    .context("Estimate SQLite upgrade backup size")?;
+    let available =
+        available_backup_space(&backup_dir).context("Check free space for the upgrade backup")?;
+    check_backup_space(u64::try_from(estimate)?, available)?;
+
     let source_label = current_version
         .map(|version| format!("v{version}"))
         .unwrap_or_else(|| "unversioned".to_string());
@@ -893,6 +910,64 @@ async fn prepare_upgrade_backup(
         "created pre-upgrade SQLite backup"
     );
     Ok(UpgradeBackup { path: backup_path })
+}
+
+fn backup_size(bytes: u64) -> String {
+    for (unit, scale) in [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
+        if bytes >= scale {
+            return format!("{:.1} {unit}", bytes as f64 / scale as f64);
+        }
+    }
+    format!("{bytes} B")
+}
+
+fn check_backup_space(needed: u64, available: u64) -> Result<()> {
+    if available < needed {
+        return Err(DatabaseStartupIssue {
+            summary: format!(
+                "The database upgrade backup needs about {}. Only {} is available.",
+                backup_size(needed),
+                backup_size(available),
+            ),
+            next_action:
+                "Free space on the BONSAI_HOME drive and retry. Existing backups were kept.".into(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn available_backup_space(directory: &Path) -> Result<u64> {
+    let fs = nix::sys::statvfs::statvfs(directory)?;
+    let bytes = u128::from(fs.blocks_available()) * u128::from(fs.fragment_size());
+    Ok(bytes.min(u128::from(u64::MAX)) as u64)
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows exposes caller-available space through GetDiskFreeSpaceExW"
+)]
+fn available_backup_space(directory: &Path) -> Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // SAFETY: path is NUL-terminated and the sole requested output points to
+    // a live u64. The other two outputs are optional.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(available)
 }
 
 async fn inspect_database(path: &Path) -> Result<sqlx::SqliteConnection> {

@@ -43,10 +43,16 @@ $BONSAI_HOME/backups/bonsai-v<from>-before-v<to>-<timestamp>-<uuid>.db
 ```
 
 `BONSAI_HOME` defaults to `~/.bonsai`. A database without a migration number
-uses `unversioned` in place of `v<from>`. If a migration fails, Bonsai rolls
-back the SQLite transaction and retains the snapshot. After a successful
-migration, Bonsai keeps the **two newest migration snapshots** and prunes
-older ones. `bonsai doctor --gc` applies the same retention rule.
+uses `unversioned` in place of `v<from>`. Before copying, Bonsai compares
+the estimated snapshot size with free space on the backup drive. If space
+is short, free space on that drive and retry. A failed migration rolls back
+the SQLite transaction and retains the snapshot.
+
+After a successful migration, Bonsai keeps the **two newest migration
+snapshots**. If neither passes a SQLite integrity check, it keeps older
+copies too. `bonsai doctor` reports the number and total size of generated
+snapshots. Use `bonsai doctor --gc` to apply the same retention rule to
+existing backups after the current database opens successfully.
 
 Desktop and the CLI share this database. Before switching versions, stop
 all Bonsai processes and [back up the entire home directory](#manual-backup-and-recovery).

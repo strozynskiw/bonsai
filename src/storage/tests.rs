@@ -3369,6 +3369,17 @@ fn upgrade_backup_files(paths: &BonsaiPaths) -> Vec<PathBuf> {
     files
 }
 
+#[test]
+fn upgrade_backup_preflight_reports_capacity_before_copying() {
+    let gib = 1_u64 << 30;
+    check_backup_space(gib, gib).unwrap();
+    let error = check_backup_space(2 * gib, gib).unwrap_err();
+    let issue = error.downcast_ref::<DatabaseStartupIssue>().unwrap();
+    assert!(issue.summary.contains("2.0 GiB"));
+    assert!(issue.summary.contains("1.0 GiB"));
+    assert!(issue.next_action.contains("BONSAI_HOME"));
+}
+
 #[tokio::test]
 async fn schema_upgrade_preserves_state_and_creates_restorable_backup() {
     let temp_dir = tempfile::TempDir::new().unwrap();
@@ -3554,6 +3565,63 @@ async fn failed_schema_upgrade_rolls_back_all_pending_migrations() {
     assert_eq!(partial_table_count, 0);
     assert_eq!(upgrade_backup_files(&paths).len(), 1);
     pool.close().await;
+}
+
+#[tokio::test]
+async fn schema_upgrade_retention_keeps_backups_on_rollback_and_clock_skew() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let paths = BonsaiPaths::from_home_dir(home.path().to_path_buf());
+    seed_upgrade_test_database(&paths).await;
+    let dir = paths.home_dir().join(UPGRADE_BACKUP_DIR);
+    std::fs::create_dir(&dir)?;
+    let future = std::time::SystemTime::now() + Duration::from_secs(3600);
+    for n in 1..=3 {
+        let path = dir.join(format!("bonsai-v1-before-v2-{n}-{}.db", uuid::Uuid::nil()));
+        std::fs::copy(paths.db_path(), &path)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_modified(future)?;
+    }
+
+    let initial = (
+        1,
+        "public state",
+        "CREATE TABLE public_state (value TEXT NOT NULL);",
+    );
+    let broken = upgrade_test_migrator(&[initial, (2, "broken upgrade", "THIS IS NOT SQL;")]);
+    let originals = upgrade_backup_files(&paths);
+    let error = Storage::open_paths_with_migrator(paths.clone(), &broken)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("rolled back the upgrade"));
+    let after_rollback = upgrade_backup_files(&paths);
+    assert_eq!(after_rollback.len(), originals.len() + 1);
+    assert!(originals.iter().all(|path| after_rollback.contains(path)));
+
+    let fixed = upgrade_test_migrator(&[
+        initial,
+        (2, "add state", "CREATE TABLE additions (value TEXT);"),
+    ]);
+    let storage = Storage::open_paths_with_migrator(paths.clone(), &fixed).await?;
+    storage.close().await;
+    assert_eq!(current_migration_version(paths.db_path()).await?, Some(2));
+
+    // The just-created backup can sort before older ones with newer mtimes.
+    // Leave all copies intact instead of pruning that fresh recovery point.
+    let after_upgrade = upgrade_backup_files(&paths);
+    assert_eq!(after_upgrade.len(), after_rollback.len() + 1);
+    assert!(
+        after_rollback
+            .iter()
+            .all(|path| after_upgrade.contains(path))
+    );
+    let newest = after_upgrade
+        .iter()
+        .find(|path| !after_rollback.contains(path))
+        .unwrap();
+    assert_eq!(current_migration_version(newest).await?, Some(1));
+    Ok(())
 }
 
 #[tokio::test]

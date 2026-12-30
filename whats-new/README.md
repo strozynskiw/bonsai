@@ -83,6 +83,17 @@ show the same web options and examples. Try `bonsai help recovery diff` for
 a nested command or `bonsai help print` for headless runs. Regenerate your
 shell completions with `bonsai completions bash`, `zsh` or `fish`.
 
+## See what database backups use
+
+Run `bonsai doctor` after opening an upgraded database. The Database check
+shows how many upgrade backups exist and their total size. Run
+`bonsai doctor --gc` to clean up old copies once the database passes its
+checks. If neither recent copy can be opened, Bonsai keeps the older backups.
+
+To verify, upgrade a disposable database and run both commands from a
+temporary `BONSAI_HOME`. Check that unrelated files and the newest usable
+backup are still present.
+
 ## Trust a workspace without losing your chat
 
 In the terminal, choose **Trust this workspace** during setup. Open
