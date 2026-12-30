@@ -873,7 +873,7 @@ export function createConsole({
   }
 
   async function runChecks(kind) {
-    await startFromResult(id => state.api.runChecks(id, kind), checksError);
+    await startFromResult(id => state.api.runChecks(id, kind), e => checksError(e, kind));
   }
 
   async function fixChecks(failed) {

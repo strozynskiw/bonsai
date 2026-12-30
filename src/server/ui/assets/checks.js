@@ -34,9 +34,9 @@ export function fixMessage(failed) {
       check.exit_code == null ? 'failed' : 'exit code ' + check.exit_code})`).join('\n');
 }
 
-export function checksError(e) {
+export function checksError(e, kind = null) {
   return ({
-    checks_unavailable: 'No test or build command found. Add [verification].test to .bonsai/config.toml',
+    checks_unavailable: 'No command found. Set [verification].' + (kind || 'test') + ' in .bonsai/config.toml',
     checks_need_coding_agent: 'Switch to the coding agent to run checks',
     session_busy: 'Checks can run after the agent finishes',
     workspace_untrusted: 'Trust this workspace to run its commands',

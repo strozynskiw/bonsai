@@ -129,6 +129,22 @@ async function check() {
     });
     await quote.click();
     assert.equal(await page.inputValue('#message'), '>     return\n\n');
+    // A project with no build command needs to show the full setting,
+    // even beside a persistent sidebar and at larger text sizes.
+    await page.setViewportSize({width:768, height:750});
+    await page.click('#palette-open');
+    await page.fill('#palette-input', 'Run build');
+    await page.locator('#palette-list').getByText('Run build', {exact:true}).waitFor();
+    await page.press('#palette-input', 'Enter');
+    const hint = page.locator('#composer-hint').filter({hasText:'[verification].build'});
+    await hint.waitFor();
+    assert.match(await hint.textContent(), /\.bonsai\/config\.toml/);
+    for (const scale of ['default', 'larger']) {
+      await page.evaluate(value => { document.documentElement.dataset.textSize = value; }, scale);
+      assert.ok(await hint.evaluate(n => n.scrollWidth <= n.clientWidth + 1 &&
+        n.scrollHeight <= n.clientHeight + 1), 'Show the full build setting at ' + scale);
+    }
+    await page.evaluate(() => { delete document.documentElement.dataset.textSize; });
     await page.fill('#message', 'write example.txt');
     await page.press('#message', 'Enter');
     await page.locator('#pending').getByRole('button', {name:'Allow once', exact:true}).press('Enter');

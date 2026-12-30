@@ -814,7 +814,7 @@ time[data-start] { flex: none; font-variant-numeric: tabular-nums; color: var(--
 .composer .model-pick { flex: 0 1 auto; }
 #composer-hint { flex: 1 1 0; min-width: 0; padding-inline: 8px; text-align: right; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .composer-actions > :is(#stop, #send) { margin-left: auto; }
-#composer-hint:not(:empty) ~ :is(#stop, #send) { margin-left: 0; }
+#composer-hint.flash { flex-basis: 100%; order: -1; text-align: left; }
 .spawn-setting .meta, #composer-hint:empty { display: none; }
 #replies { max-height: max(130px, 20dvh); overflow: auto; }
 #replies .composer-actions { gap: 6px 12px; border-bottom: 1px solid var(--hairline); padding-bottom: 5px; }

@@ -64,4 +64,11 @@ assert.match(requests[0].url, /\/sessions\/4\/checks$/);
 assert.deepEqual(Object.keys(requests[0].body), ['request_id'], 'the server picks the lane');
 assert.equal(requests[0].body.request_id, requests[1].body.request_id);
 assert.notEqual(requests[1].body.request_id, requests[2].body.request_id);
+
+for (const kind of ['test', 'build']) {
+  const hint = checksError({ code: 'checks_unavailable' }, kind);
+  assert.ok(hint.includes('[verification].' + kind), hint);
+  assert.ok(hint.includes('.bonsai/config.toml'));
+}
+
 console.log('running and fixing checks passed');
