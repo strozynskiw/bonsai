@@ -529,6 +529,42 @@ for (const extra of [
     [{...batch, args:'{"tasks":[{},{}]}'}], [batch, {kind:'tool', name:'bash', status:'failed'}],
   ]) assert.deepEqual(labels(show(report, items).all('li')), [failed]);
 }
+// A direct test turn may finish even though a permission decision
+// stopped its only command. Keep the decision visible and specific.
+{
+  const { renderCompletion, reportVerification } = await import(`${dir}/view.js`);
+  const failed = 'One tool call failed or was interrupted.';
+  const skipped = 'Latest test verification is incomplete.';
+  const denied = 'One request was denied.';
+  const other = 'One tool call failed or was interrupted. Inspect the log.';
+  const check = { command:'python -m pytest', status:'pending', terminal_reason_kind:'user_skipped' };
+  const report = { status:'completed', authorization:{denied:1}, caveats:[failed,skipped,denied,other],
+    verification:{kind:'test',status:'incomplete',checks:[check]} };
+  const tool = {kind:'tool', name:'bash', status:'failed', denied:true};
+  const show = (items, data = report, review = false) =>
+    renderCompletion({report:data}, reportVerification(data,items,items.length),review);
+  const warnings = node => labels(node.children.find(e => e.tag === 'ul')?.all('li') ?? []);
+  for (const items of [[tool], [tool,{kind:'answered'},{kind:'assistant'}]]) {
+    const card = show(items);
+    assert.ok(!card.hidden);
+    assert.ok(!labels(card.all('h3')).includes('Run complete'));
+    assert.ok(labels(card.all('span')).includes('Checks not finished'));
+    assert.ok(labels(card.all('span')).includes('not run · user skipped'));
+    assert.deepEqual(labels(card.all('code')), ['python -m pytest']);
+    assert.deepEqual(warnings(card), [denied,other]);
+    assert.deepEqual(warnings(show(items,report,true)), report.caveats);
+  }
+  for (const items of [[], [tool,{kind:'user'}], [tool,tool], [{...tool,denied:false}]]) {
+    assert.deepEqual(warnings(show(items)), [failed,denied,other]);
+  }
+  assert.deepEqual(warnings(show([tool],{...report,caveats:[failed,skipped]})), [failed]);
+  assert.deepEqual(warnings(show([tool],{...report,status:'interrupted'})), report.caveats);
+  const partial = { ...report.verification, checks:[check,{command:'lint',status:'passed'}] };
+  const mixed = show([{...tool,denied:false}],{...report,verification:partial,caveats:[failed,skipped]});
+  assert.ok(labels(mixed.all('span')).includes('Partially verified'));
+  assert.deepEqual(warnings(mixed), [failed,skipped]);
+  assert.ok(!labels(mixed.all('h3')).includes('Run complete'));
+}
 // A stopped turn has one warning. An edit, a check or an extra caveat
 // must survive even when the ordinary interruption notice is condensed.
 {

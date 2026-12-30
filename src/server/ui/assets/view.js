@@ -1243,20 +1243,24 @@ function delegationNote({status, authorization}, verification, caveats) {
 
 export function renderCompletion(result, verification, review = false) {
   const report = result.report ?? {};
-  const { status = 'unknown', changed_files, authorization, review: audit } = report;
+  const { status = 'unknown', changed_files, authorization, review: audit, verification: checks } = report;
   // Fold only the standard warning into the turn heading. Preserve the
   // original report for Review and keep any other diagnostics verbatim.
   const interrupted = !review && status === 'interrupted';
-  const failed = status === 'failed' && report.verification?.status === 'failed';
+  const complete = status === 'completed';
+  const incomplete = complete && checks?.status === 'incomplete';
+  const failed = status === 'failed' && checks?.status === 'failed';
   const files = changed_files?.length;
   const caveats = review ? report.caveats : report.caveats?.filter(text =>
     !(interrupted && text === 'Run was interrupted; partial work may remain.') &&
-    !(failed && text === `Latest ${report.verification.kind} verification is failed.`) &&
+    !((failed || incomplete && verification.label === 'Checks not finished') &&
+      text === `Latest ${checks.kind} verification is ${checks.status}.`) &&
+    !(incomplete && verification.onlyDenied && text === 'One tool call failed or was interrupted.' &&
+      report.caveats.includes('One request was denied.')) &&
     !(files && verification.label === 'No checks recorded' && text === 'No verification run observed after file changes.'));
   const node = el('div', review ? 'report' : 'item completion');
   // Keep the turn boundary and any reply actions attached to a review.
-  const complete = status === 'completed';
-  const simple = !review && !files && !report.verification && !report.verification_evidence;
+  const simple = !review && !files && !checks && !report.verification_evidence;
   const brief = simple && !caveats?.length;
   const note = simple && delegationNote(report, verification, caveats);
   node.hidden = complete && brief;
@@ -1264,9 +1268,9 @@ export function renderCompletion(result, verification, review = false) {
   node.dataset.status = status;
   // The agent finished; it is the project's own check that did not pass.
   const heading = note || (interrupted ? 'Interrupted. Partial work may remain.'
-    : complete ? 'Run complete'
+    : incomplete ? verification.label : complete ? 'Run complete'
     : failed ? 'Checks failed' : `Run ${status}`);
-  node.append(el('h3', !review && (files && complete || failed) ? 'visually-hidden' : '', heading));
+  node.append(el('h3', !review && (files && complete || failed || incomplete) ? 'visually-hidden' : '', heading));
   const count = files ? plural(files, 'file') + ' changed' : 'No edits recorded';
   if (review && files) {
     const paths = el('details', 'reply-checks');
@@ -1332,9 +1336,10 @@ export function reportVerification(report, items = [], index) {
   const summary = reportCheckSummary(report, checks);
   // Provider call IDs can repeat. Never link to another turn or guess by command.
   const tools = new Map();
-  let agent, calls = 0;
+  let agent, denied, calls = 0;
   for (const item of reportTools(report, items, index)) {
     calls++;
+    denied = item.denied;
     if (item.name === 'agent') agent = item;
     if (checks.length && item.id) addUnique(tools, item.id, item);
   }
@@ -1343,7 +1348,7 @@ export function reportVerification(report, items = [], index) {
   const tasks = calls === 1 && agent?.status === 'failed' && report?.status === 'failed'
     ? toolArgs(agent).tasks : null;
   const failedBatch = Array.isArray(tasks) && tasks.length > 1 && tasks.every(t => typeof t?.id === 'string' && t.id);
-  return { ...summary, delegated: !!agent, failedBatch,
+  return { ...summary, delegated: !!agent, failedBatch, onlyDenied: calls === 1 && denied,
     reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
     checks: checks.map(check => {
       const { name, command, status, exit_code, attempt_count, tool_call_id } = check;
