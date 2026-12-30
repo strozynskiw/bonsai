@@ -9,12 +9,14 @@ use super::super::bash::command::{
     CommandAnalysis, SUBSTITUTION_PLACEHOLDER, SimpleCommand, Word, is_inert_helper,
     is_safe_env_assignment,
 };
+use super::super::bash::loopback::LoopbackRead;
+use super::super::bash::values::sets_only_variables;
 use super::super::bash::words::{Variables, strip_placeholder};
 use super::{
-    RiskTier, dangerous_redirect_target, effective_program_index, executable_basename,
-    file_write_targets, has_flag, introduces_command, is_descriptor, is_env_assignment_word,
-    is_workspace_path, looks_like_sensitive_path, names_credentials, path_operands,
-    stream_arguments,
+    RiskTier, checked_out_name, dangerous_redirect_target, effective_program_index,
+    executable_basename, file_write_targets, has_flag, introduces_command, is_descriptor,
+    is_env_assignment_word, is_workspace_path, looks_like_sensitive_path, names_credentials,
+    path_operands, stream_arguments,
 };
 use crate::verification_scheduler::is_secret_environment_name;
 
@@ -38,21 +40,27 @@ pub(in crate::tool) fn arguments_tier(
         .max()
 }
 
-/// Whether a permission string only sets variables to plain numbers.
+/// Whether a permission string only sets ordinary variables of the shell. That
+/// changes nothing by itself: what a later command does with the values is
+/// judged with the values filled in.
 ///
-/// Any other value can change what a later command does. `p=-` completes an
-/// option in `git grep ${p}O…`, and `RANDOM=x` makes the shell evaluate the
-/// value of `x`.
-pub(super) fn only_sets_numbers(analysis: &CommandAnalysis, segment: &str) -> bool {
+/// Variables the shell evaluates or that choose a program take only numbers.
+/// `RANDOM=x` makes the shell evaluate the value of `x`.
+pub(super) fn only_sets_variables(analysis: &CommandAnalysis, segment: &str) -> bool {
     let mut commands = analysis.arguments_of(segment).peekable();
     commands.peek().is_some()
         && commands.all(|command| {
-            let mut assignments = command
-                .arguments
-                .iter()
-                .skip_while(|word| introduces_command(word))
-                .peekable();
-            assignments.peek().is_some() && assignments.all(|word| sets_number(word))
+            sets_only_variables(command)
+                && command
+                    .arguments
+                    .iter()
+                    .skip_while(|word| introduces_command(word))
+                    .all(|word| {
+                        sets_number(word)
+                            || word
+                                .split_once('=')
+                                .is_some_and(|(name, _)| !is_guarded_variable(name))
+                    })
         })
 }
 
@@ -68,14 +76,63 @@ fn sets_number(word: &str) -> bool {
 
 /// Variables that change how the shell and later programs behave.
 fn changes_shell(name: &str) -> bool {
-    matches!(name, "HOME" | "XDG_CONFIG_HOME" | "PS4" | "IFS")
+    matches!(
+        name,
+        "HOME"
+            | "XDG_CONFIG_HOME"
+            | "IFS"
+            | "PS0"
+            | "PS4"
+            | "PWD"
+            | "OLDPWD"
+            | "CDPATH"
+            | "TMPDIR"
+            | "GLOBIGNORE"
+            | "EXECIGNORE"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "POSIXLY_CORRECT"
+            | "FCEDIT"
+            | "HISTFILE"
+            // Zsh ties these to the variables in capitals.
+            | "path"
+            | "cdpath"
+            | "fpath"
+            | "module_path"
+    ) || name.starts_with("BASH_")
+}
+
+/// Variables that point a tool at other code or settings. An assignment reaches
+/// the tool when the variable is already part of the environment.
+fn redirects_tool(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "PYTHONPATH"
+            | "PYTHONHOME"
+            | "NODE_PATH"
+            | "PERL5LIB"
+            | "RUBYLIB"
+            | "CLASSPATH"
+            | "GOFLAGS"
+            | "MAKEFLAGS"
+            | "GNUMAKEFLAGS"
+            | "MAKEFILES"
+            | "CARGO_HOME"
+            | "RUSTUP_HOME"
+            | "GIT_WORK_TREE"
+            | "GIT_INDEX_FILE"
+            | "GIT_CONFIG_GLOBAL"
+            | "GIT_CONFIG_SYSTEM"
+    ) || name.starts_with("NPM_CONFIG_")
+        || name.starts_with("GIT_CONFIG_")
 }
 
 /// Variables that nothing but a trusted value may reach: the shell evaluates
 /// them, or they choose which program runs.
 fn is_guarded_variable(name: &str) -> bool {
     changes_shell(name)
-        || name == "PYTHONPATH"
+        || redirects_tool(name)
         || !is_safe_env_assignment(&format!("{name}=./linker"))
 }
 
@@ -138,7 +195,11 @@ impl<'a> Call<'a> {
         let (written, inputs, outputs) = without_redirects(&command.words[index + 1..]);
         Some(Self {
             prefix: words[..index].to_vec(),
-            program: executable_basename(selected),
+            program: match executable_basename(selected) {
+                // It searches with `rg`, whose options can do more.
+                "grep" if index > 0 && words[index - 1] == "rtk" => "rg",
+                program => program,
+            },
             by_name: !selected.contains('/'),
             arguments: written.iter().map(|word| word.text.as_str()).collect(),
             written,
@@ -205,6 +266,7 @@ impl<'a> Call<'a> {
                         .all(|flag| "tulnpaexosimrwH46".contains(flag))
                 })
             }),
+            ("curl", arguments) => LoopbackRead::parse(arguments).is_some(),
             ("pip" | "pip3", ["list" | "freeze"]) => true,
             ("pip" | "pip3", ["show", names @ ..]) => names.iter().all(is_operand),
             ("git", arguments) => GitCall::read(arguments).is_some_and(|git| git.only_lists()),
@@ -579,6 +641,8 @@ impl<'a> Call<'a> {
             }),
             "git" => GitCall::read(&self.arguments).is_some_and(|git| git.reads_secret()),
             "sed" => SedCall::read(&self.arguments).reads_secret,
+            // The copy would no longer look like credentials.
+            "cp" | "mv" | "ln" => self.arguments.iter().any(|word| names_credentials(word)),
             // A filter such as `.api.key` is no path.
             "jq" => self.arguments.iter().any(|word| {
                 names_credentials(word)
@@ -602,6 +666,8 @@ impl<'a> Call<'a> {
 /// the file system.
 #[derive(Debug)]
 pub(in crate::tool) struct Operation<'a> {
+    /// Wrappers in front of the program, with their options.
+    pub(in crate::tool) prefix: Vec<&'a str>,
     pub(in crate::tool) program: &'a str,
     pub(in crate::tool) arguments: Vec<&'a str>,
     /// Files and folders the command creates, changes or removes.
@@ -638,12 +704,39 @@ impl<'a> Operation<'a> {
             );
         }
         Some(Self {
+            prefix: call.prefix,
             program: call.program,
             arguments: call.arguments,
             writes,
             reads,
         })
     }
+
+    /// The name `git checkout <name>` switches to, or the file it restores.
+    pub(in crate::tool) fn checked_out_name(&self) -> Option<&'a str> {
+        let git = (self.program == "git")
+            .then(|| GitCall::read(&self.arguments))
+            .flatten()
+            .filter(|git| git.subcommand == "checkout")?;
+        checked_out_name(&git.rest)
+    }
+}
+
+/// The request a `curl` command makes to a server on this computer, if it does
+/// nothing else.
+pub(in crate::tool) fn loopback_read(analysis: &CommandAnalysis) -> Option<LoopbackRead> {
+    let [command] = analysis.simple_commands() else {
+        return None;
+    };
+    let call = Call::read(command, analysis.variables())?;
+    (call.program == "curl"
+        && command.assignments.is_empty()
+        && call.prefix.is_empty()
+        && call.inputs.is_empty()
+        && call.outputs.is_empty()
+        && call.only_lists())
+    .then(|| LoopbackRead::parse(&call.arguments))
+    .flatten()
 }
 
 /// Programs that print what is in the files they are given.
@@ -1500,9 +1593,9 @@ mod tests {
             RiskTier::High,
             &[
                 "sort -o ~/.bashrc in",
-                "uniq in /tmp/out",
-                "tree -o /tmp/out",
-                "sed 's/a/b/w /tmp/out' in",
+                "uniq in /opt/out",
+                "tree -o /opt/out",
+                "sed 's/a/b/w /opt/out' in",
                 "find . -fprint out",
                 "find . -fls out",
                 "date -s 2020-01-01",
@@ -1808,7 +1901,7 @@ mod tests {
     }
 
     #[test]
-    fn only_assignments_of_a_number_stop_asking() {
+    fn a_command_is_rated_with_the_values_of_its_variables() {
         assert_all(
             RiskTier::ReadOnly,
             &[
@@ -1817,6 +1910,34 @@ mod tests {
                 "a=1 b=22",
                 "x=$((60 * 60))",
                 "for i in 1 2; do n=5; done",
+                "f=src/a.rs; cat $f",
+                "x=5 f=src/a.rs; cat \"$f\"",
+                "d=src; f=$d/a.rs; sed -n 1,20p ${f}",
+                "n=$x",
+                "n=$(cat in); echo $n",
+                "n=`cat in`",
+                "n=$(git rev-parse HEAD); echo ${n:0:7}",
+                "if true; then f=a; else f=b; fi; cat $f",
+                "export f=src/a.rs; cat $f",
+                "x=5; echo ${#x}",
+            ],
+        );
+        assert_all(
+            RiskTier::High,
+            &[
+                "f=.env; cat $f",
+                "x=5 f=.env; cat $f",
+                "a=.e; b=nv; cat $a$b",
+                "d=/etc; cat $d/passwd",
+                "f=a; f=.env; cat $f",
+                "if true; then f=a; else f=.env; fi; cat $f",
+                "export f=.env; cat $f",
+                "o=--output=src/main.rs; git diff $o",
+                "f=.env; for i in 1 2; do cat $f; done",
+                "f=.env; echo $(cat $f)",
+                "x=$(cat .env); echo $x",
+                "f=-delete; find . $f",
+                "f='. -delete'; find $f",
             ],
         );
         assert_all(
@@ -1827,28 +1948,163 @@ mod tests {
                 "p=-; git grep ${p}O../../bin/ls foo",
                 "p=O../../bin/ls; git grep -$p foo",
                 "e=; git grep ${e}-O./x foo",
-                "o=--output=src/main.rs; git diff $o",
-                "o='x -o'; sort $o",
-                "f=.env; cat $f",
-                "x=5 f=.env; cat $f",
                 "HOME=x; git status",
                 "IFS=5",
                 "n=$(rm -rf x)",
-                "n=$(cat in); echo $n",
-                "n=`cat in`",
-                "n=$x",
                 "RANDOM=$(cat in)",
                 "RANDOM=$(cat in) true",
                 "export RANDOM=$(cat in)",
-                "f=$(echo ~/.ssh/id_rsa); cat $f",
                 "PATH=./x; ls",
                 "PATH=$(pwd) ls",
                 "GIT_PAGER=$(cat x) git log",
+                "BASH_ENV=x; bash scripts/test.sh",
                 "c='rm x'; $c",
+                "c=ls; $c",
                 "x=5 rm -rf y",
                 "x=5; rm -rf y",
+                "x=build; rm -rf $x",
+                // The value is cut, or grows, into something nobody listed.
+                "f=.envX; cat ${f%X}",
+                "f=a; f=\"$f b\"; cat $f",
+                "a=1 b=2; a=x$b; b=x$a; cat $a",
+                "f=x; f+=y; cat $f",
+                "f=(a b); cat $f",
+                "f=1; f=2a; f=3a; f=4a; f=5a; f=6a; cat $f",
+                // Harmless as written, but not with this value.
+                "o=link-arg=./x; RUSTFLAGS=\"-C $o\" cargo build",
+                // The name of a program, not an assignment.
+                "\"x=5\"",
+                "x=1; git diff$(echo tool)",
+                "x=1; cat$(echo /tool)",
+                "n=$(cat in)\u{e000}plain; git log $n",
             ],
         );
+        // The output of a command counts as if it stood in place of the name.
+        for (variable, inline) in [
+            ("f=$(cat in); cat $f", "cat $(cat in)"),
+            ("f=$(cat in); git log $f", "git log $(cat in)"),
+            ("f=$(cat in); git log \"$f\"", "git log \"$(cat in)\""),
+            ("f=$(cat in); touch $f", "touch $(cat in)"),
+            ("f=$(cat in); find . $f", "find . $(cat in)"),
+            ("f=$(cat in); rm $f", "rm $(cat in)"),
+            ("f=$(cat in)plain; git log $f", "git log $(cat in)plain"),
+            (
+                "f=$(git rev-parse HEAD); git show $f",
+                "git show $(git rev-parse HEAD)",
+            ),
+            (
+                "f=$(echo ~/.ssh/id_rsa); cat $f",
+                "cat $(echo ~/.ssh/id_rsa)",
+            ),
+        ] {
+            assert_eq!(tier(variable), tier(inline), "{variable}");
+        }
+        assert!(tier("f=$(cat in); git log $f") >= RiskTier::High);
+    }
+
+    /// Ways to reach a value other than `$name`, or to change it unseen.
+    #[test]
+    fn values_that_take_a_detour_still_ask() {
+        let mut calm = Vec::new();
+        for command in [
+            "f=$(echo .env); cat $f",
+            "x=1; cat $(echo .env)",
+            "x=1; f=$(printf %s ~/.ssh/id_rsa); cat $f",
+            "d=$(dirname /etc/x); cat $d/passwd",
+            "f=$(echo $(echo .env)); cat $f",
+            "a=.env; b=a; cat ${!b}",
+            "a=.env; cat ${!a*}",
+            "x='a[$(rm y)]'; echo $((x))",
+            "x='a[$(rm y)]'; [[ $x -eq 1 ]]",
+            "x='a[$(rm y)]'; [ -v $x ]",
+            "x='a[$(rm y)]'; test -v \"$x\"",
+            "x='a[$(rm y)]'; y=${b[$x]}",
+            "x='a[$(rm y)]'; echo ${b:$x}",
+            "x='a[$(rm y)]'; echo ${b:x}",
+            "x='a[$(rm y)]'; printf -v $x y",
+            "x='$(rm y)'; echo ${x@P}",
+            "x='$(rm y)'; eval echo $x",
+            "declare f=.env; cat $f",
+            "readonly f=.env; cat $f",
+            "typeset f=.env; cat $f",
+            "a[0]=.env; cat ${a[0]}",
+            "f=.env; cat < $f",
+            "f=.env; cat <<< x < $f",
+            "f=.env; while read -r l; do echo $l; done < $f",
+            "f=.env; xargs cat <<< $f",
+            "f=.env\ncat $f",
+            "f=.env && cat $f",
+            "f=.env; (cat $f)",
+            "f=.env; { cat $f; }",
+            "f=.env; cat <<EOF\n$(cat $f)\nEOF",
+            "f=~/.ssh/id_rsa; cat $f",
+            "f='.e?v'; cat $f",
+            "f='-*'; git grep x $f",
+            "o=' -O./x'; git grep $o y",
+            "f=src/a.rs; echo x > $f; f=/etc/x; echo x > $f",
+            "f=/etc/hosts; echo x > $f",
+            "f=/etc/hosts; echo x | tee \"$f\"",
+            "f=/tmp/../etc/x; touch $f",
+            "d=/etc; touch /tmp/$d/../../x",
+            "NODE_OPTIONS=--require=./x; npm test",
+            "RUSTFLAGS='-C linker=./x'; cargo build",
+            "GIT_SSH_COMMAND=./x; git fetch",
+            "GIT_DIR=x; git status",
+            "LD_PRELOAD=./x; ls",
+            "PAGER=./x; git log",
+            "PYTHONPATH=x; ls",
+            "MAKEFLAGS=-f../x; make test",
+            "CARGO_HOME=x; cargo test",
+            "GOFLAGS=-toolexec=./x; make test",
+            "npm_config_script_shell=./x; npm test",
+            "GIT_WORK_TREE=..; git add .",
+            "TMPDIR=/etc; mktemp",
+            "s=production; git push origin $s",
+            "u=http://example.org; curl -s $u",
+            "m=DELETE; curl -X $m http://localhost:3000/a",
+            "h=localhost:80@example.org; curl -s http://$h/",
+            "a=-c; b='rm x'; bash $a \"$b\"",
+            "s=../x.sh; bash $s",
+            "c=reset; git $c --hard",
+            "c=--hard; git reset $c",
+            "b=main; git checkout -f $b",
+        ] {
+            if tier(command) < RiskTier::High {
+                calm.push(command);
+            }
+        }
+        assert!(calm.is_empty(), "{calm:#?}");
+    }
+
+    #[test]
+    fn wrappers_are_rated_like_the_command_inside() {
+        for (wrapped, plain) in [
+            ("rtk git status", "git status"),
+            ("rtk proxy git log -3", "git log -3"),
+            ("rtk cargo test", "cargo test"),
+            ("rtk proxy rm -rf x", "rm -rf x"),
+            ("rtk proxy sh -c ls", "sh -c ls"),
+            ("rtk git push origin x", "git push origin x"),
+            ("rtk cat .env", "some-tool .env"),
+            ("rtk test ls", "some-tool ls"),
+            ("rtk grep --pre=./x a", "some-tool a"),
+            ("rtk", "some-tool"),
+            ("env -u FOO cargo test", "cargo test"),
+            ("env -u FOO rm -rf x", "rm -rf x"),
+            ("env --unset FOO git status", "git status"),
+            ("cargo +nightly fmt --check", "cargo fmt --check"),
+            ("cargo +nightly publish", "cargo publish"),
+            ("cargo +./x test", "some-tool test"),
+            ("cargo nextest run", "cargo test"),
+            ("./scripts/test.sh", "bash scripts/test.sh"),
+            ("./scripts/clean.sh", "bash scripts/clean.sh"),
+            ("just test", "make test"),
+            ("just -f ../x/justfile test", "some-tool"),
+            ("just ../x/test", "some-tool"),
+        ] {
+            assert_eq!(tier(wrapped), tier(plain), "{wrapped}");
+        }
+        assert!(tier("just deploy") >= RiskTier::High);
     }
 
     /// The shell joins the output to the word next to it, so none of these

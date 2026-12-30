@@ -114,8 +114,7 @@ async fn default_command_and_sandbox_answers_follow_all_five_levels() {
             }
         }
         let expected = match level {
-            ApprovalLevel::Ask | ApprovalLevel::Conservative => 2,
-            ApprovalLevel::Balanced => 1,
+            ApprovalLevel::Ask => 2,
             _ => 0,
         };
         assert_eq!(count.swap(0, Ordering::SeqCst), expected, "{level:?}");

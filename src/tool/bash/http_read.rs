@@ -698,7 +698,7 @@ mod tests {
         }
         // Prompts and removed prompts at ask, conservative, balanced,
         // auto-accept and yolo.
-        assert_eq!(counts, [(40, 34), (16, 10), (10, 4), (4, 0), (0, 0)]);
+        assert_eq!(counts, [(40, 35), (16, 11), (9, 4), (3, 0), (0, 0)]);
     }
 
     #[tokio::test]

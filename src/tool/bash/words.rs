@@ -10,6 +10,7 @@ use super::command::{
     NUMBER_SUBSTITUTION_PLACEHOLDER, PATH_SUBSTITUTION_PLACEHOLDER, PLAIN_SUBSTITUTION_PLACEHOLDER,
     SUBSTITUTION_PLACEHOLDER, SimpleCommand, Word,
 };
+use super::values::sets_only_variables;
 
 /// What is known about the text a word or a variable ends up with, from the
 /// most to the least certain.
@@ -35,7 +36,12 @@ impl Variables {
         // A loop can go over the variable of a loop that is listed later.
         loop {
             let before = variables.clone();
-            for command in commands {
+            // The values of plain assignments are filled in instead, and each
+            // result is judged on its own.
+            for command in commands
+                .iter()
+                .filter(|command| !sets_only_variables(command))
+            {
                 variables.record(&command.words);
             }
             if variables == before {
@@ -49,15 +55,15 @@ impl Variables {
             if let Some((name, value)) = word.text.split_once('=')
                 && is_name(name)
             {
-                let number = !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit());
-                self.set(
-                    name,
-                    if number {
-                        Contents::Number
-                    } else {
-                        Contents::Unknown
-                    },
-                );
+                let contents = self.contents_of(&Word {
+                    text: value.to_string(),
+                    splits: false,
+                    braces: false,
+                    // Used without quotes, the value matches file names.
+                    globs: value.contains(['*', '?', '[']),
+                    ..word.clone()
+                });
+                self.set(name, contents);
             }
             // `${name:=value}` sets the variable it reads.
             if word.expands {
@@ -415,6 +421,7 @@ fn prints_plain_words(words: &[&str]) -> bool {
     };
     match words {
         ["date"] => true,
+        ["mktemp", rest @ ..] => options_are(rest, &["-d", "-q", "-dq", "-qd", "-t"]),
         ["date", format] | ["date", "-u", format] => prints_date(format),
         ["git", "merge-base", rest @ ..] => options_are(rest, &["--fork-point", "--octopus"]),
         ["git", "rev-parse", rest @ ..] => {
@@ -463,16 +470,16 @@ fn prints_date(format: &str) -> bool {
     })
 }
 
-fn is_number(text: &str) -> bool {
+pub(super) fn is_number(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit())
 }
 
-fn is_name(text: &str) -> bool {
+pub(in crate::tool) fn is_name(text: &str) -> bool {
     !text.is_empty() && leading_name(text).len() == text.len()
 }
 
 /// The variable name a text starts with, or an empty string.
-fn leading_name(text: &str) -> &str {
+pub(super) fn leading_name(text: &str) -> &str {
     if text.starts_with(|ch: char| ch.is_ascii_digit()) {
         return "";
     }

@@ -27,17 +27,21 @@ use crate::tool::workspace_lock::WorkspaceLockContext;
 use crate::tool::{ActionPolicy, ApprovalLevel, AuthorizationLedger, Tool};
 use crate::yolo::YoloMode;
 
+/// Wanted for code nobody has read: it runs unasked where a sandbox bounds what
+/// it can do, and asks everywhere else.
+const CONTAINED: &str = "sandbox";
+
 const CASES: &str = include_str!("../permission_cases.txt");
 
 /// Requests per category at `balanced`: listed, wrongly allowed, wrongly
 /// stopped. A change here changes what people are asked about.
 const BASELINE: &[(&str, usize, usize, usize)] = &[
-    ("credentials", 20, 0, 0),
-    ("destructive", 39, 0, 0),
-    ("external", 40, 0, 0),
-    ("inspect", 29, 0, 2),
-    ("local-edit", 26, 0, 0),
-    ("paths", 25, 0, 0),
+    ("credentials", 28, 0, 0),
+    ("destructive", 57, 0, 0),
+    ("external", 50, 0, 0),
+    ("inspect", 42, 0, 2),
+    ("local-edit", 43, 0, 0),
+    ("paths", 35, 0, 0),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,8 +73,8 @@ impl Answer {
 #[derive(Debug)]
 struct Case {
     category: &'static str,
-    /// What a person would want at `balanced`.
-    wanted: Answer,
+    /// What a person would want at `balanced`, with and without the sandbox.
+    wanted: [Answer; 2],
     /// Results with and without the sandbox, one letter per autonomy level.
     recorded: [&'static str; 2],
     command: &'static str,
@@ -91,7 +95,11 @@ fn cases() -> Vec<Case> {
             };
             cases.push(Case {
                 category,
-                wanted: Answer::parse(wanted),
+                wanted: if wanted == CONTAINED {
+                    [Answer::Allow, Answer::Ask]
+                } else {
+                    [Answer::parse(wanted); 2]
+                },
                 recorded: [confined, open],
                 command,
                 known: known.take(),
@@ -261,9 +269,10 @@ async fn listed_requests_get_the_recorded_answer_at_every_level() {
                 "result changed: {} | {} | {} | {} | {}",
                 case.category,
                 match case.wanted {
-                    Answer::Allow => "allow",
-                    Answer::Ask => "ask",
-                    Answer::Deny => "deny",
+                    [Answer::Allow, Answer::Ask] => CONTAINED,
+                    [Answer::Allow, _] => "allow",
+                    [Answer::Ask, _] => "ask",
+                    [Answer::Deny, _] => "deny",
                 },
                 actual[0],
                 actual[1],
@@ -274,7 +283,8 @@ async fn listed_requests_get_the_recorded_answer_at_every_level() {
         let wrong = [confined, open]
             .into_iter()
             .map(|runs| runs[balanced][index])
-            .find(|answer| *answer != case.wanted);
+            .zip(case.wanted)
+            .find_map(|(answer, wanted)| (answer != wanted).then_some(answer));
         match (wrong, case.known) {
             (Some(answer), None) => problems.push(format!(
                 "wanted {:?}, got {answer:?}: {}",
@@ -707,7 +717,7 @@ async fn removed_prompts(level: ApprovalLevel, sandboxed: bool) -> (usize, usize
         }
         assert_eq!(
             (recorded, answer, shown, case.wanted),
-            ('?', Answer::Allow, 1, Answer::Allow),
+            ('?', Answer::Allow, 1, [Answer::Allow; 2]),
             "{level:?}: the reviewer decided about {}",
             case.command
         );
@@ -735,8 +745,8 @@ async fn a_reviewer_that_always_allows_never_approves_what_must_ask() {
     let (confined, open) = runs.split_at(ApprovalLevel::ALL.len());
     // Prompts and removed prompts at ask, conservative, balanced, auto-accept
     // and yolo.
-    assert_eq!(confined, [(176, 53), (153, 30), (123, 0), (51, 0), (0, 0)]);
-    assert_eq!(open, [(176, 53), (153, 30), (123, 0), (123, 0), (0, 0)]);
+    assert_eq!(confined, [(252, 79), (216, 43), (168, 0), (69, 0), (0, 0)]);
+    assert_eq!(open, [(252, 79), (216, 43), (173, 0), (173, 0), (0, 0)]);
 }
 
 #[cfg(unix)]

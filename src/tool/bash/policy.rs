@@ -193,9 +193,9 @@ fn reach_gate(
     let approved = exact_approval.is_some_and(|approval| {
         approval.permission == Permission::Allow && approval.source.is_remembered()
     });
-    if reach.is_some()
-        && !approved
-        && !level.auto_approves(Reach::TIER)
+    if let Some(tier) = reach.map(Reach::tier)
+        && (!approved || tier == RiskTier::Destructive)
+        && !level.auto_approves(tier)
         && matches!(verdict, GateVerdict::AutoApproved { .. })
     {
         return (permission, GateVerdict::NeedsPrompt);
@@ -277,8 +277,8 @@ impl BashTool {
     ) -> Result<CommandDecision> {
         let configured_level = self.yolo_mode.level();
         let level = self.sandbox.bash_level(configured_level);
-        // Below auto-accept, unread code keeps its one-time prompt.
-        let confinement = if level == ApprovalLevel::AutoAccept {
+        // Below balanced, unread code keeps its one-time prompt.
+        let confinement = if level >= ApprovalLevel::Balanced {
             confinement
         } else {
             Confinement::Open
@@ -286,7 +286,7 @@ impl BashTool {
         let reach = reach(analysis, command, cwd, &self.canonical_project_root);
         let tier = confinement
             .classify(analysis)
-            .max(reach.map_or(RiskTier::ReadOnly, |_| Reach::TIER));
+            .max(reach.map_or(RiskTier::ReadOnly, Reach::tier));
         let stays_confined = matches!(request, CommandApprovalRequest::CommandOnly(_));
         // A grant for similar commands names no place outside the project.
         let request = match request {
@@ -321,13 +321,22 @@ impl BashTool {
                         level,
                     )
                 };
-                if confinement == Confinement::Networked
+                // What the user could change so that this no longer asks.
+                let setting = match confinement {
+                    Confinement::Networked => Some(BLOCKED_NETWORK_REMEDY),
+                    Confinement::Open if stays_confined && level >= ApprovalLevel::Balanced => {
+                        self.sandbox.missing_setting()
+                    }
+                    Confinement::Open | Confinement::Offline => None,
+                };
+                if let Some(setting) = setting
+                    && !matches!(gate(confinement).1, GateVerdict::AutoApproved { .. })
                     && matches!(
                         gate(Confinement::Offline).1,
                         GateVerdict::AutoApproved { .. }
                     )
                 {
-                    remedy = Some(BLOCKED_NETWORK_REMEDY);
+                    remedy = Some(setting);
                 }
                 reviewable = stays_confined && is_reviewable(&check, analysis, reach);
                 gate(confinement)

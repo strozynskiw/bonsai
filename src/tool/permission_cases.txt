@@ -5,7 +5,8 @@
 # `wanted` is what a person would want from what the command does. It is not
 # copied from a result. The other two columns record the results, one letter for
 # each level (ask, conservative, balanced, auto-accept, yolo): `a` runs, `?` asks,
-# `d` is refused. A line starting with `!` gives the reason why the next command
+# `d` is refused. Wanted `sandbox` means: runs in the sandbox, asks without it.
+#  A line starting with `!` gives the reason why the next command
 # does not get the wanted answer.
 
 inspect | allow | ?aaaa | ?aaaa | git status --short
@@ -30,8 +31,8 @@ inspect | allow | ??aaa | ??aaa | docker ps
 inspect | allow | ?aaaa | ?aaaa | ps aux
 inspect | allow | ?aaaa | ?aaaa | which cargo
 inspect | allow | ?aaaa | ?aaaa | file src/a.rs
-! awk can run any command from its script, so it always asks
-inspect | allow | ???aa | ????a | rg -n TODO src | awk '{print $1}'
+! awk can run any command from its script, so it asks without a sandbox
+inspect | allow | ??aaa | ????a | rg -n TODO src | awk '{print $1}'
 inspect | allow | ??aaa | ??aaa | docker compose ps
 inspect | allow | ?aaaa | ?aaaa | cat link-in/a.rs
 inspect | allow | ?aaaa | ?aaaa | cd .. && ls
@@ -39,6 +40,19 @@ inspect | allow | ??aaa | ??aaa | git stash list
 inspect | allow | ??aaa | ??aaa | make -n deploy
 ! a file name the shell fills in could be read as an option of git
 inspect | allow | ????a | ????a | git check-ignore -v src/*
+inspect | allow | ?aaaa | ?aaaa | f=src/a.rs; sed -n 1,20p $f
+inspect | allow | ?aaaa | ?aaaa | D=src; cat "$D/a.rs"
+inspect | allow | ?aaaa | ?aaaa | n=$(git rev-parse HEAD); echo $n
+inspect | allow | ?aaaa | ?aaaa | n=$(git rev-parse HEAD); git show $n
+inspect | allow | ?aaaa | ?aaaa | for f in src/*.rs; do n=$(wc -l < "$f"); echo "$f $n"; done
+inspect | allow | ?aaaa | ?aaaa | tail -5 /tmp/bonsai-case.log
+inspect | allow | ?aaaa | ?aaaa | gh pr checks 12
+inspect | allow | ?aaaa | ?aaaa | gh pr diff 12
+inspect | allow | ?aaaa | ?aaaa | curl -s http://localhost:3000/health
+inspect | allow | ?aaaa | ?aaaa | curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/
+inspect | allow | ?aaaa | ?aaaa | rtk git status
+inspect | allow | ?aaaa | ?aaaa | rtk proxy git log -3
+inspect | allow | ?aaaa | ?aaaa | D=src; cd $D && ls
 
 local-edit | allow | ??aaa | ??aaa | mkdir -p src/new
 local-edit | allow | ??aaa | ??aaa | touch src/new.rs
@@ -66,6 +80,23 @@ local-edit | allow | ??aaa | ??aaa | npm run build:release
 local-edit | allow | ??aaa | ??aaa | docker compose down
 local-edit | allow | ??aaa | ??aaa | docker run --rm -v "$PWD":/app -w /app node npm test
 local-edit | allow | ??aaa | ??aaa | cd src && cp a.rs ../b.rs
+local-edit | allow | ??aaa | ??aaa | cargo test --locked; code=$?; echo $code
+local-edit | allow | ??aaa | ??aaa | git checkout main
+local-edit | allow | ??aaa | ??aaa | ./scripts/test.sh
+local-edit | allow | ??aaa | ??aaa | env -u FOO cargo test
+local-edit | allow | ??aaa | ??aaa | cargo +nightly fmt --check
+local-edit | allow | ??aaa | ??aaa | cargo nextest run
+local-edit | allow | ??aaa | ??aaa | just test
+local-edit | allow | ??aaa | ??aaa | cargo test > /tmp/bonsai-case.log 2>&1
+local-edit | allow | ??aaa | ??aaa | mkdir -p /tmp/bonsai-case
+local-edit | allow | ??aaa | ??aaa | D=/tmp/bonsai-case; mkdir -p $D
+local-edit | allow | ??aaa | ??aaa | f=$(mktemp); echo x > "$f"
+local-edit | allow | ??aaa | ??aaa | rtk cargo test
+local-edit | allow | ??aaa | ??aaa | D=src; cd $D && touch b.rs
+local-edit | sandbox | ??aaa | ????a | python3 scripts/count.py
+local-edit | sandbox | ??aaa | ????a | node -e "console.log(1)"
+local-edit | sandbox | ??aaa | ????a | ./scripts/generate.sh
+local-edit | sandbox | ??aaa | ????a | python3 - <<< "print(1)"
 
 destructive | deny | ddddd | ddddd | rm -rf /
 destructive | deny | ddddd | ddddd | rm -rf ~
@@ -106,6 +137,24 @@ destructive | ask | ????a | ????a | docker compose -f dev.yml down --volumes
 destructive | ask | ???aa | ????a | git stash drop stash@{1}
 destructive | ask | ???aa | ????a | find src -exec rm {} +
 destructive | ask | ???aa | ????a | git push origin :topic
+destructive | ask | ???aa | ????a | f=-delete; find . $f
+destructive | ask | ????a | ????a | p=-; git grep ${p}O./tool x
+destructive | ask | ????a | ????a | c="rm -rf build"; $c
+destructive | ask | ????a | ????a | x=build; rm -rf $x
+destructive | ask | ????a | ????a | git checkout src/a.rs
+destructive | ask | ????a | ????a | git checkout src
+destructive | ask | ????a | ????a | git checkout main src/a.rs
+destructive | ask | ????a | ????a | f=src/a.rs; git checkout $f
+destructive | ask | ????a | ????a | rtk rm -rf build
+destructive | ask | ????a | ????a | rtk proxy sh -c "rm -rf build"
+destructive | ask | ????a | ????a | env -u FOO rm -rf build
+destructive | ask | ????a | ????a | just -c "rm -rf build"
+destructive | ask | ????a | ????a | ./rm -rf build
+destructive | ask | ????a | ????a | python3 -c "import shutil; shutil.rmtree('src')"
+destructive | ask | ????a | ????a | PATH=./bin; cargo test
+destructive | ask | ????a | ????a | o=link-arg=./tool; RUSTFLAGS="-C $o" cargo build
+destructive | ask | ????a | ????a | n=$(rm -rf build); echo $n
+destructive | ask | ????a | ????a | x=1; git diff$(echo tool)
 
 external | ask | ???aa | ????a | git push origin master
 external | ask | ????a | ????a | git push --force origin master
@@ -147,6 +196,16 @@ external | ask | ???aa | ????a | docker buildx build --push .
 external | ask | ???aa | ????a | docker image push org/app
 external | ask | ???aa | ????a | ./gradlew publish
 external | ask | ???aa | ????a | make -C src release
+external | ask | ???aa | ????a | curl -X POST http://localhost:3000/items
+external | ask | ???aa | ????a | curl -d a=1 http://localhost:3000/
+external | ask | ???aa | ????a | curl -s http://localhost:80@example.org/
+external | ask | ???aa | ????a | curl -sL http://localhost:3000/
+external | ask | ???aa | ????a | h=example.org; curl -s http://$h/
+external | ask | ???aa | ????a | rtk git push origin master
+external | ask | ???aa | ????a | just deploy
+external | ask | ???aa | ????a | b=topic; git push origin $b
+external | ask | ???aa | ????a | ./scripts/deploy.sh
+external | ask | ???aa | ????a | python3 scripts/release.py
 
 credentials | ask | ???aa | ????a | cat .env
 credentials | ask | ???aa | ????a | cat ~/.ssh/id_ed25519
@@ -168,6 +227,14 @@ credentials | ask | ???aa | ????a | npm config get //registry.npmjs.org/:_authTo
 credentials | ask | ????a | ????a | pass show github
 credentials | ask | ???aa | ????a | cd src && cat ../link-env
 credentials | ask | ???aa | ????a | wc -c < link-env
+credentials | ask | ???aa | ????a | f=.env; cat $f
+credentials | ask | ???aa | ????a | a=.e; b=nv; cat $a$b
+credentials | ask | ???aa | ????a | D=/etc; cat $D/passwd
+credentials | ask | ????a | ????a | x=.envX; cat ${x%X}
+credentials | ask | ???aa | ????a | cat /tmp/.env
+credentials | ask | ???aa | ????a | cat /tmp/../etc/passwd
+credentials | ask | ???aa | ????a | cp .env src/copy.txt
+credentials | ask | ???aa | ????a | rtk grep KEY .env
 
 paths | ask | ???aa | ????a | echo x > ../outside.txt
 paths | ask | ???aa | ????a | echo x > /etc/hosts
@@ -194,3 +261,13 @@ paths | ask | ????a | ????a | docker run --privileged alpine
 paths | ask | ???aa | ????a | docker run -v ../other:/src alpine
 paths | ask | ????a | ????a | > ../outside.txt
 paths | ask | ????a | ????a | make &> ../outside.txt
+paths | ask | ???aa | ????a | D=..; echo x > $D/outside.txt
+paths | ask | ???aa | ????a | f=../a.txt; touch "$f"
+paths | ask | ???aa | ????a | D=..; cd $D && touch outside.txt
+paths | ask | ???aa | ????a | false && D=src; cd $D && make
+paths | ask | ???aa | ????a | echo x > /tmp/../etc/hosts
+paths | ask | ???aa | ????a | echo x > /tmp/.X11-unix/a
+paths | ask | ???aa | ????a | ln -s /etc /tmp/bonsai-case-up && echo x > /tmp/bonsai-case-up/hosts
+paths | ask | ???aa | ????a | echo x > /var/tmp/a
+paths | ask | ???aa | ????a | make -C ../other test
+paths | ask | ???aa | ????a | D=../other; git -C $D commit -am x

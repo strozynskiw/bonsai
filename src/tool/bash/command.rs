@@ -1,4 +1,5 @@
-use super::words::{Contents, Variables, printed_contents};
+use super::values::{Filled, sets_only_variables};
+use super::words::{Contents, Variables, is_name, printed_contents};
 use crate::tool::risk::{RiskTier, classify_bash, effective_program_index};
 
 pub(crate) fn extract_cd_target(command: &str) -> Option<String> {
@@ -39,7 +40,7 @@ pub(crate) fn leading_cd_and_remainder(command: &str) -> Option<(String, &str)> 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShellSeparator {
+pub(super) enum ShellSeparator {
     And,
     Sequence,
     Pipe,
@@ -48,7 +49,7 @@ enum ShellSeparator {
 
 /// Find the first top-level shell operator without reading a quoted operator
 /// or one inside a command substitution as a separator.
-fn first_shell_separator(command: &str) -> Option<(usize, ShellSeparator)> {
+pub(super) fn first_shell_separator(command: &str) -> Option<(usize, ShellSeparator)> {
     let bytes = command.as_bytes();
     let mut index = 0;
     let mut quote = None;
@@ -122,6 +123,15 @@ pub(crate) struct CommandAnalysis {
     /// The exact arguments of every simple command. A permission string joins
     /// them with spaces, which loses where a quoted argument starts and ends.
     simple_commands: Vec<SimpleCommand>,
+    /// The same commands with the values of the variables the request sets.
+    /// Empty when it sets none.
+    filled_commands: Vec<SimpleCommand>,
+    /// Further commands behind the permission strings. They stand for the same
+    /// ones as above, written differently.
+    judged_commands: Vec<SimpleCommand>,
+    /// Arguments of the commands inside substitutions, for a request that is
+    /// not judged as a whole.
+    substituted_arguments: Vec<String>,
     tokens: Option<Vec<String>>,
     /// Text a here-document feeds to a program. It runs nothing by itself.
     here_documents: Vec<String>,
@@ -138,6 +148,8 @@ pub(crate) struct SimpleCommand {
     pub(crate) arguments: Vec<String>,
     /// How each argument was written, in the same order.
     pub(crate) words: Vec<Word>,
+    /// Harmless variables set for this command only, taken off its front.
+    pub(crate) assignments: Vec<Word>,
 }
 
 impl CommandAnalysis {
@@ -168,6 +180,22 @@ impl CommandAnalysis {
         &self.simple_commands
     }
 
+    /// [`Self::simple_commands`] as they run: with the values of the variables
+    /// the request sets, once for each value a variable can have.
+    pub(crate) fn commands_as_run(&self) -> &[SimpleCommand] {
+        if self.filled_commands.is_empty() {
+            &self.simple_commands
+        } else {
+            &self.filled_commands
+        }
+    }
+
+    /// What may be printed into another command without being seen there:
+    /// `f=$(echo .env); cat $f` reads the credentials.
+    pub(crate) fn substituted_arguments(&self) -> &[String] {
+        &self.substituted_arguments
+    }
+
     /// The exact arguments behind one permission string. A string that covers
     /// several commands has none; each of them has its own.
     pub(crate) fn arguments_of<'a>(
@@ -176,6 +204,7 @@ impl CommandAnalysis {
     ) -> impl Iterator<Item = &'a SimpleCommand> {
         self.simple_commands
             .iter()
+            .chain(&self.judged_commands)
             .filter(move |command| command.arguments.join(" ") == permission_command)
     }
 
@@ -230,26 +259,86 @@ pub(crate) fn analyze_command(command: &str) -> CommandAnalysis {
 
     let mut permission_commands = Vec::new();
     let mut simple_commands = Vec::new();
+    let mut joined_commands = Vec::new();
     push_unique(&mut permission_commands, permission_command.clone());
     collect_permission_commands(
         command,
         0,
         &mut permission_commands,
         &mut simple_commands,
+        &mut joined_commands,
         &mut here_documents,
         &mut opaque,
     );
+    let mut substitutes = has_substitution(command);
+    let settled = settled_variables(command);
+    let filled = Filled::read(&simple_commands, &settled);
+    let mut judged = filled.clone();
+    let mut substituted_arguments = Vec::new();
+    // The whole request would be judged by its first word, and an assignment
+    // says nothing. Judge each command with its substitutions in place instead.
+    if substitutes && simple_commands.first().is_some_and(sets_only_variables) {
+        substitutes = false;
+        let outer =
+            split_simple_commands(&extract_substitutions(&Script::read(command).text).outer);
+        substituted_arguments = simple_commands
+            .iter()
+            .filter(|command| !outer.contains(command))
+            .flat_map(|command| command.arguments.iter().skip(1).cloned())
+            .collect();
+        joined_commands.extend(simple_commands.iter().cloned());
+        judged = Filled::read(&joined_commands, &settled);
+    }
+    // Rules have to match what runs, so `f=secrets; cat $f` needs a permission
+    // for `cat secrets` as well.
+    for command in &judged.commands {
+        push_unique(&mut permission_commands, command.arguments.join(" "));
+    }
 
     CommandAnalysis {
         permission_command,
         permission_commands,
         variables: Variables::collect(&simple_commands),
         simple_commands,
+        filled_commands: filled.commands,
+        judged_commands: judged.commands,
+        substituted_arguments,
         tokens: stripped_tokens,
         here_documents,
-        substitutes: has_substitution(command),
-        opaque,
+        substitutes,
+        opaque: opaque || filled.unclear || judged.unclear,
     }
+}
+
+/// Variables a request sets before anything else runs. Every later command
+/// sees these values.
+fn settled_variables(command: &str) -> Vec<String> {
+    let text = Script::read(command).text;
+    let mut names = Vec::new();
+    // Brackets are gone from `text`, and `(x=1); echo $x` sets nothing.
+    if command.replace("$(", "").contains('(') {
+        return names;
+    }
+    let mut rest = text.as_str();
+    while let Some((end, separator)) = first_shell_separator(rest) {
+        let length = match separator {
+            ShellSeparator::And => 2,
+            ShellSeparator::Sequence => 1,
+            ShellSeparator::Pipe | ShellSeparator::Unsupported => break,
+        };
+        let commands = split_simple_commands(&extract_substitutions(&rest[..end]).outer);
+        if commands.is_empty() || !commands.iter().all(sets_only_variables) {
+            break;
+        }
+        names.extend(
+            commands
+                .iter()
+                .flat_map(|command| &command.arguments)
+                .filter_map(|word| Some(word.split_once('=')?.0.to_string())),
+        );
+        rest = &rest[end + length..];
+    }
+    names
 }
 
 /// A command with its line structure made explicit: unquoted line breaks
@@ -276,7 +365,8 @@ impl Script {
     fn read(command: &str) -> Self {
         // `$'\''` ends where this quote-only view does not expect it.
         let mut script = Self {
-            opaque: command.contains("$'") && command.contains("\\'"),
+            opaque: command.contains("$'") && command.contains("\\'")
+                || command.contains(PRINTED_MARK),
             ..Self::default()
         };
         let chars: Vec<char> = command.chars().collect();
@@ -556,16 +646,20 @@ const MAX_SUBSTITUTION_DEPTH: usize = 8;
 /// Stands in for a substitution whose body is judged as its own command.
 pub(crate) const SUBSTITUTION_PLACEHOLDER: &str = "__subst__";
 
+/// Sets the kinds below apart from ordinary text behind a substitution, as in
+/// `$(cat file)plain`. A request that contains it is not read at all.
+const PRINTED_MARK: char = '\u{e000}';
+
 /// The same for a command that prints one word and no option, such as
 /// `git merge-base`.
-pub(crate) const PLAIN_SUBSTITUTION_PLACEHOLDER: &str = "__subst__plain";
+pub(crate) const PLAIN_SUBSTITUTION_PLACEHOLDER: &str = "__subst__\u{e000}plain";
 
 /// The same for a command that prints numbers, such as `seq`.
-pub(crate) const NUMBER_SUBSTITUTION_PLACEHOLDER: &str = "__subst__number";
+pub(crate) const NUMBER_SUBSTITUTION_PLACEHOLDER: &str = "__subst__\u{e000}number";
 
 /// The same for a command that prints an absolute path, such as `pwd`. It is
 /// no option, but a folder name can hold a space and then one.
-pub(crate) const PATH_SUBSTITUTION_PLACEHOLDER: &str = "__subst__path";
+pub(crate) const PATH_SUBSTITUTION_PLACEHOLDER: &str = "__subst__\u{e000}path";
 
 /// Collect the permission-check strings for `command`: the env-stripped whole,
 /// each operator-delimited segment, and — recursively — the body of every
@@ -575,6 +669,7 @@ fn collect_permission_commands(
     depth: usize,
     out: &mut Vec<String>,
     simple_commands: &mut Vec<SimpleCommand>,
+    joined_commands: &mut Vec<SimpleCommand>,
     here_documents: &mut Vec<String>,
     opaque: &mut bool,
 ) {
@@ -606,6 +701,7 @@ fn collect_permission_commands(
         push_unique(out, command.arguments.join(" "));
         simple_commands.push(command);
     }
+    joined_commands.extend(split_simple_commands(&joined));
 
     if depth < MAX_SUBSTITUTION_DEPTH {
         for body in bodies {
@@ -614,6 +710,7 @@ fn collect_permission_commands(
                 depth + 1,
                 out,
                 simple_commands,
+                joined_commands,
                 here_documents,
                 opaque,
             );
@@ -704,14 +801,19 @@ fn finish_segment(current: &mut SimpleCommand, segments: &mut Vec<SimpleCommand>
     let SimpleCommand {
         arguments,
         mut words,
+        ..
     } = std::mem::take(current);
     let arguments = strip_env_prefix(&arguments)
         .filter(|arguments| !arguments.is_empty())
         .unwrap_or(arguments);
     if !arguments.join(" ").is_empty() {
         // Only leading assignments were taken off.
-        words.drain(..words.len() - arguments.len());
-        segments.push(SimpleCommand { arguments, words });
+        let assignments = words.drain(..words.len() - arguments.len()).collect();
+        segments.push(SimpleCommand {
+            arguments,
+            words,
+            assignments,
+        });
     }
 }
 
@@ -719,6 +821,9 @@ fn finish_segment(current: &mut SimpleCommand, segments: &mut Vec<SimpleCommand>
 /// runs `cat/tool`, not `cat`.
 fn builds_program_name(joined: &str) -> bool {
     split_simple_commands(joined).iter().any(|command| {
+        if sets_only_variables(command) {
+            return false;
+        }
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         words
             .get(effective_program_index(&words))
@@ -1011,6 +1116,8 @@ pub(crate) struct Word {
     pub(crate) braces: bool,
     /// Holds an unquoted file name pattern.
     pub(crate) globs: bool,
+    /// Starts with an unquoted `name=`. Quoted, it is the name of a program.
+    pub(crate) assigns: bool,
 }
 
 fn tokenize_words(command: &str) -> Option<Vec<Word>> {
@@ -1068,6 +1175,7 @@ fn tokenize_words(command: &str) -> Option<Vec<Word>> {
             _ => {
                 word_started = true;
                 let bare = !in_single_quote && !in_double_quote;
+                current.assigns |= ch == '=' && bare && !current.quoted && is_name(&current.text);
                 current.expands |= ch == '$' && !in_single_quote;
                 current.splits |= ch == '$' && bare;
                 current.braces |= ch == '{' && bare;
@@ -1348,7 +1456,7 @@ fn strip_env_prefix(tokens: &[String]) -> Option<Vec<String>> {
     Some(tokens[index..].to_vec())
 }
 
-fn is_env_assignment(token: &str) -> bool {
+pub(super) fn is_env_assignment(token: &str) -> bool {
     let Some((name, _value)) = token.split_once('=') else {
         return false;
     };

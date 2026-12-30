@@ -11,9 +11,13 @@
 
 mod arguments;
 
-pub(super) use arguments::{Operation, arguments_tier};
+pub(super) use arguments::{Operation, arguments_tier, loopback_read};
 
-use super::bash::command::{CommandAnalysis, is_safe_env_assignment};
+use super::bash::command::{
+    CommandAnalysis, NUMBER_SUBSTITUTION_PLACEHOLDER, PLAIN_SUBSTITUTION_PLACEHOLDER,
+    SUBSTITUTION_PLACEHOLDER, is_safe_env_assignment,
+};
+use super::bash::words::is_name;
 
 /// How risky a single tool action is. Ordered least → most dangerous so the
 /// threshold can be expressed as "auto-approve at or below tier X".
@@ -226,19 +230,24 @@ pub(crate) enum Confinement {
     /// Inside an enforced sandbox that leaves the network on. Judged like
     /// [`Self::Open`]; the prompt can say that the network makes it ask.
     Networked,
-    /// Inside an enforced sandbox: writes stay in the workspace and the
-    /// process has no network.
+    /// Inside an enforced sandbox: writes stay in the workspace and the temp
+    /// folder, and the process has no network.
     Offline,
 }
 
 impl Confinement {
     /// Risk of one segment here. Code we cannot read sits at the floor only
-    /// because its effects are unknown; offline, the sandbox bounds them, so
-    /// it counts as [`RiskTier::High`]. Known destructive shapes never move.
+    /// because its effects are unknown; offline, the sandbox bounds them like
+    /// those of a build, so it counts as [`RiskTier::Medium`]. Known
+    /// destructive shapes never move.
     pub(super) fn segment_tier(self, command: &str) -> RiskTier {
         match segment_tier(command) {
             RiskTier::Destructive if self == Self::Offline && runs_project_code(command) => {
-                RiskTier::High
+                if opens_permissions(command) || mentions_publication(command) {
+                    RiskTier::High
+                } else {
+                    RiskTier::Medium
+                }
             }
             tier => tier,
         }
@@ -262,13 +271,22 @@ impl Confinement {
         if analysis.is_opaque() {
             return RiskTier::Destructive;
         }
-        if arguments::only_sets_numbers(analysis, segment) {
+        if arguments::only_sets_variables(analysis, segment) {
             return RiskTier::ReadOnly;
         }
         // A string that joins several commands is no command itself, and each
         // of its parts is judged on its own.
         if analysis.joins_commands(segment) {
-            return segment_structural_tier(analysis, segment).unwrap_or(RiskTier::ReadOnly);
+            let tier = segment_structural_tier(analysis, segment).unwrap_or(RiskTier::ReadOnly);
+            let names_foreign_file = analysis
+                .substituted_arguments()
+                .iter()
+                .any(|word| shows_foreign_file(&word.to_lowercase()));
+            return if names_foreign_file {
+                tier.max(RiskTier::High)
+            } else {
+                tier
+            };
         }
         // `python3 - <<PY` keeps its code outside the segment.
         let removes = analysis
@@ -387,6 +405,25 @@ fn runs_project_code(command: &str) -> bool {
         return args.first().is_some_and(|script| is_workspace_path(script));
     }
     TOOLS.contains(&prog)
+}
+
+/// `chmod -R` changes a whole tree, and no commit holds the old permissions of
+/// files Git does not track.
+fn opens_permissions(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let index = effective_program_index(&words);
+    words.get(index) == Some(&"chmod") && has_flag(&words[index..], 'R', "recursive")
+}
+
+/// Whether project code is started by a name such as `scripts/deploy.sh` or
+/// `npm publish`. It would fail without a network, but the user decides about
+/// anything that is meant to go out.
+fn mentions_publication(command: &str) -> bool {
+    command
+        .to_lowercase()
+        .split_whitespace()
+        .filter(|word| !word.starts_with('-'))
+        .any(|word| names_publication(executable_basename(word)))
 }
 
 /// Code that spells out a mass removal, a history rewrite or elevation.
@@ -555,7 +592,7 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
         ["for", name, "in", items @ ..]
             if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
         {
-            return if items.iter().any(|item| looks_like_sensitive_path(item)) {
+            return if items.iter().any(|item| shows_foreign_file(item)) {
                 RiskTier::High
             } else {
                 RiskTier::ReadOnly
@@ -597,7 +634,12 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
     let project_verification_wrapper =
         matches!(raw_prog, "./gradlew" | "./mvnw") && is_low_risk(prog, &effective[1..]);
     if raw_prog.contains('/') && !project_verification_wrapper {
-        return RiskTier::Destructive;
+        // `./scripts/test.sh` runs what `bash scripts/test.sh` runs.
+        return if is_verification_script_invocation(effective) {
+            RiskTier::Low
+        } else {
+            RiskTier::Destructive
+        };
     }
 
     // `echo`/`printf`/`true`/`false`/`:` never execute their arguments, so a
@@ -626,8 +668,27 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
         return RiskTier::Destructive;
     }
 
+    // `cargo +nightly test` is `cargo test` with another installed toolchain.
+    if prog == "cargo"
+        && let [_, toolchain, rest @ ..] = effective
+        && names_toolchain(toolchain)
+    {
+        let words: Vec<&str> = std::iter::once(prog).chain(rest.iter().copied()).collect();
+        return classify_invocation(prog, &words, lower);
+    }
+
     classify_invocation(prog, effective, lower)
 }
+
+fn names_toolchain(word: &str) -> bool {
+    word.strip_prefix('+').is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    })
+}
+
 fn classify_invocation(prog: &str, effective: &[&str], lower: &str) -> RiskTier {
     // A version flag does not constrain an arbitrary executable. Restrict the
     // convenience shortcut to familiar bare program names; explicit paths may
@@ -765,6 +826,12 @@ fn classify_effects(prog: &str, effective: &[&str]) -> RiskTier {
     {
         return RiskTier::Destructive;
     }
+    if prog == "just" {
+        return just_tier(&effective[1..]);
+    }
+    if prog == "mktemp" {
+        return mktemp_tier(&effective[1..]);
+    }
     if prog == "find" && find_is_mutating(effective) {
         return RiskTier::High;
     }
@@ -822,6 +889,49 @@ fn routine_tier(prog: &str, effective: &[&str]) -> RiskTier {
     RiskTier::Destructive
 }
 
+/// `just` runs recipes of the project, like `make`. Its options can select
+/// another file or run any command, so only the ones that list are known.
+fn just_tier(args: &[&str]) -> RiskTier {
+    let end = args
+        .iter()
+        .position(|word| matches!(*word, "|" | "&&" | "||" | ";" | "&" | ">" | ">>" | ">|"))
+        .unwrap_or(args.len());
+    match &args[..end] {
+        ["--list" | "-l" | "--summary"] => RiskTier::ReadOnly,
+        // `../other/test` runs a recipe in another folder.
+        words
+            if words
+                .iter()
+                .any(|word| word.starts_with('-') || word.split('/').any(|part| part == "..")) =>
+        {
+            RiskTier::Destructive
+        }
+        ["test" | "check" | "lint" | "fmt", ..] => RiskTier::Low,
+        _ => RiskTier::Medium,
+    }
+}
+
+/// `mktemp` creates one empty file or folder, in the temp folder unless its
+/// template says otherwise.
+fn mktemp_tier(args: &[&str]) -> RiskTier {
+    let end = args
+        .iter()
+        .position(|word| matches!(*word, "2" | "|" | "&&" | "||" | ";" | "&"))
+        .unwrap_or(args.len());
+    let known = args[..end]
+        .iter()
+        .all(|word| !word.starts_with('-') || matches!(*word, "-d" | "-q" | "-dq" | "-qd" | "-t"));
+    if !known {
+        return RiskTier::Destructive;
+    }
+    args[..end]
+        .iter()
+        .filter(|word| !word.starts_with('-'))
+        .filter_map(|word| dangerous_redirect_target(word))
+        .max()
+        .unwrap_or(RiskTier::Low)
+}
+
 /// Whether a project task is named after something other people will see.
 /// Nobody can tell what `make deploy` runs, but its name says where it ends up.
 fn publishes(prog: &str, args: &[&str]) -> bool {
@@ -835,6 +945,7 @@ fn publishes(prog: &str, args: &[&str]) -> bool {
     // spelling, such as `make -I dir` and `make -i`, is left out.
     let valued: &[&str] = match prog {
         "make" => &["-c", "-f", "-o"],
+        "just" => &[],
         "npm" => &["-w", "--workspace", "--prefix"],
         "pnpm" => &["-c", "--dir", "-f", "--filter"],
         "yarn" | "bun" => &["--cwd", "--filter"],
@@ -1177,34 +1288,98 @@ const COMMAND_WRAPPERS: &[&str] = &[
     "builtin",
 ];
 
+/// Programs `rtk` starts under their own name to shorten what they print. It
+/// has further subcommands of its own, which are not among them.
+const RTK_PROGRAMS: &[&str] = &[
+    "cargo",
+    "curl",
+    "diff",
+    "docker",
+    "find",
+    "gh",
+    "git",
+    "glab",
+    "go",
+    "grep",
+    "jest",
+    "ls",
+    "mypy",
+    "next",
+    "npm",
+    "npx",
+    "playwright",
+    "pnpm",
+    "prettier",
+    "psql",
+    "pytest",
+    "rg",
+    "ruff",
+    "tree",
+    "tsc",
+    "vitest",
+    "wc",
+    "wget",
+];
+
+/// How many words `rtk` puts in front of the program at the start of `words`.
+/// `rtk proxy` starts any program unchanged.
+fn rtk_prefix(words: &[&str]) -> usize {
+    match words {
+        ["rtk", "proxy", program, ..] if !program.starts_with('-') => 2,
+        // This one searches with `rg`, which can start a program.
+        ["rtk", "grep", rest @ ..]
+            if rest
+                .iter()
+                .any(|word| word.starts_with("--pre") || word.starts_with("--host")) =>
+        {
+            0
+        }
+        ["rtk", program, ..] if RTK_PROGRAMS.contains(program) => 1,
+        _ => 0,
+    }
+}
+
 /// Index of the program the shell really runs, after skipping any leading
 /// wrappers together with their option-args (flags, `NAME=VAL`, numeric
 /// durations/adjustments, and the `{}` xargs placeholder). Returns `words.len()`
 /// when a wrapper has no trailing command (a bare `env`).
 ///
-/// Separated value-args spelled as words (`env -u VAR rm …`, `timeout -s KILL 5
-/// rm …`) are a deliberate residual: the next word is taken as the program, so
-/// the worst case is a more-restrictive (not a bypassed) classification.
+/// Separated value-args spelled as words (`timeout -s KILL 5 rm …`) are a
+/// deliberate residual: the next word is taken as the program, so the worst
+/// case is a more-restrictive (not a bypassed) classification. The variable
+/// that `env -u` takes out is known.
 pub(super) fn effective_program_index(words: &[&str]) -> usize {
     // `if test …`, `do rm …`: the keyword only introduces the real command.
     let mut index = words
         .iter()
         .take_while(|word| introduces_command(word))
         .count();
-    while words
-        .get(index)
-        .is_some_and(|word| COMMAND_WRAPPERS.contains(word))
-    {
+    loop {
+        let rest = words.get(index..).unwrap_or_default();
+        let Some(wrapper) = rest.first() else {
+            return index;
+        };
+        let skipped = rtk_prefix(rest);
+        if skipped > 0 {
+            index += skipped;
+            continue;
+        }
+        if !COMMAND_WRAPPERS.contains(wrapper) {
+            return index;
+        }
         index += 1;
         while words.get(index).is_some_and(|word| is_wrapper_arg(word)) {
+            let removes_variable = *wrapper == "env" && matches!(words[index], "-u" | "--unset");
             index += 1;
+            if removes_variable && words.get(index).is_some_and(|name| is_name(name)) {
+                index += 1;
+            }
         }
     }
-    index
 }
 
 /// Shell syntax that stands in front of a command.
-fn introduces_command(word: &str) -> bool {
+pub(super) fn introduces_command(word: &str) -> bool {
     matches!(
         word,
         "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!"
@@ -1311,10 +1486,59 @@ fn dangerous_redirect_target(target: &str) -> Option<RiskTier> {
     // Writes that escape the project tree (absolute or home-relative) mutate
     // state the confinement guard otherwise protects. A `../` target depends on
     // the working directory, so `bash/reach.rs` follows it.
-    if target.starts_with('/') || is_home_path(target) || is_protected_file(target) {
+    if is_protected_file(target) {
+        return Some(RiskTier::High);
+    }
+    // Scratch files. Names with a dot in front belong to other programs, such
+    // as the sockets of a display server.
+    if is_scratch_path(target) && !target.split('/').any(|part| part.starts_with('.')) {
+        return Some(RiskTier::Medium);
+    }
+    if target.starts_with('/') || is_home_path(target) {
         return Some(RiskTier::High);
     }
     Some(RiskTier::Medium)
+}
+
+/// A path written out in full in the temp folder of the system. It can still be
+/// a link to somewhere else, which `bash/reach.rs` checks.
+pub(in crate::tool) fn is_scratch_path(path: &str) -> bool {
+    let path = path.trim_matches(['\'', '"']);
+    let mut parts = path.split('/');
+    if parts.next() != Some("") || path.split('/').any(|part| part == "..") {
+        return false;
+    }
+    // The output of a command could be `../etc`.
+    let known = path
+        .replace(NUMBER_SUBSTITUTION_PLACEHOLDER, "")
+        .replace(PLAIN_SUBSTITUTION_PLACEHOLDER, "");
+    if known.contains(SUBSTITUTION_PLACEHOLDER) || known.contains("$(") || known.contains('`') {
+        return false;
+    }
+    let mut parts = parts.filter(|part| !part.is_empty()).peekable();
+    parts.next_if_eq(&"private");
+    match parts.next() {
+        Some("tmp") => true,
+        // The temp folder of one user on macOS.
+        Some("var") => {
+            parts.next() == Some("folders")
+                && parts.next().is_some()
+                && parts.next().is_some()
+                && parts
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case("t"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether reading a path can show a file outside the project or credentials.
+fn shows_foreign_file(path: &str) -> bool {
+    if is_scratch_path(path) {
+        names_credentials(path)
+    } else {
+        looks_like_sensitive_path(path)
+    }
 }
 
 /// A path the shell expands to a place in or next to the home directory.
@@ -1351,7 +1575,7 @@ fn file_write_targets<'a>(prog: &str, words: &[&'a str]) -> Vec<&'a str> {
     match prog {
         "mkdir" => path_operands(words, &['m', 'Z'], &["mode", "context"]),
         // `cargo init`/`cargo new` scaffold files at their path operand; an
-        // out-of-tree target must escalate exactly like `mkdir /tmp/x`. The
+        // out-of-tree target must escalate exactly like `mkdir /opt/x`. The
         // in-tree/bare forms fall through to the Medium prefix.
         "cargo" if matches!(words.get(1), Some(&"init" | &"new")) => path_operands(
             &words[1..],
@@ -1589,7 +1813,8 @@ fn forge_cli_tier(program: &str, args: &[&str]) -> RiskTier {
     }
     match (program, args) {
         (_, ["--version" | "version", ..] | ["auth", "status", ..])
-        | ("gh", ["status", ..])
+        | ("gh", ["status", ..] | ["pr", "checks" | "diff", ..])
+        | ("glab", ["mr", "diff", ..])
         | (
             "gh",
             [
@@ -1702,7 +1927,8 @@ fn git_tier(sub: Option<&str>, words: &[&str]) -> Option<RiskTier> {
     // Only classify these extra listings as ordinary reads in the current
     // repository. A global option can change the repository or load config.
     if (matches!(sub, "ls-tree" | "rev-list")
-        || (sub == "worktree" && after.first() == Some(&"list")))
+        || (sub == "worktree" && after.first() == Some(&"list"))
+        || (sub == "checkout" && checked_out_name(after).is_some()))
         && !matches!(&words[1..position], [] | ["--no-pager"])
     {
         return Some(RiskTier::Destructive);
@@ -1840,10 +2066,10 @@ fn git_edit_tier(sub: &str, after: &[&str]) -> Option<RiskTier> {
         // `switch` only changes branches (it never takes paths, unlike
         // `checkout`); uncommitted edits are carried or the switch refuses.
         "switch" => RiskTier::Low,
-        // Only branch creation is unambiguous; a plain `checkout <target>`
-        // can be a path form that discards edits — fall through for those.
+        // Creating a branch is unambiguous. A plain `checkout <name>` only
+        // switches when no file has that name, which `bash/reach.rs` checks.
         "checkout" => {
-            if has_any(&["-b", "-B"]) {
+            if has_any(&["-b", "-B"]) || checked_out_name(after).is_some() {
                 RiskTier::Low
             } else {
                 return None;
@@ -1864,6 +2090,29 @@ fn git_edit_tier(sub: &str, after: &[&str]) -> Option<RiskTier> {
         _ => return None,
     };
     Some(tier)
+}
+
+/// The one name in `git checkout <name>`, which is a branch, a tag or a commit
+/// unless a file has the same name. Anything longer can discard edits.
+pub(in crate::tool) fn checked_out_name<'a>(after: &[&'a str]) -> Option<&'a str> {
+    let end = after
+        .iter()
+        .position(|word| matches!(*word, "|" | "&&" | "||" | ";"))
+        .unwrap_or(after.len());
+    let words = match &after[..end] {
+        ["-q" | "--quiet", rest @ ..] => rest,
+        words => words,
+    };
+    let (name, trailing) = words.split_first()?;
+    let revision = *name == "-"
+        || (name.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+            && !name.contains(SUBSTITUTION_PLACEHOLDER)
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "-_./~^@".contains(ch))
+            && !name.contains("..")
+            && !name.ends_with('/'));
+    (revision && has_only_stdio_redirects(trailing)).then_some(*name)
 }
 
 /// A `git push` that rewrites history: `--force`/`-f`, the lease variants, or a
@@ -1940,10 +2189,10 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
     let mut remote_or_out_of_tree = false;
     for (index, token) in args.iter().enumerate() {
         let trimmed = token.trim_matches(['\'', '"']);
-        if trimmed.starts_with('/') || trimmed.starts_with('~') {
+        if (trimmed.starts_with('/') && !is_scratch_path(trimmed)) || trimmed.starts_with('~') {
             remote_or_out_of_tree = true;
         }
-        if looks_like_sensitive_path(trimmed) {
+        if shows_foreign_file(trimmed) {
             return RiskTier::High;
         }
         let host = if let Some(host) = trimmed.strip_prefix("--host=") {
@@ -2313,11 +2562,7 @@ const READ_ONLY_PREFIXES: &[&[&str]] = &[
 
 fn reads_sensitive_path(prog: &str, words: &[&str]) -> bool {
     const READ_COMMANDS: &[&str] = &["cat", "head", "tail", "grep", "rg", "find", "fd"];
-    READ_COMMANDS.contains(&prog)
-        && words
-            .iter()
-            .skip(1)
-            .any(|word| looks_like_sensitive_path(word))
+    READ_COMMANDS.contains(&prog) && words.iter().skip(1).any(|word| shows_foreign_file(word))
 }
 
 pub(in crate::tool) fn looks_like_sensitive_path(path: &str) -> bool {
@@ -2373,6 +2618,8 @@ pub(crate) fn names_credentials(path: &str) -> bool {
 fn is_low_risk(prog: &str, args: &[&str]) -> bool {
     const LOW_PREFIXES: &[&[&str]] = &[
         &["cargo", "test"],
+        &["cargo", "nextest", "run"],
+        &["cargo", "nextest", "list"],
         &["cargo", "clippy"],
         &["cargo", "fmt"],
         &["cargo", "doc"],
@@ -2494,7 +2741,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(asks, [40, 16, 10, 4, 0]);
+        assert_eq!(asks, [40, 16, 9, 3, 0]);
     }
     use super::*;
 
@@ -2768,8 +3015,32 @@ mod tests {
     fn ambiguous_or_discarding_git_forms_keep_the_gate() {
         // A plain path checkout/restore discards uncommitted edits — it must
         // not be blessed by the branch-creation arm.
-        assert_eq!(tier("git checkout main"), RiskTier::Destructive);
-        assert_eq!(tier("git checkout src/main.rs"), RiskTier::Destructive);
+        for command in [
+            "git checkout -- src/main.rs",
+            "git checkout .",
+            "git checkout ..",
+            "git checkout ./src",
+            "git checkout main src/main.rs",
+            "git checkout -f main",
+            "git checkout -p main",
+            "git checkout src/",
+            "git checkout ':/'",
+            "git checkout $branch",
+            "git checkout $(cat name)",
+            "git -C ../other checkout main",
+        ] {
+            assert!(tier(command) >= RiskTier::High, "{command}");
+        }
+        // One name is a branch unless a file has it, which needs the disk:
+        // see `bash/reach.rs`.
+        for command in [
+            "git checkout main",
+            "git checkout -q feature/x",
+            "git checkout -",
+            "git checkout HEAD~2 2>/dev/null",
+        ] {
+            assert_eq!(tier(command), RiskTier::Low, "{command}");
+        }
         assert_eq!(tier("git restore src/main.rs"), RiskTier::Destructive);
         // Destructive shapes still win over the subcommand table.
         assert_eq!(tier("git branch -d feature/x"), RiskTier::Destructive);
@@ -3042,9 +3313,9 @@ mod tests {
         // `cargo metadata` is a pure query.
         assert_eq!(tier("cargo metadata"), RiskTier::ReadOnly);
 
-        // Scaffolding pointed outside the project escalates like `mkdir /tmp/x`
+        // Scaffolding pointed outside the project escalates like `mkdir /opt/x`
         // and stays gated at Balanced.
-        for command in ["cargo new /tmp/evil", "cargo init ~/elsewhere"] {
+        for command in ["cargo new /opt/evil", "cargo init ~/elsewhere"] {
             assert_eq!(tier(command), RiskTier::High, "{command}");
             assert!(!ApprovalLevel::Balanced.auto_approves(tier(command)));
         }
@@ -3163,7 +3434,7 @@ mod tests {
         assert_eq!(tier("npm init react-app"), RiskTier::Destructive);
         assert_eq!(tier("yarn init next-app"), RiskTier::Destructive);
         // Out-of-tree scaffold targets escalate.
-        assert_eq!(tier("python -m venv /tmp/venv"), RiskTier::High);
+        assert_eq!(tier("python -m venv /opt/venv"), RiskTier::High);
         assert_eq!(tier("uv venv ~/venvs/x"), RiskTier::High);
     }
 
@@ -3408,13 +3679,24 @@ mod tests {
             "python3 - <<'PY'\nprint(1)\nPY",
         ] {
             assert_eq!(tier(command), RiskTier::Destructive, "{command}");
+            assert_eq!(offline(command), RiskTier::Medium, "{command}");
+        }
+        // Still a decision for the user at balanced.
+        for command in [
+            "npm publish",
+            "./scripts/deploy.sh",
+            "python3 scripts/release.py",
+            "uv publish",
+            "npx wrangler deploy",
+            "chmod -R 777 .",
+        ] {
             assert_eq!(offline(command), RiskTier::High, "{command}");
         }
         for command in [
             "rm -rf src",
             "git reset --hard",
             "git push --force",
-            "git checkout src/main.rs",
+            "git checkout -- src/main.rs",
             "sudo python3 a.py",
             "bash -c 'rm -rf src'",
             "bash -c ls",
@@ -3512,11 +3794,16 @@ mod tests {
     fn file_write_targets_drive_the_tier() {
         for command in [
             "mkdir ~/.config/bonsai",
-            "touch /tmp/bonsai-probe",
+            "touch /opt/bonsai-probe",
+            "touch /tmp/../etc/bonsai-probe",
+            "touch /tmp/.X0-lock",
+            "touch /tmp/$(cat name)",
+            "echo x > /tmp/.env",
             "cp payload ~/.ssh/authorized_keys",
             "ln -sf payload /etc/hosts",
-            "mv payload /tmp/payload",
-            "cp payload --target-directory /tmp",
+            "mv payload /opt/payload",
+            "cp payload --target-directory /opt",
+            "cp .env /tmp/payload",
             "ln -sfT payload /dev/disk0",
             "echo x | tee /etc/hosts",
             "echo x | tee -a /etc/hosts",
@@ -3540,6 +3827,10 @@ mod tests {
             "mv payload target/payload",
             "echo x | tee target/payload",
             "sed -i.bak s/probe/fixed/ target/payload",
+            "touch /tmp/bonsai-probe",
+            "mv payload /private/tmp/payload",
+            "cp payload /var/folders/ab/cd/T/payload",
+            "mktemp -d",
         ] {
             assert!(
                 ApprovalLevel::Balanced.auto_approves(tier(command)),

@@ -111,8 +111,19 @@ are unavailable for background, parallel, terminal, delegated or headless
 calls, restricted workspaces and backends without enforced network isolation.
 
 With `/sandbox net allow`, scripts and inline code ask every time at
-`auto-accept`, because they could reach the network. The approval card says so
-when blocking the network would be enough to run the command unasked.
+`balanced` and `auto-accept`, because they could reach the network. The approval
+card says so when blocking the network, or turning the sandbox on, would be
+enough to [run the command unasked](autonomy-and-permissions.md#project-code-in-an-offline-sandbox).
+
+### Servers on this computer
+
+The network block covers `localhost` too, so a process in the sandbox cannot
+reach your development server. For `curl` reads such as
+`curl -s http://localhost:3000/health | jq .status`, Bonsai makes the request
+itself and passes the answer to the rest of the command. The request must come
+first, use GET or HEAD, and name `localhost`, `127.0.0.1` or `[::1]`. It ignores
+proxies and redirects and reads at most 5 MiB. The block stays in place for
+every process.
 
 ### Public developer services
 

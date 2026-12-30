@@ -554,6 +554,18 @@ impl CommandSandbox {
         self.is_enabled() && self.live.backend.is_available()
     }
 
+    /// The setting that is missing for commands to run confined and without a
+    /// network, or `None` when no setting achieves that.
+    pub(crate) fn missing_setting(&self) -> Option<&'static str> {
+        if self.is_active() || !self.live.backend.supports_network_deny() {
+            None
+        } else if self.deny_network() {
+            Some("would not ask with /sandbox on")
+        } else {
+            Some("would not ask with /sandbox on and /sandbox net auto")
+        }
+    }
+
     /// The level that applies to bash. High-risk commands run unasked only
     /// behind a boundary that fully confines them.
     pub(crate) fn bash_level(

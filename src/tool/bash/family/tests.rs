@@ -288,11 +288,8 @@ async fn forge_variants_require_open_network_and_never_raise_the_level() {
         approve(&tool, "gh pr diff 42 -R org/other --name-only")
             .await
             .unwrap();
-        let prompts = if level >= ApprovalLevel::AutoAccept {
-            0
-        } else {
-            2
-        };
+        // Reading a pull request asks at the strictest level only.
+        let prompts = if level == ApprovalLevel::Ask { 2 } else { 0 };
         assert_eq!(count.load(Ordering::SeqCst), prompts, "{level:?}");
         tool.sandbox.set_enabled(false);
         assert!(tool.command_family(&prepared).await.is_none());

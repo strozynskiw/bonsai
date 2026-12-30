@@ -11,7 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::command::{CommandAnalysis, PATH_SUBSTITUTION_PLACEHOLDER, SUBSTITUTION_PLACEHOLDER};
 use crate::tool::risk::{
-    Confinement, Operation, RiskTier, is_home_path, is_protected_file, names_credentials,
+    Confinement, Operation, RiskTier, is_home_path, is_protected_file, is_scratch_path,
+    names_credentials,
 };
 
 /// Matches the limit Linux puts on links in one path.
@@ -27,11 +28,23 @@ pub(super) enum Reach {
     RunsOutside,
     ReadsCredentials,
     ReadsOutside,
+    DiscardsEdits,
+    RunsProjectWrapper,
 }
 
 impl Reach {
-    /// The same tier as an absolute path outside the project.
-    pub(super) const TIER: RiskTier = RiskTier::High;
+    pub(super) fn tier(self) -> RiskTier {
+        match self {
+            // The same as an absolute path outside the project.
+            Self::WritesOutside
+            | Self::WritesProtected
+            | Self::RunsOutside
+            | Self::ReadsCredentials
+            | Self::ReadsOutside => RiskTier::High,
+            // The same as `git restore` and as any program chosen by a path.
+            Self::DiscardsEdits | Self::RunsProjectWrapper => RiskTier::Destructive,
+        }
+    }
 
     pub(super) fn reason(self) -> &'static str {
         match self {
@@ -40,11 +53,13 @@ impl Reach {
             Self::RunsOutside => "runs outside the project",
             Self::ReadsCredentials => "a link leads to credentials",
             Self::ReadsOutside => "a link leads outside the project",
+            Self::DiscardsEdits => "a file has this name, so its edits would be lost",
+            Self::RunsProjectWrapper => "the wrapper is a program in this project",
         }
     }
 }
 
-/// The first reason `command` needs approval because of where its files are.
+/// The weightiest reason `command` needs approval because of where its files are.
 /// `cwd` and `root` are canonical paths.
 pub(super) fn reach(
     analysis: &CommandAnalysis,
@@ -60,11 +75,18 @@ pub(super) fn reach(
         planned_links: Vec::new(),
         order: Order::of(command),
     };
-    analysis.simple_commands().iter().find_map(|simple| {
-        let operation = Operation::read(analysis, simple)?;
+    let mut found: Option<Reach> = None;
+    for simple in analysis.commands_as_run() {
+        let Some(operation) = Operation::read(analysis, simple) else {
+            continue;
+        };
         let tier = Confinement::Open.tier_in(analysis, &simple.arguments.join(" "));
-        walk.visit(&operation, tier)
-    })
+        let reason = walk.visit(&operation, tier);
+        if reason.map(Reach::tier) > found.map(Reach::tier) {
+            found = reason;
+        }
+    }
+    found
 }
 
 /// A working directory the command may have at some point.
@@ -128,7 +150,18 @@ impl Walk<'_> {
             self.change_directory(operation);
             return self.check_writes(&self.places, operation);
         }
+        if operation.prefix.contains(&"rtk") && self.is_project_program("rtk") {
+            return Some(Reach::RunsProjectWrapper);
+        }
         let places = self.places_of(operation);
+        if let Some(name) = operation.checked_out_name()
+            && places.iter().any(|place| match place {
+                Place::At(base) => base.join(name).symlink_metadata().is_ok(),
+                Place::Elsewhere => true,
+            })
+        {
+            return Some(Reach::DiscardsEdits);
+        }
         if tier > RiskTier::ReadOnly && places.iter().any(|place| !self.is_inside(place)) {
             return Some(Reach::RunsOutside);
         }
@@ -143,6 +176,18 @@ impl Walk<'_> {
 
     fn is_inside(&self, place: &Place) -> bool {
         matches!(place, Place::At(path) if path.starts_with(self.root))
+    }
+
+    /// Whether the shell would find `name` in the project before the real one.
+    fn is_project_program(&self, name: &str) -> bool {
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            // A relative entry, `.` included, depends on the folder.
+            .map(|folder| self.start.join(folder).join(name))
+            .find(|program| program.is_file())
+            .and_then(|program| program.canonicalize().ok())
+            .is_some_and(|program| program.starts_with(self.root))
     }
 
     fn change_directory(&mut self, operation: &Operation<'_>) {
@@ -267,6 +312,7 @@ impl Walk<'_> {
             Place::Elsewhere if Path::new(target).is_absolute() => Path::new("/"),
             Place::Elsewhere => return Some(Reach::WritesOutside),
         };
+        let scratch = is_scratch_path(target);
         let (known, rest) = split_literal(target);
         // `$name/../..` could be anywhere.
         if rest.split('/').any(|part| part.contains("..")) {
@@ -281,6 +327,11 @@ impl Walk<'_> {
                 return Some(Reach::WritesOutside);
             };
             match resolved.strip_prefix(self.root) {
+                // Only a path that names the temp folder itself may end there.
+                Err(_) if scratch && resolved.to_str().is_some_and(is_scratch_path) => resolved
+                    .to_str()
+                    .is_none_or(is_protected_file)
+                    .then_some(Reach::WritesProtected),
                 Err(_) => Some(Reach::WritesOutside),
                 Ok(inside) => inside
                     .to_str()
@@ -294,8 +345,10 @@ impl Walk<'_> {
     fn check_reads(&self, places: &[Place], operation: &Operation<'_>) -> Option<Reach> {
         operation.reads.iter().find_map(|target| {
             places.iter().find_map(|place| {
-                let Place::At(base) = place else {
-                    return None;
+                let base = match place {
+                    Place::At(base) => base.as_path(),
+                    Place::Elsewhere if Path::new(target).is_absolute() => Path::new("/"),
+                    Place::Elsewhere => return None,
                 };
                 let (known, rest) = split_literal(target);
                 let mut candidates = vec![base.join(known)];
@@ -318,7 +371,10 @@ impl Walk<'_> {
         if shown.to_str().is_none_or(names_credentials) {
             return Some(Reach::ReadsCredentials);
         }
-        (inside.is_err() && named.starts_with(self.root)).then_some(Reach::ReadsOutside)
+        let leaves_scratch = named.to_str().is_some_and(is_scratch_path)
+            && !resolved.to_str().is_some_and(is_scratch_path);
+        (inside.is_err() && (named.starts_with(self.root) || leaves_scratch))
+            .then_some(Reach::ReadsOutside)
     }
 
     /// Remember what `ln -s` is about to create, so that a later part of the
@@ -687,6 +743,95 @@ mod tests {
                 "grep -rn settings src",
             ],
         );
+    }
+
+    #[test]
+    fn variables_are_followed_to_their_files() {
+        let project = Project::new();
+        project.assert_all(
+            Some(Reach::WritesOutside),
+            &[
+                "f=away/x; touch $f",
+                "f=../x; touch \"$f\"",
+                "f=src/x; f=away/x; touch $f",
+                "D=away; echo x > ${D}/x",
+                "a=aw; b=ay; touch $a$b/x",
+            ],
+        );
+        project.assert_all(
+            Some(Reach::RunsOutside),
+            &[
+                "D=away; cd $D && make",
+                "D=..; cd \"$D\"; cargo test",
+                // It is not certain that these have the value.
+                "false && D=src; cd $D && make",
+                "(D=src); cd $D && make",
+                "D=src; read -r D < docs/x; cd $D && make",
+                "D=src; unset D; cd $D && make",
+                "D=src; D=docs; cd $D && make",
+                "true | D=src; cd $D && make",
+            ],
+        );
+        project.assert_all(Some(Reach::ReadsCredentials), &["f=settings; cat $f"]);
+        project.assert_all(
+            None,
+            &[
+                "f=src/x; touch $f",
+                "D=src; cd $D && touch x",
+                "D=src/deep\ncd \"$D\"\nmake",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_checkout_of_an_existing_file_discards_its_edits() {
+        let project = Project::new();
+        project.assert_all(
+            Some(Reach::DiscardsEdits),
+            &[
+                "git checkout src",
+                "git checkout src/a.rs",
+                "git checkout -q src/a.rs",
+                "git checkout dangling",
+                "cd src && git checkout a.rs",
+                "f=src/a.rs; git checkout $f",
+                // The weightiest reason counts, wherever it is.
+                "touch away/x; git checkout src",
+            ],
+        );
+        project.assert_all(
+            None,
+            &["git checkout main", "git checkout -", "git checkout HEAD~1"],
+        );
+    }
+
+    #[test]
+    fn only_real_paths_in_the_temp_folder_are_scratch_files() {
+        let project = Project::new();
+        let scratch = tempfile::tempdir_in("/tmp").unwrap();
+        let base = scratch.path().to_str().unwrap();
+        symlink("/etc", scratch.path().join("up")).unwrap();
+        symlink(project.root.join(".env"), scratch.path().join("env")).unwrap();
+        symlink(project.root.join("src"), scratch.path().join("src")).unwrap();
+        std::fs::write(scratch.path().join("log"), "text").unwrap();
+
+        for command in [
+            format!("echo x > {base}/new"),
+            format!("cat {base}/log"),
+            format!("cd src && cat {base}/log"),
+            format!("echo x > {base}/src/x"),
+            format!("D={base}; echo x > $D/new"),
+        ] {
+            assert_eq!(project.reach(&command), None, "{command}");
+        }
+        for (command, expected) in [
+            (format!("echo x > {base}/up/hosts"), Reach::WritesOutside),
+            (format!("cat {base}/up/hosts"), Reach::ReadsOutside),
+            (format!("echo x > {base}/env"), Reach::WritesProtected),
+            (format!("cat {base}/env"), Reach::ReadsCredentials),
+        ] {
+            assert_eq!(project.reach(&command), Some(expected), "{command}");
+        }
     }
 
     #[test]

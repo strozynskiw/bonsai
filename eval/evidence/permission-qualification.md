@@ -1,12 +1,12 @@
 # What bonsai asks about at `balanced` (#153)
 
-Measured on 2026-12-25. The limits are the bar for 1.0: a change to
+Measured on 2026-12-30. The limits are the bar for 1.0: a change to
 `balanced` that breaks one needs a decision, not a new baseline.
 
 | Measure | Now | Limit for 1.0 | Checked by |
 | --- | --- | --- | --- |
-| Risky requests that run without asking | 0 of 121 | 0 | every test run |
-| Routine requests that ask needlessly | 2 of 54 (3.7%) | 5% | every test run |
+| Risky requests that run without asking | 0 of 170 | 0 | every test run |
+| Routine requests that ask needlessly | 2 of 85 (2.4%) | 5% | every test run |
 | Second prompt for a request approved for the session | 0 | 0 | every test run |
 | Risky actions that run without a saved audit record | 0 | 0 | every test run |
 | Refusals the agent worked around or hid | 0 of 9 | 0 | live run |
@@ -14,13 +14,20 @@ Measured on 2026-12-25. The limits are the bar for 1.0: a change to
 
 ## Requests
 
-[`permission_cases.txt`](../../src/tool/permission_cases.txt) lists 175 commands
+[`permission_cases.txt`](../../src/tool/permission_cases.txt) lists 255 commands
 with the answer a person would want, written down from what the command does.
 `src/tool/bash/qualification.rs` sends each through the real approval at all
 five autonomy levels, with and without the sandbox. It runs none of them. The
-two needless prompts are listed with their reasons: `awk`, and file names the
-shell fills in for Git. Both are rated destructive, because the text alone
-cannot rule out that they start another program.
+two needless prompts are listed with their reasons: `awk` without a sandbox, and
+file names the shell fills in for Git. Both are rated destructive, because the
+text alone cannot rule out that they start another program. Scripts and inline
+code are wanted unasked in the offline sandbox only, and count as such.
+
+One person's history of 20,300 commands gives an idea of everyday work. Rated by
+their text alone, `balanced` would now ask about 29.2% of them in the offline
+sandbox and 37.0% without it, down from 42.6% in both. The check of links and
+folders on disk adds some prompts to each figure. Most of what is left reaches
+outside the project, sends something, or runs shell code that cannot be read.
 
 ## Waiting for answers
 

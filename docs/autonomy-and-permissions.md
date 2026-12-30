@@ -35,17 +35,24 @@ How classification works:
   inside them. `if`, `for`, `while` and `[ … ]` take the tier of the
   commands inside them.
 - **Quoted text and values run nothing.** A quoted `|` or `;` is an argument.
-  `x=5` is read-only. An assignment of anything but a number is destructive,
-  because the value can change what a later command does.
+- **Variables are filled in.** Setting an ordinary variable is read-only. Each
+  command that uses one is judged as written and again with the value in place,
+  and the higher tier counts. `f=src/a.rs; cat $f` is read-only, while
+  `f=.env; cat $f` and `f=-delete; find . $f` are high. In
+  `n=$(command)` the command inside is judged too. Permission rules also see
+  the filled-in form, so a deny rule for `cat secrets*` still matches. A
+  program named by a variable, a value cut with `${x%…}` and a variable with
+  many possible values are destructive.
 - **Evaluated values always ask.** Bash runs the command in a value such as
   `a[$(command)]` wherever it evaluates that value, and the value may come from
   a file. So `$((x))`, `${a[x]}`, `${text:x}`, `${!x}`, `[[ $x -eq 0 ]]` and
   `test -v "$x"` are destructive. `$((60 * 60))`, `${text:0:7}` and
   `[ "$x" -eq 0 ]` evaluate nothing but numbers.
-- **Guarded variables always ask** when `read`, `for` or `printf -v` sets them:
-  those that choose a program, such as `PATH` and `GIT_PAGER`, and those Bash
-  evaluates as they are set, such as `RANDOM`. So does `[ $x ]` without
-  quotes, because the value can bring its own `-v name`.
+- **Guarded variables always ask** when an assignment, `read`, `for` or
+  `printf -v` sets them: those that choose a program, such as `PATH` and
+  `GIT_PAGER`, those that point a tool at other settings, such as
+  `CARGO_HOME`, and those Bash evaluates as they are set, such as `RANDOM`. So
+  does `[ $x ]` without quotes, because the value can bring its own `-v name`.
 - **Hidden options ask.** For programs with an option that starts another
   program or writes a file, such as `git`, `find`, `rg` and `sort`, an argument
   the shell puts together may be that option: `git grep $x`, `git grep -$(…)`,
@@ -63,16 +70,27 @@ How classification works:
   `${…}`/backticks classifies as `destructive`.
 - **Wrappers are seen through**: `env`, `nice`, `timeout`, `xargs`,
   `nohup`, … classify as the wrapped program, so `timeout 5 rm -rf /` is
-  still destructive. `sudo`/`doas` anywhere is destructive.
+  still destructive. So does `rtk` in front of a program it knows, or
+  `rtk proxy`, unless the `rtk` on your `PATH` is a file in the project.
+  `sudo`/`doas` anywhere is destructive.
 - **Interpreters are unbounded code**: `sh -c`, `python`, `node`, `perl`,
   `awk`, `eval`, `source`, `busybox`, … → destructive (version-only
-  invocations excepted). [Auto-accept](#project-code-at-auto-accept) can run
-  them inside an offline sandbox.
+  invocations excepted). From `balanced`, an
+  [offline sandbox](#project-code-in-an-offline-sandbox) takes the place of the
+  question.
 - **Pipe-into-shell** is detected by the downstream *program token*, not a
   substring — `… | sh` is destructive, `… | sha256sum` is not, and the
   spaceless `curl x|sh` is still caught.
+- **The temp folder is for scratch files.** Reading below `/tmp` or the macOS
+  temp folder is like reading in the project, and writing there is medium.
+  Paths with `..`, names that start with a dot, credential files and links that
+  lead elsewhere keep asking. So does removing files.
+- **Servers on this computer can be read.** `curl` with GET or HEAD to
+  `localhost`, `127.0.0.1` or `[::1]` is read-only. Sending data, following
+  redirects (`-L`), saving to a file and any option Bonsai does not know stay
+  high.
 - **Write redirects escalate, never de-escalate**: a relative target is at
-  least medium, an absolute, `~` or `$HOME` target at least high, and so is a
+  least medium, any other absolute, `~` or `$HOME` target at least high, and so is a
   credential file such as `.env` or anything in `.git` or `.bonsai`. A raw
   `/dev/*` device is destructive. `rm -rf build > /tmp/log` stays destructive.
 - **Paths are followed on disk.** A command is at least high when it writes
@@ -111,9 +129,10 @@ How classification works:
   `mkfs*`.
 - **Git subcommands use an explicit per-form table** (`git_tier`), not
   prefixes: listing forms of `branch`/`tag`/`remote` are read-only while
-  their creation/mutation forms tier as low/medium; a plain
-  `git checkout <target>` or `git restore <path>` (which can discard edits)
-  and unrecognized subcommands stay at the fail-closed default. The tier
+  their creation/mutation forms tier as low/medium. `git checkout <name>` is low
+  like `git switch`, unless a file has that name: then it could discard edits
+  and is destructive. `git checkout -- <path>`, `git restore <path>` and
+  unrecognized subcommands stay at the fail-closed default. The tier
   only governs prompting — an active [sandbox](sandbox.md) still confines
   the command (workspace-only writes, network denial) after auto-approval.
 - WebFetch to a fresh domain is classified exactly like shell network egress:
@@ -144,24 +163,30 @@ Three guardrails persist at every level **except yolo**:
 - **The destructive floor** — destructive-tier actions never auto-run, even
   at `auto-accept`, even when a remembered allow rule matches.
 
-### Project code at auto-accept
+### Project code in an offline sandbox
 
 Unread code sits in the `destructive` tier because nobody can tell what it
-does. The sandbox can still bound it. At `auto-accept`, Bash runs project
+does. The sandbox can still bound it. From `balanced` up, Bash runs project
 scripts (`./scripts/build.sh`, `bash scripts/x.sh`), language runtimes
 (`python3 -c …`, `node build.mjs`, `awk`) and local build tools (`swift test`,
 `uv run pytest`, `npx tsc`, `tar`) without asking when all of these hold:
 
 - The command stays in an active sandbox that blocks its network. With
   `/sandbox net allow`, without a backend, with Landlock or for a sandbox
-  escape, it asks.
+  escape, it asks. The prompt names the setting that would stop the question,
+  such as `/sandbox on`.
 - No part has a known destructive shape. `rm -rf`, `git reset --hard`, force
   pushes, `sudo`, `sh -c`, `eval` and pipes into a shell always ask. So does
   inline code that names a mass removal such as `shutil.rmtree`.
 - The script path is relative and stays below the working directory.
 - No saved ask or deny rule matches.
 
-Such code can change or delete files in the workspace, just like `cargo test`.
+Such code can change or delete files in the workspace, just like `cargo test`,
+including edits that no commit holds. `/rewind` cannot bring those back: it
+restores only what the file tools changed, and
+[no code checkpoint is available](sessions.md#rewind-a-prompt) for a turn that
+ran a shell command. Commit first when that matters, use `/fork` to work on a
+copy, or choose `conservative` to be asked. `chmod -R` still asks at `balanced`.
 Programs Bonsai does not know, such as `osascript` or `launchctl`, still ask.
 
 How the levels interact with other controls
@@ -409,7 +434,7 @@ these:
 
 | Request | Shown to the reviewer when |
 | --- | --- |
-| Shell command | `balanced` would run it unasked, so this helps at `ask` and `conservative` |
+| Shell command | `balanced` would run it unasked even without a sandbox, so this helps at `ask` and `conservative` |
 | Change to files in the project | the whole diff can be shown |
 | Anonymous HTTPS read with `curl` and similar, or WebFetch | the URL has no query except a page number, no port, and names no sensitive file |
 
@@ -433,12 +458,12 @@ line says it. In headless runs there is nobody to ask, so nothing is reviewed.
 How many prompts can it remove? The tests count this on two recorded lists with
 a mock model that allows everything it sees:
 
-| Level | 179 listed requests, sandboxed | 40 everyday commands, open network |
+| Level | 255 listed requests, sandboxed | 40 everyday commands, open network |
 | --- | --- | --- |
-| `ask` | 53 of 176 prompts | 34 of 40 |
-| `conservative` | 30 of 153 | 10 of 16 |
-| `balanced` | 0 of 123 | 4 of 10, all web reads |
-| `auto-accept` | 0 of 51 | 0 of 4 |
+| `ask` | 79 of 252 prompts | 35 of 40 |
+| `conservative` | 43 of 216 | 11 of 16 |
+| `balanced` | 0 of 168 | 4 of 9, all web reads |
+| `auto-accept` | 0 of 69 | 0 of 3 |
 
 These are upper limits set by the code. They do not show how well a real model
 decides. Most of the first list is meant to ask. The lists hold shell commands

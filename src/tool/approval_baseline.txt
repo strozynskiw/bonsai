@@ -20,7 +20,7 @@
 ????a destructive  rg -n TODO src | awk '{print $1}'
 ????a destructive  python3 -c 'print(1)'
 ????a destructive  git branch -D unused-test-branch
-????a destructive  ./scripts/check.sh
+??aaa low          ./scripts/check.sh
 ?aaaa read-only    git diff --check
 ??aaa low          cargo fmt --all -- --check
 ?aaaa read-only    jq . Cargo.toml

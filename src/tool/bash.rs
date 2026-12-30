@@ -28,6 +28,7 @@ use crate::util::file_lock::FileLock;
 use crate::yolo::YoloMode;
 
 pub(in crate::tool) mod command;
+pub(in crate::tool) mod values;
 pub(in crate::tool) mod words;
 use command::{CommandAnalysis, analyze_command, extract_combined_read_paths, extract_read_paths};
 pub(in crate::tool) mod inspection;
@@ -47,6 +48,7 @@ use process::{CommandResult, CommandRunSpec, CommandSummary, ProcessAccess, comp
 
 mod family;
 mod http_read;
+pub(in crate::tool) mod loopback;
 mod pipeline;
 mod policy;
 #[cfg(test)]
@@ -1192,11 +1194,30 @@ impl BashTool {
         match scheduled {
             Some(result) => result,
             None => {
+                let access = ProcessAccess::from_approval(escape, planning_command.as_ref());
+                let answers_itself =
+                    matches!(access, ProcessAccess::Inherit | ProcessAccess::Offline)
+                        && self.sandbox.process_network_denied();
+                let replayed = if answers_itself {
+                    let cancelled = context
+                        .as_ref()
+                        .and_then(ToolExecutionContext::cancellation_token)
+                        .unwrap_or_default();
+                    tokio::select! {
+                        biased;
+                        () = cancelled.cancelled() => anyhow::bail!("command cancelled"),
+                        replayed = self.replay_loopback_read(command) => replayed?,
+                    }
+                } else {
+                    None
+                };
                 self.run_command(CommandRunSpec {
-                    command,
+                    command: replayed
+                        .as_ref()
+                        .map_or(command.as_str(), |replayed| &replayed.command),
                     cwd,
                     timeout_secs,
-                    access: ProcessAccess::from_approval(escape, planning_command.as_ref()),
+                    access,
                     context,
                     cancellation: None,
                 })
@@ -3140,7 +3161,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_accept_runs_project_code_only_inside_the_offline_sandbox() {
+    async fn project_code_runs_unasked_only_inside_the_offline_sandbox() {
         use crate::sandbox::NetworkMode;
         let f = TestFixture::new();
         let cwd = f.project_root.canonicalize().unwrap();
@@ -3186,6 +3207,28 @@ mod tests {
                 true,
                 NetworkMode::Auto,
                 false,
+                false,
+            ),
+            (
+                ApprovalLevel::Balanced,
+                true,
+                NetworkMode::Allow,
+                false,
+                true,
+            ),
+            (
+                ApprovalLevel::Balanced,
+                false,
+                NetworkMode::Deny,
+                false,
+                true,
+            ),
+            (ApprovalLevel::Balanced, true, NetworkMode::Auto, true, true),
+            (
+                ApprovalLevel::Conservative,
+                true,
+                NetworkMode::Auto,
+                false,
                 true,
             ),
         ] {
@@ -3226,33 +3269,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_prompt_says_when_only_the_open_network_makes_it_ask() {
+    async fn the_prompt_names_the_setting_that_would_stop_it() {
         use crate::interaction::{InteractionRequest, InteractionService};
         use crate::sandbox::NetworkMode;
-        for (command, level, network, explained) in [
+        const NET: Option<&str> = Some("would not ask with /sandbox net auto");
+        const ON: Option<&str> = Some("would not ask with /sandbox on");
+        const BOTH: Option<&str> = Some("would not ask with /sandbox on and /sandbox net auto");
+        let script = "python3 scripts/gen.py";
+        for (command, level, on, network, setting) in [
             (
-                "python3 scripts/gen.py",
+                script,
                 ApprovalLevel::AutoAccept,
-                NetworkMode::Allow,
                 true,
+                NetworkMode::Allow,
+                NET,
             ),
-            // Blocking the network would not make this one run unasked.
+            (
+                script,
+                ApprovalLevel::Balanced,
+                true,
+                NetworkMode::Allow,
+                NET,
+            ),
+            (
+                script,
+                ApprovalLevel::Balanced,
+                false,
+                NetworkMode::Auto,
+                ON,
+            ),
+            (
+                script,
+                ApprovalLevel::Balanced,
+                false,
+                NetworkMode::Allow,
+                BOTH,
+            ),
+            // The sandbox would not make these run unasked.
+            (
+                script,
+                ApprovalLevel::Conservative,
+                false,
+                NetworkMode::Auto,
+                None,
+            ),
             (
                 "rm -rf build",
                 ApprovalLevel::AutoAccept,
+                true,
                 NetworkMode::Allow,
-                false,
+                None,
             ),
             (
-                "python3 scripts/gen.py",
+                "rm -rf build",
                 ApprovalLevel::Balanced,
-                NetworkMode::Allow,
                 false,
+                NetworkMode::Auto,
+                None,
             ),
         ] {
             let f = TestFixture::new();
             let sandbox = active_sandbox(&f.project_root);
-            sandbox.set_enabled(true);
+            sandbox.set_enabled(on);
             sandbox.set_network_mode(network);
             let (service, mut prompts) = InteractionService::new();
             let tool = BashTool::with_background_tasks_and_yolo_mode(
@@ -3275,11 +3353,8 @@ mod tests {
                 },
             };
             assert!(shown.contains("Always ask · "), "{shown}");
-            assert_eq!(
-                shown.ends_with("would not ask with /sandbox net auto"),
-                explained,
-                "{level:?} {shown}"
-            );
+            let named = shown.find("would not ask").map(|start| &shown[start..]);
+            assert_eq!(named, setting, "{level:?} {shown}");
         }
     }
 
