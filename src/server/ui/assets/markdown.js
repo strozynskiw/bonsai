@@ -1,9 +1,9 @@
 // Safe markdown subset rendered straight to DOM nodes. Model and tool text is
 // untrusted: nothing here ever assigns innerHTML, so markup in the input stays
 // text. Supported: headings, paragraphs, fenced code, inline code, bold, italic,
-// lists, pipe tables, and links shown as text plus their domain.
+// lists, quotes, rules, pipe tables, and links shown as text plus their domain.
 //
-// Blank lines and fenced code separate blocks. Appending text
+// Blank lines outside lists and fenced code separate blocks. Appending text
 // only ever changes the last block, so a streaming reply re-renders its tail
 // and leaves finished blocks alone (SPEC §7.1).
 
@@ -22,7 +22,9 @@ function closes(line, fence) {
   return marker?.[0] === fence[0] && marker.length >= fence.length;
 }
 
-const LIST_ITEM = /^\s*([-*]|\d+\.)\s+/;
+const LIST_ITEM = /^([ \t]*)(?:[-+*]|(\d{1,9})[.)])[ \t]+(?:\[([ xX])\](?:[ \t]+|$))?/;
+const QUOTE = /^ {0,3}>[ \t]?/;
+const RULE = /^ {0,3}(?:-{3,}|_{3,}|\*{3,})[ \t]*$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/;
 
 // A fence is its own block even when it immediately follows a paragraph.
@@ -46,7 +48,16 @@ export function* markdownBlocks(source, start = 0) {
       block.closed = i < lines.length;
       if (block.closed) i++;
     } else {
-      while (i < lines.length && lines[i].trim() && (i === lines.length - 1 || !opening(lines[i]))) i++;
+      while (i < lines.length && (i === lines.length - 1 || !opening(lines[i]))) {
+        if (!lines[i].trim()) {
+          // A loose list stays one block. A trailing "2." can still
+          // become a list item when its first space arrives.
+          const next = lines[i + 1];
+          const partial = i + 2 === lines.length && /^[ \t]*(?:[-+*]|\d{1,9}[.)]?)$/.test(next);
+          if (!LIST_ITEM.test(lines[i - 1]) || !(partial || LIST_ITEM.test(next))) break;
+        }
+        i++;
+      }
     }
     block.src = lines.slice(first, i).join('\n');
     yield block;
@@ -175,23 +186,31 @@ function renderBlock(block, mapText, chat = false) {
       i += 1;
       continue;
     }
-    if (LIST_ITEM.test(line)) {
-      const ordered = /\d/.test(LIST_ITEM.exec(line)?.[1] ?? '');
-      const el = element(ordered ? 'ol' : 'ul');
-      while (i < lines.length && LIST_ITEM.test(lines[i])) {
-        const li = element('li');
-        const text = lines[i].replace(LIST_ITEM, '');
-        li.append(inline(text, offsets[i] + lines[i].length - text.length, mapText));
-        el.append(li);
-        i += 1;
+    if (RULE.test(line)) {
+      out.append(element('hr'));
+      i++;
+      continue;
+    }
+    if (QUOTE.test(line)) {
+      const quote = element('blockquote');
+      while (i < lines.length && QUOTE.test(lines[i])) {
+        if (quote.firstChild) quote.append(element('br'));
+        const value = lines[i].replace(QUOTE, '');
+        quote.append(inline(value, offsets[i] + lines[i].length - value.length, mapText));
+        i++;
       }
-      out.append(el);
+      out.append(quote);
+      continue;
+    }
+    if (LIST_ITEM.test(line)) {
+      i = renderList(out, lines, offsets, i, mapText);
       continue;
     }
     // A paragraph always takes at least its first line.
     const start = offsets[i];
     const para = [lines[i++]];
-    while (i < lines.length && !HEADING.test(lines[i]) && !LIST_ITEM.test(lines[i]) && !tableAt(lines, i)) {
+    while (i < lines.length && !HEADING.test(lines[i]) && !LIST_ITEM.test(lines[i])
+        && !QUOTE.test(lines[i]) && !RULE.test(lines[i]) && !tableAt(lines, i)) {
       para.push(lines[i++]);
     }
     const p = element('p');
@@ -199,6 +218,51 @@ function renderBlock(block, mapText, chat = false) {
     out.append(p);
   }
   return out;
+}
+
+// Keep each open list and its last item. A change of marker type starts
+// a sibling list. Bound indentation on narrow displays and deep replies.
+function renderList(out, lines, offsets, i, mapText) {
+  const levels = [];
+  while (i < lines.length && !RULE.test(lines[i])) {
+    if (!lines[i].trim()) {
+      i++;
+      continue;
+    }
+    const match = LIST_ITEM.exec(lines[i]);
+    if (!match) break;
+    const [prefix, space, number, check] = match;
+    const indent = space.replaceAll('\t', '    ').length;
+    const kind = number ? 'ol' : 'ul';
+    while (levels.length && levels.at(-1).indent > indent) levels.pop();
+    let level = levels.at(-1);
+    if (level?.indent === indent && level.kind !== kind) {
+      levels.pop();
+      level = levels.at(-1);
+    }
+    if (level?.indent !== indent && levels.length < 6) {
+      const list = element(kind);
+      if (number) list.start = Number(number);
+      (level?.list.lastChild ?? out).append(list);
+      level = { list, indent, kind };
+      levels.push(level);
+    }
+    const item = element('li');
+    // Repeated "1." is Markdown's automatic numbering convention.
+    if (number && number !== '1') item.value = Number(number);
+    if (check) {
+      // A task in a reply is read-only, even inside a Plan button.
+      item.className = 'md-task';
+      const mark = element('span', '', check === ' ' ? '☐' : '☑');
+      mark.setAttribute('role', 'img');
+      mark.setAttribute('aria-label', check === ' ' ? 'Incomplete' : 'Completed');
+      item.append(mark);
+    }
+    item.append(inline(lines[i].slice(prefix.length), offsets[i] + prefix.length, mapText));
+    level.list.append(item);
+    i++;
+  }
+  return i;
 }
 
 // A small set of cues for familiar code, without parsing live chunks or

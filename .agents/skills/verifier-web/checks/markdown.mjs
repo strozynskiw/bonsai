@@ -81,6 +81,60 @@ assert.equal(body.childNodes[1].textContent, 'Second grows');
 // Matches a one-shot render of the same text.
 assert.deepEqual(tags(body), tags(renderMarkdown('First paragraph.\n\nSecond grows\n\n- item')));
 
+// Nested items must not renumber the eleven steps.
+const procedure = [
+  '1. Install', '   - one', '   - two', '     4. **nested**', '2. Test', '   * three',
+  ...Array.from({ length: 9 }, (_, i) => (i + 3) + '. Step')
+].join('\n');
+const steps = renderMarkdown(procedure).firstChild;
+assert.equal(steps.tag, 'ol');
+assert.equal(steps.childNodes.length, 11);
+assert.equal(steps.firstChild.lastChild.tag, 'ul');
+assert.deepEqual(tags(steps.firstChild.lastChild), ['li', 'li']);
+const inner = steps.firstChild.lastChild.lastChild.lastChild;
+assert.equal(inner.tag, 'ol');
+assert.equal(inner.start, 4);
+assert.equal(inner.firstChild.firstChild.tag, 'strong');
+assert.equal(steps.childNodes[1].lastChild.tag, 'ul');
+const split = renderMarkdown('3. Three\n\nDetails\n4. Four\n~~~\n- raw\n~~~\n5. Five\n- next\n+ more');
+assert.deepEqual(tags(split), ['ol', 'p', 'ol', 'pre', 'ol', 'ul']);
+assert.deepEqual(split.childNodes.filter(n => n.tag === 'ol').map(n => n.start), [3, 4, 5]);
+assert.equal(split.childNodes[3].textContent, '- raw');
+assert.equal(split.lastChild.childNodes.length, 2);
+const rich = 'Steps\n- [x] **done**\n  - [ ] check\n> note\n> *more*\n---\nAfter';
+const locations = [];
+const blocksOut = renderMarkdown(rich, (n, start) => locations.push([n.textContent, start]));
+assert.deepEqual(tags(blocksOut), ['p', 'ul', 'blockquote', 'hr', 'p']);
+const done = blocksOut.childNodes[1].firstChild;
+assert.equal(done.firstChild.tag, 'span', 'Plan fields can sit inside buttons');
+assert.equal(done.firstChild.textContent, '☑');
+assert.equal(done.firstChild['aria-label'], 'Completed');
+assert.equal(done.lastChild.firstChild.firstChild.textContent, '☐');
+assert.equal(done.lastChild.firstChild.firstChild['aria-label'], 'Incomplete');
+assert.equal(blocksOut.childNodes[2].lastChild.tag, 'em');
+for (const [value, start] of locations) assert.equal(rich.slice(start, start + value.length), value);
+assert.deepEqual(locations.map(([value]) => value.trim()).filter(Boolean), ['Steps', 'done', 'check', 'note', 'more', 'After']);
+const shape = node => [node.tag, node.start, node.value, node.textContent, node.childNodes.map(shape)];
+for (const answer of [procedure, rich, '4. Four\n\n  - item\n\n5. Five']) {
+  const incremental = new Node('div');
+  for (let i = 1; i <= answer.length; i++) {
+    const part = 'Intro\n\n' + answer.slice(0, i);
+    patchMarkdown(incremental, part);
+    assert.deepEqual(incremental.childNodes.map(shape), renderMarkdown(part).childNodes.map(shape));
+  }
+}
+
+// Keep list levels across blank lines. A new ordered list can start
+// anywhere, including zero, and an explicit later step may skip ahead.
+const loose = renderMarkdown('0. Context\n\n   - Detail\n\n2. Test\n7. Finish');
+assert.deepEqual(tags(loose), ['ol']);
+assert.equal(loose.firstChild.start, 0);
+assert.deepEqual(tags(loose.firstChild), ['li', 'li', 'li']);
+assert.equal(loose.firstChild.firstChild.lastChild.tag, 'ul');
+assert.equal(loose.firstChild.lastChild.value, 7);
+assert.deepEqual(tags(renderMarkdown('1. Test\n\nNew paragraph\n- Fast')), ['ol', 'p', 'ul']);
+assert.deepEqual(tags(renderMarkdown('---\n***\n___\n~~~\n> raw\n~~~')), ['hr', 'hr', 'hr', 'pre']);
+
 // Tables interrupt paragraphs. Inline formatting, pipes inside code, escaped
 // pipes, untrusted markup and the Plan source map all survive.
 const tableSource = 'Results\n| Check | Result | Count |\n| --- | :---: | ---: |\n' +

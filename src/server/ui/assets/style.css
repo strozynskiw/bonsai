@@ -554,7 +554,12 @@ option { background: var(--surface); color: var(--text); }
   .md-table :is(th, td) { min-width: 4rem; padding-inline: 7px; }
   .md-table .right { min-width: 0; }
 }
-.md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
+.md :is(ul,ol) { margin: 0 0 10px; padding-left: 1.65em; }
+.md li :is(ul,ol) { margin-block: 3px; }
+.md .md-task { list-style: none; }
+.md-task > span:first-child { float: left; margin-left: -1.35em; }
+.md blockquote { margin: 8px 0; border-left: 3px solid var(--border); padding-left: 12px; color: var(--text-2); }
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 /* The cursor follows the last word and takes no room, so ending does not move the text. */
 .streaming:not(.md)::after, .streaming > :is(p,h1,h2,h3,h4,h5,h6):last-child::after,
 .streaming > :is(ul,ol):last-child > li:last-child::after { content: "▍"; display: inline-block; width: 0; color: var(--meta); }

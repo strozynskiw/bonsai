@@ -75,6 +75,11 @@ For a single workspace file, the heading shows the action, path and line
 counts above the changed lines. Scroll a long path to see its end, or
 scroll through a large diff while keeping the decision buttons in reach.
 
+In chat, substeps stay under their parent step. Numbered lists can resume
+after a paragraph or code block. Checkboxes in answers show task status
+and cannot be toggled. Quotes and horizontal rules also render as the
+answer arrives.
+
 Phone replies use the browser’s base text size and follow Appearance.
 Tap the context percentage to open the run tabs. Code blocks wrap by default.
 Turn off **Wrap lines** to scroll sideways. **Copy code** preserves
