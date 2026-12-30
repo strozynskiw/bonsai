@@ -878,7 +878,7 @@ fn plan_picker_renders_search_columns_and_selected_marker() {
 }
 
 #[test]
-fn plan_picker_empty_state_keeps_table_header() {
+fn plan_picker_without_plans_says_how_to_save_one() {
     let area = Rect::new(0, 0, 80, 12);
     let buffer = render_plans_to_buffer(area, &[], "", 0);
     let text = (0..area.height)
@@ -886,8 +886,9 @@ fn plan_picker_empty_state_keeps_table_header() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(text.contains("Branch"));
+    assert!(!text.contains("Branch"), "no header without rows: {text}");
     assert!(text.contains("No saved plans"));
+    assert!(text.contains("/save"), "{text}");
 }
 
 #[test]

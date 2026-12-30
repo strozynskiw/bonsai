@@ -75,7 +75,8 @@ pub struct ProviderOption {
     pub uses_endpoint_auth_form: bool,
 }
 
-/// Build the manager rows: enabled connections in catalog order, then
+/// Build the manager rows: connected providers first, the current one leading
+/// them, then the other enabled connections in catalog order, then
 /// built-ins hidden by a disable patch (the live catalog filters those out,
 /// so they are recovered from the built-in catalog).
 pub(crate) fn provider_inventory(
@@ -141,6 +142,7 @@ pub(crate) fn provider_inventory(
     if let Some(builtin) = builtin {
         append_disabled_providers(&mut rows, catalog, &builtin);
     }
+    rows.sort_by_key(|row| (!row.authorized, !row.current));
     rows
 }
 
@@ -239,6 +241,26 @@ mod tests {
             };
             assert!(line.contains(expected), "{line}");
         }
+    }
+
+    #[test]
+    fn connected_providers_lead_the_list_with_the_current_one_first() {
+        let catalog = ModelCatalog::load_builtin().unwrap();
+        let registry = ProviderRegistry::from_catalog(&catalog);
+        let mut session = SessionStore::default();
+        for id in ["anthropic", "openrouter"] {
+            session.ensure_provider(id);
+            session.session_mut(id).api_key = "synthetic-key".into();
+        }
+        session.set_current_kind_id("openrouter");
+        let connected = provider_inventory(&registry, &session, &catalog)
+            .iter()
+            .map(|row| row.authorized)
+            .collect::<Vec<_>>();
+        assert!(connected.is_sorted_by(|a, b| a >= b), "{connected:?}");
+        let choices = crate::commands::authorize_provider_choices(&registry, &session);
+        assert_eq!(choices[0].provider_id, "openrouter");
+        assert!(choices.is_sorted_by(|a, b| a.authorized >= b.authorized));
     }
 
     #[test]

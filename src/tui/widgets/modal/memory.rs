@@ -51,7 +51,7 @@ pub(super) fn render_memory_manager(
     render_modal_chrome(f, area, MANAGER_TITLE, &shell, &[], &footer_lines);
     if rows.is_empty() {
         f.render_widget(
-            Paragraph::new("No memory entries saved. Press a to add one.")
+            Paragraph::new(super::common::NO_MEMORY)
                 .style(theme::dim())
                 .wrap(Wrap { trim: true }),
             shell.body,

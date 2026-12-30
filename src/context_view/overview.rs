@@ -283,13 +283,7 @@ impl ContextOverview {
 
     /// `tokens` as a share of the whole window: `12%`, or `<1%`.
     pub(crate) fn share(&self, tokens: usize) -> String {
-        let limit = self.limit.max(1);
-        let percent = tokens.saturating_mul(100).saturating_add(limit / 2) / limit;
-        if tokens > 0 && tokens.saturating_mul(100) < limit {
-            "<1%".to_string()
-        } else {
-            format!("{percent}%")
-        }
+        telemetry::window_share(tokens, self.limit)
     }
 
     pub(crate) fn items(&self) -> impl Iterator<Item = &ContextItem> {

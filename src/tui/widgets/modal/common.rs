@@ -131,6 +131,36 @@ pub(super) fn shell_modal_rows(header_rows: u16, body_rows: u16, footer_rows: u1
         .saturating_add(1)
 }
 
+// What an empty list says. The popup is sized from the same words it shows.
+pub(super) const NO_MEMORY: &str = "No memory entries saved. Press a to add one.";
+pub(super) const NO_PERMISSION_RULES: &str = "No editable rules. Approve a command with \"always for project\", or deny with \"never\", to add one.";
+pub(super) const NO_TASKS: &str =
+    "No background tasks. Ask Bonsai to run a server or a long command in the background.";
+pub(super) const NO_SUBAGENTS: &str =
+    "No subagents yet. Ask Bonsai to delegate part of the work to one.";
+pub(super) const NO_PLANS: &str = "No saved plans. Draft one in Plan mode, then run /save.";
+
+/// Height of a list popup that has nothing to list but `message`.
+fn empty_modal_rows(
+    footprint: ModalFootprint,
+    area: Rect,
+    header_rows: u16,
+    message: &'static str,
+    footer_rows: u16,
+) -> u16 {
+    let width = footprint.width(area).saturating_sub(MODAL_FRAME_COLUMNS);
+    let body = wrapped_lines_height(&[Line::from(message)], usize::from(width.max(1)));
+    shell_modal_rows(header_rows, saturating_u16(body), footer_rows)
+}
+
+/// A reading-size popup that shrinks to its message while the list is empty.
+fn wide_unless_empty<T>(area: Rect, rows: &[T], message: &'static str, footer_rows: u16) -> Rect {
+    let rows = rows
+        .is_empty()
+        .then(|| empty_modal_rows(ModalFootprint::Wide, area, 0, message, footer_rows));
+    ModalFootprint::Wide.area(area, rows)
+}
+
 pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
     if area.height <= 18 && crate::tui::event::PromptFamily::of_modal(kind).is_some() {
         return ModalFootprint::Form.area(area, None);
@@ -259,7 +289,12 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             frame.area(area, Some(rows))
         }
         PickerModal::SessionPicker(_) => ModalFootprint::Form.area(area, None),
-        PickerModal::PlanPicker { .. } => ModalFootprint::Form.area(area, None),
+        PickerModal::PlanPicker { plans, .. } => {
+            let rows = plans
+                .is_empty()
+                .then(|| empty_modal_rows(ModalFootprint::Form, area, 1, NO_PLANS, 2));
+            ModalFootprint::Form.area(area, rows)
+        }
         PickerModal::PlanOpenChoice { plan, cursor } => {
             let rows = plan_open_choice_rows(area, plan, *cursor);
             ModalFootprint::Prompt.area(area, Some(rows))
@@ -336,8 +371,10 @@ fn manager_area(item: &ManagerModal, area: Rect) -> Rect {
         }
         ManagerModal::SkillManager { .. } => ModalFootprint::Wide.area(area, None),
         ManagerModal::ProviderDetail { .. } => ModalFootprint::Wide.area(area, None),
-        ManagerModal::MemoryManager { .. } => ModalFootprint::Wide.area(area, None),
-        ManagerModal::PermissionsManager { .. } => ModalFootprint::Wide.area(area, None),
+        ManagerModal::MemoryManager { rows, .. } => wide_unless_empty(area, rows, NO_MEMORY, 2),
+        ManagerModal::PermissionsManager { rows, .. } => {
+            wide_unless_empty(area, rows, NO_PERMISSION_RULES, 2)
+        }
         ManagerModal::Settings { .. } => ModalFootprint::Full.area(area, None),
         ManagerModal::SandboxStatus { .. } => {
             ModalFootprint::Prompt.area(area, Some(sandbox_status_rows(area)))
@@ -347,8 +384,10 @@ fn manager_area(item: &ManagerModal, area: Rect) -> Rect {
             // one row, so counting checks would under-size the popup.
             ModalFootprint::Wide.area(area, Some(doctor_rows(area, report, *cursor)))
         }
-        ManagerModal::TaskList { .. } | ManagerModal::SubtaskList { .. } => {
-            ModalFootprint::Wide.area(area, None)
+        // The status line that follows removing the last task has its own row.
+        ManagerModal::TaskList { tasks, .. } => wide_unless_empty(area, tasks, NO_TASKS, 2),
+        ManagerModal::SubtaskList { subtasks, .. } => {
+            wide_unless_empty(area, subtasks, NO_SUBAGENTS, 1)
         }
         ManagerModal::PeerList { peers, .. } => {
             // Chrome plus one row per peer, capped so a crowded project scrolls
@@ -2042,6 +2081,28 @@ mod tests {
         // header 0 + body 1 + footer 3 + spacer 1. A short catalog no longer takes
         // the wide tier's 46 rows.
         assert_eq!(modal_area(area, &kind), Rect::new(5, 21, 110, 7));
+    }
+
+    #[test]
+    fn an_empty_list_popup_is_only_as_tall_as_its_message() {
+        use crate::tui::event::ManagerModal;
+        let area = Rect::new(0, 0, 120, 50);
+        let empty = [
+            ManagerModal::MemoryManager {
+                rows: Vec::new(),
+                cursor: 0,
+            },
+            ManagerModal::TaskList {
+                tasks: Vec::new(),
+                cursor: 0,
+            },
+        ];
+        for kind in empty.map(ModalKind::Manager) {
+            let popup = modal_area(area, &kind);
+            assert!(popup.height <= 8, "{popup:?}");
+            // The message wraps on a narrow terminal and still fits.
+            assert!(modal_area(Rect::new(0, 0, 40, 50), &kind).height > popup.height);
+        }
     }
 
     // ── Modal text selection tests ────────────────────────────────────────

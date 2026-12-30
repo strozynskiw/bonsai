@@ -14,12 +14,7 @@ pub(super) fn render_subtask_list(
     pane: SubtaskListPane,
 ) {
     if subtasks.is_empty() {
-        render_modal_notice(
-            f,
-            area,
-            PANEL_TITLE,
-            "No subagents yet. Delegated work appears here.",
-        );
+        render_modal_notice(f, area, PANEL_TITLE, NO_SUBAGENTS);
         return;
     }
     let focus_hint = footer_hint_line(subtask_hints(pane));

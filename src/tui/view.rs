@@ -227,21 +227,23 @@ fn header_chip_hint(app: &AppState, show_input: bool, width: usize) -> usize {
 }
 
 fn context_chip_label(report: &crate::agent::ContextReport, width: usize) -> String {
-    use crate::context_view::telemetry::{compact_tokens, context_percent, session_cost_label};
+    use crate::context_view::telemetry::{
+        compact_tokens, context_percent, context_share, session_cost_label,
+    };
     let used = compact_tokens(report.used_tokens());
     if report.budget_tokens == 0 {
         return format!(" ctx {used}/? ");
     }
-    let percent = context_percent(report);
+    let share = context_share(report);
     let mut label = if width >= 104 {
-        let filled = percent.min(100) / 10;
+        let filled = context_percent(report).min(100) / 10;
         format!(
-            "{}{}  ctx {percent}%",
+            "{}{}  ctx {share}",
             "█".repeat(filled),
             "░".repeat(10 - filled)
         )
     } else {
-        format!(" ctx {percent}%")
+        format!(" ctx {share}")
     };
     if width >= 72 {
         label.push_str(&format!(" {used}/{}", compact_tokens(report.budget_tokens)));

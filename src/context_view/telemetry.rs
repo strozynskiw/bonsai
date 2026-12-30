@@ -87,7 +87,7 @@ impl CostTelemetry {
     }
 
     pub(crate) fn header_label(&self, report: &ContextReport, width: usize) -> String {
-        let mut parts = vec![format!("ctx {}%", self.context_percent)];
+        let mut parts = vec![format!("ctx {}", context_share(report))];
         // Before the first provider call there is no spend to report; `cost $0 ·
         // cache n/a · ↑0 ↓0` is just noise next to the gauge.
         let has_usage = report.session_input_tokens() > 0 || report.session_completion_tokens > 0;
@@ -122,7 +122,7 @@ impl CostTelemetry {
             "ctx {}/{} ({})",
             compact_tokens(report.used_tokens()),
             compact_tokens(report.budget_tokens),
-            percent_label(self.context_percent)
+            context_share(report)
         ));
         parts.join(" · ")
     }
@@ -152,7 +152,7 @@ impl CostTelemetry {
             "ctx {}/{} ({})",
             compact_tokens(report.used_tokens()),
             compact_tokens(report.budget_tokens),
-            percent_label(self.context_percent)
+            context_share(report)
         ));
         Some(parts.join(" · "))
     }
@@ -229,10 +229,28 @@ impl CostTelemetry {
 }
 
 pub(crate) fn context_percent(report: &ContextReport) -> usize {
-    prompt_total(report)
-        .saturating_mul(100)
-        .checked_div(report.budget_tokens.max(1))
-        .unwrap_or(0)
+    window_percent(prompt_total(report), report.budget_tokens)
+}
+
+/// `tokens` as a share of the context window, to the nearest percent. Every
+/// view of the window uses this, so they never disagree about its size.
+fn window_percent(tokens: usize, window: usize) -> usize {
+    let window = window.max(1);
+    tokens.saturating_mul(100).saturating_add(window / 2) / window
+}
+
+/// [`window_percent`] as shown: `12%`, or `<1%` when it is less than one.
+pub(crate) fn window_share(tokens: usize, window: usize) -> String {
+    if tokens > 0 && tokens.saturating_mul(100) < window.max(1) {
+        "<1%".to_string()
+    } else {
+        format!("{}%", window_percent(tokens, window))
+    }
+}
+
+/// How full the context window is, as shown.
+pub(crate) fn context_share(report: &ContextReport) -> String {
+    window_share(prompt_total(report), report.budget_tokens)
 }
 
 pub(crate) fn compact_tokens(tokens: usize) -> String {
@@ -312,14 +330,14 @@ fn context_warning(percent: usize) -> Option<&'static str> {
     }
 }
 
+fn percent_label(percent: usize) -> String {
+    format!("{percent}%")
+}
+
 fn cache_label(prefix: &str, percent: Option<u64>) -> String {
     percent
         .map(|percent| format!("{prefix} {}.{}%", percent / 10, percent % 10))
         .unwrap_or_else(|| format!("{prefix} n/a"))
-}
-
-fn percent_label(percent: usize) -> String {
-    format!("{percent}%")
 }
 
 fn driver_label(driver: &ContextDriver) -> String {
@@ -992,6 +1010,21 @@ mod tests {
 
         assert_eq!(telemetry.recent_cache_percent, Some(800));
         assert!(telemetry.header_label(&report, 88).contains("cache 80.0%"));
+    }
+
+    #[test]
+    fn every_view_rounds_the_context_share_the_same_way() {
+        let mut report = report();
+        report.budget_tokens = 1_000;
+        for (used, percent, share) in [(4, 0, "<1%"), (14, 1, "1%"), (16, 2, "2%")] {
+            report.prompt_estimate_tokens = used;
+            assert_eq!(context_percent(&report), percent);
+            assert_eq!(context_share(&report), share);
+            assert_eq!(
+                crate::context_view::ContextOverview::from_report(&report).share(used),
+                share
+            );
+        }
     }
 
     #[test]

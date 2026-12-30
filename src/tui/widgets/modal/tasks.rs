@@ -10,12 +10,7 @@ pub(super) fn render_task_list(
     cursor: usize,
 ) {
     if tasks.is_empty() && app.notices.task_list_status.is_none() {
-        render_modal_notice(
-            f,
-            area,
-            "Background Tasks",
-            "No background tasks. Commands started in the background appear here.",
-        );
+        render_modal_notice(f, area, "Background Tasks", NO_TASKS);
         return;
     }
     let status = app.notices.task_list_status.clone().unwrap_or_else(|| {

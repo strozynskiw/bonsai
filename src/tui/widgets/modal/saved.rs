@@ -135,6 +135,12 @@ pub(super) fn render_plan_picker(
                 },
             );
         }
+        if plans.is_empty() {
+            return vec![Line::from(Span::styled(
+                super::common::NO_PLANS,
+                theme::dim(),
+            ))];
+        }
         let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
         let columns = plan_columns(title_rows(visible_count, filtered.len()));
         let widths = table_widths(body_area.width as usize, plans, &columns);
@@ -143,12 +149,7 @@ pub(super) fn render_plan_picker(
             lines.push(table_header(&columns, &widths));
         }
         if filtered.is_empty() {
-            let empty = if plans.is_empty() {
-                "No saved plans"
-            } else {
-                "No matching plans"
-            };
-            lines.push(Line::from(Span::styled(empty, theme::dim())));
+            lines.push(Line::from(Span::styled("No matching plans", theme::dim())));
         } else {
             let cursor = cursor.min(filtered.len().saturating_sub(1));
             lines.extend(table_body_lines(

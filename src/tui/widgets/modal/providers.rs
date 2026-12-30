@@ -1,6 +1,8 @@
 use super::common::{ModalCaches, ModalScrollView};
 use super::picker_common::*;
 use super::*;
+use unicode_width::UnicodeWidthStr;
+
 use crate::commands::inventory::{ProviderEntry, ProviderOrigin};
 use crate::tui::provider_manager::ProviderDetail;
 
@@ -53,23 +55,29 @@ pub(super) fn render_provider_manager(
         // and the list shifts only when it crosses an edge, instead of scrolling on
         // every keypress past the first page. The window spends terminal lines, so a
         // provider whose name or tag wraps cannot push the cursor below the fold.
+        let wide = body_area.width >= 84;
+        let name_width = if wide {
+            let widest = filtered
+                .iter()
+                .map(|row| provider_name(row).width())
+                .max()
+                .unwrap_or(0);
+            widest.min(usize::from(body_area.width / 2))
+        } else {
+            body_area.width.saturating_sub(33).max(12) as usize
+        };
         let lines = filtered
             .iter()
             .enumerate()
             .map(|(idx, row)| {
-                if body_area.width >= 84 {
-                    return provider_manager_line(row, idx == cursor);
-                }
-                let tag = row.status_label();
-                let name = format!(
-                    "{}{}",
-                    row.display_name,
-                    if row.current { " (current)" } else { "" }
-                );
-                let width = body_area.width.saturating_sub(33).max(12) as usize;
+                let tag = if wide {
+                    provider_tag(row)
+                } else {
+                    row.status_label()
+                };
                 row_line(
                     idx == cursor,
-                    pad_ascii(&name, width),
+                    pad_ascii(&provider_name(row), name_width),
                     Some(tag),
                     row.enabled,
                 )
@@ -85,20 +93,20 @@ pub(super) fn render_provider_manager(
     });
 }
 
-/// One provider-manager row: the display name (with a current marker) and its
-/// origin/status tag.
-fn provider_manager_line(row: &ProviderEntry, selected: bool) -> Line<'static> {
-    let mut name = row.display_name.clone();
-    if row.current {
-        name.push_str(" (current)");
+/// The display name with a current marker.
+fn provider_name(row: &ProviderEntry) -> String {
+    let marker = if row.current { " (current)" } else { "" };
+    format!("{}{marker}", row.display_name)
+}
+
+/// A row's status, and its origin when it is not one of the built-in many.
+fn provider_tag(row: &ProviderEntry) -> String {
+    let status = row.status_label();
+    match row.origin {
+        ProviderOrigin::BuiltIn => status,
+        ProviderOrigin::Custom => format!("{status}, custom"),
+        ProviderOrigin::Project => format!("{status}, project"),
     }
-    let origin = match row.origin {
-        ProviderOrigin::BuiltIn => "built-in",
-        ProviderOrigin::Custom => "custom",
-        ProviderOrigin::Project => "project",
-    };
-    let tag = format!("({origin}) {}", row.status_label());
-    row_line(selected, name, Some(tag), row.enabled)
 }
 
 /// The body region of the provider detail view (above the footer). Shared by

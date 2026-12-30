@@ -506,7 +506,11 @@ fn render_model_footer(
     } else {
         Vec::new()
     };
-    footer_lines.push(model_picker_summary_line(&summary, &price, footer_width));
+    if layout.help {
+        footer_lines.extend(model_picker_summary_rows(&summary, &price, footer_width));
+    } else {
+        footer_lines.push(model_picker_summary_line(&summary, &price, footer_width));
+    }
     footer_lines.push(hints_with_shortcut_usage(
         hints,
         selected_model,
@@ -533,7 +537,8 @@ fn model_picker_help_rows(width: u16) -> u16 {
 /// and `model_picker_rows` both pass that, so the measured popup and the drawn one
 /// agree.
 pub(super) fn model_picker_footer_rows(body_rows: u16, width: u16) -> (u16, bool) {
-    let with_help = model_picker_help_rows(width).saturating_add(2);
+    // Two summary rows and the keys.
+    let with_help = model_picker_help_rows(width).saturating_add(3);
     if body_rows >= MODEL_PICKER_HELP_MIN_BODY_ROWS {
         (with_help, true)
     } else {
@@ -832,7 +837,35 @@ fn selected_model_price_text(entry: &ModelOption) -> String {
     parts.join(" · ")
 }
 
-/// The footer's first row: the selected model's summary, then its price when the
+/// The selected model's summary and price, wrapped over the two rows a tall
+/// popup keeps for them. It is always two rows, so the panes do not move with
+/// the cursor.
+fn model_picker_summary_rows(summary: &str, price: &str, width: usize) -> Vec<Line<'static>> {
+    let summary_line = Line::from(Span::styled(summary.to_string(), theme::dim()));
+    let price_line = Line::from(Span::styled(truncate_ascii(price, width), theme::muted()));
+    let mut both = summary_line.clone();
+    if !price.is_empty() {
+        both.push_span(Span::styled(" · ", theme::muted()));
+        both.push_span(Span::styled(price.to_string(), theme::muted()));
+    }
+    let summary_fits = summary_line.width() <= width;
+    let mut rows = if both.width() > width && summary_fits {
+        // The price keeps its own row before its words split over two.
+        vec![summary_line, price_line]
+    } else {
+        let wrapped = wrap_line(&both, width);
+        if wrapped.len() <= 2 {
+            wrapped
+        } else {
+            let summary = truncate_ascii(summary, width);
+            vec![Line::from(Span::styled(summary, theme::dim())), price_line]
+        }
+    };
+    rows.resize(2, Line::default());
+    rows
+}
+
+/// The one summary row a short popup has: the selected model's summary, then its price when the
 /// row can hold both. When it cannot, the price drops rather than pushing the
 /// footer onto a third row. Both halves are clipped on purpose: this is
 /// single-row chrome, not a table cell.
@@ -1022,6 +1055,26 @@ mod tests {
     }
 
     #[test]
+    fn the_model_summary_wraps_to_its_two_rows_instead_of_losing_the_end() {
+        let text = |summary: &str, price: &str| {
+            model_picker_summary_rows(summary, price, 40)
+                .iter()
+                .map(Line::to_string)
+                .collect::<Vec<_>>()
+        };
+        let summary = "Model · 200k context · reasoning: medium";
+        let rows = text(summary, "$3 in · $15 out");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.join(" ").contains("reasoning: medium"), "{rows:?}");
+        assert!(rows[1].contains("$15 out"), "{rows:?}");
+        assert_eq!(text("Short", "").len(), 2, "the panes never move");
+
+        let long = "word ".repeat(30);
+        let rows = text(&long, "$3 in");
+        assert_eq!((rows.len(), rows[1].as_str()), (2, "$3 in"));
+    }
+
+    #[test]
     fn panes_share_one_border_row_and_the_footer_holds_price_and_hints() {
         let area = Rect::new(0, 0, 100, 30);
         let layout = model_picker_layout(area, &ModelPickerState::default());
@@ -1039,9 +1092,9 @@ mod tests {
             assert_eq!(pane.bottom(), pane_bottom, "every column ends on one row");
         }
         // The band carries the orientation line here, because 30 rows leave the panes
-        // plenty: one help row, the summary and the hint row.
+        // plenty: one help row, two summary rows and the hint row.
         assert!(layout.help, "a roomy terminal shows the orientation line");
-        assert_eq!(layout.footer.height, 3, "help, summary and hints");
+        assert_eq!(layout.footer.height, 4, "help, summary and hints");
         assert!(
             layout.footer.y >= pane_bottom,
             "the footer starts below the panes"
@@ -1090,15 +1143,15 @@ mod tests {
             help_row.contains("binds") && help_row.contains("/<key>"),
             "the first line explains the letter shortcut: {help_row:?}"
         );
-        let hint_row = row_text(buffer, area.width, layout.footer.y + 2);
+        let hint_row = row_text(buffer, area.width, layout.footer.y + 3);
         assert!(
             hint_row.contains("pane") && hint_row.contains("move"),
             "the hint row names the keys the first line leaves out: {hint_row:?}"
         );
-        let summary_row = row_text(buffer, area.width, layout.footer.y + 1);
+        let price_row = row_text(buffer, area.width, layout.footer.y + 2);
         assert!(
-            summary_row.contains("price:"),
-            "the price draws on the summary row: {summary_row:?}"
+            price_row.contains("price: unpriced"),
+            "the price stays in one piece under the summary: {price_row:?}"
         );
     }
 }

@@ -51,7 +51,7 @@ pub(super) fn render_permissions_manager(
     render_list_picker(f, area, "Permissions", &header, &footer, |body_area| {
         if filtered.is_empty() {
             let empty = if rows.is_empty() {
-                "No editable rules. Approve a command with \"always for project\", or deny with \"never\", to add one."
+                super::common::NO_PERMISSION_RULES
             } else {
                 "No matching rules"
             };

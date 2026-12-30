@@ -174,7 +174,7 @@ fn context_usage_summary_line(report: &ContextReport, width: usize) -> Line<'sta
     use crate::provider::{EstimateConfidence, TokenCounterKind};
     let budget = report.budget_tokens.max(1);
     let used = report.used_tokens();
-    let pct = used.saturating_mul(100) / budget;
+    let share = crate::context_view::telemetry::context_share(report);
     let source = match report.estimate_source {
         TokenCounterKind::Tiktoken => "tiktoken",
         TokenCounterKind::Qwen3 => "qwen3",
@@ -188,7 +188,7 @@ fn context_usage_summary_line(report: &ContextReport, width: usize) -> Line<'sta
     };
     if width < 72 {
         let compact = format!(
-            "~{} / {} tok ({pct}%) · {source}/{confidence}",
+            "~{} / {} tok ({share}) · {source}/{confidence}",
             group_thousands(used),
             group_thousands(budget)
         );
@@ -196,7 +196,7 @@ fn context_usage_summary_line(report: &ContextReport, width: usize) -> Line<'sta
     }
     Line::from(Span::styled(
         format!(
-            "~{} / {} tok ({pct}%) · est {source}/{confidence} · {} entries",
+            "~{} / {} tok ({share}) · est {source}/{confidence} · {} entries",
             group_thousands(used),
             group_thousands(budget),
             report.message_count()
@@ -415,11 +415,7 @@ fn context_ledger_layout(
             "+"
         };
         let indent = "  ".repeat(*depth);
-        let share = node
-            .tokens
-            .saturating_mul(100)
-            .checked_div(budget)
-            .unwrap_or(0);
+        let share = crate::context_view::telemetry::window_share(node.tokens, budget);
         let kind = node.kind.label();
         let inclusion = node.inclusion.label();
         let control = report.control_for(node.id.as_str());
@@ -442,7 +438,7 @@ fn context_ledger_layout(
                 format!("{:>8} tok", group_thousands(node.tokens)),
                 theme::dim(),
             ),
-            Span::styled(format!(" {:>3}%", share), theme::dim()),
+            Span::styled(format!(" {share:>4}"), theme::dim()),
             Span::styled(format!("  {kind}"), theme::muted()),
         ]));
         append_ledger_details(&mut lines, app, node, &indent);

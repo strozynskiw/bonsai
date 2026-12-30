@@ -554,7 +554,7 @@ pub(crate) fn authorize_provider_choices(
     session_store: &SessionStore,
 ) -> Vec<ProviderOption> {
     let current = session_store.current_kind_id();
-    registry
+    let mut choices: Vec<_> = registry
         .all()
         .iter()
         .map(|factory| {
@@ -569,7 +569,10 @@ pub(crate) fn authorize_provider_choices(
                 uses_endpoint_auth_form: metadata.auth_requirement.uses_endpoint_setup(),
             }
         })
-        .collect()
+        .collect();
+    // Connected providers would otherwise hide in the middle of a long list.
+    choices.sort_by_key(|provider| (!provider.authorized, !provider.current));
+    choices
 }
 
 /// Provider options for `/unauthorize` — only providers that currently hold
