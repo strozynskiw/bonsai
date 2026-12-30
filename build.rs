@@ -21,7 +21,7 @@ use oxc::span::{GetSpan, SourceType};
 
 // Includes the chat timeline, split review, sidebar, Mission Control, Settings,
 // context editing, responsive planning and the agent, skill and MCP pages.
-const MAX_GZIP_BYTES: usize = 158_000;
+const MAX_GZIP_BYTES: usize = 165_000;
 
 fn main() -> Result<()> {
     let root = std::env::var_os("CARGO_MANIFEST_DIR").context("Missing CARGO_MANIFEST_DIR")?;

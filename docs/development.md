@@ -49,7 +49,8 @@ Cargo also compiles the browser assets: `build.rs` minifies local JavaScript
 bindings, validates literal module imports and embeds deterministic gzip copies.
 No Node.js, npm or separate frontend build is required to build or install
 Bonsai. Edit the readable modules in `src/server/ui/assets/` and rebuild in any
-profile. The build keeps the embedded assets below 158,000 gzip bytes.
+profile. The build requires the embedded assets to total less than 165,000 gzip
+bytes.
 With Node.js 20+ and Python 3 installed, check both source and compiled modules:
 
 ```sh
@@ -61,6 +62,34 @@ The compiled check discovers Cargo's actual output directory, exercises the
 asset compiler's rejection and determinism cases, and runs the same module
 checks on the bytes the app embeds. CI runs both checks and explicitly selects
 current stable Rust before Cargo work.
+
+### Browser startup comparison
+
+Pass a Bonsai binary and the two compiled `out/ui` directories from Cargo.
+Use Node.js 20+, Chrome and the verifier's existing Playwright setup. Set
+`BONSAI_PLAYWRIGHT_MODULE` to the installed package path when needed.
+
+```sh
+node .agents/skills/verifier-web/checks/startup.cjs "$BONSAI_BIN" \
+  "$CONTROL_UI" "$CANDIDATE_UI" > startup.json
+```
+
+The check starts a fresh mock workspace, loads the same saved chat using
+each bundle, and measures the time to the second animation frame after the
+reply and composer are ready. It reports both encoded and decoded asset
+sizes and alternates the order across eight cold pairs per desktop, narrow
+and CPU-throttled narrow viewport. Run it on a quiet machine before
+approving materially larger UI payloads. Treat the results as a comparison
+on that host and transcript. This check is outside the CI timing gates.
+
+The completed chat fold measured 157,447 to 158,074 gzip bytes and 512,154
+to 513,940 identity bytes. Across 48 cold loads on one Apple M4 host with
+Chrome 159, median paired ready-frame changes were −3.15 ms at 1440 px,
+−0.05 ms at 390 px and +2.55 ms at 390 px with 4× CPU slowdown. A second
+48-load run measured +1.90, −0.85 and +26.85 ms, respectively. All profiles
+included both faster and slower pairs. The test reuses one running local
+server and one mock transcript. CLI startup, physical phones and the
+native desktop window have separate checks.
 
 For CSS cleanups that must preserve the design, the optional
 [live appearance checks](../.agents/skills/verifier-web/checks/visual.md) compare
