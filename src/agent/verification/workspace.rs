@@ -1417,19 +1417,29 @@ fn executable_change_stamp(metadata: &std::fs::Metadata) -> String {
 
 fn verification_command_programs(command: &str) -> BTreeSet<String> {
     let analysis = crate::tool::analyze_bash_command(command);
-    analysis
-        .permission_commands()
+    // Permission strings join the words for display. Splitting them again
+    // would fingerprint ./Program for a tool in "./Program Files/...".
+    let mut programs: BTreeSet<_> = analysis
+        .simple_commands()
         .iter()
-        .filter_map(|segment| command_program(segment))
-        .collect()
+        .filter_map(|simple| command_program(simple.arguments.iter().map(String::as_str)))
+        .collect();
+    if analysis.is_opaque() || analysis.simple_commands().is_empty() {
+        // Keep the previous best-effort coverage for unparsed shell syntax.
+        programs.extend(analysis.permission_commands().iter().filter_map(|segment| {
+            command_program(
+                segment
+                    .split_whitespace()
+                    .map(|word| word.trim_matches(['(', ')', '\'', '"']))
+                    .filter(|word| !word.is_empty()),
+            )
+        }));
+    }
+    programs
 }
 
-fn command_program(segment: &str) -> Option<String> {
-    let words = segment
-        .split_whitespace()
-        .map(|word| word.trim_matches(['(', ')', '\'', '"']))
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>();
+fn command_program<'a>(words: impl Iterator<Item = &'a str>) -> Option<String> {
+    let words = words.collect::<Vec<_>>();
     let mut index = 0;
     while words.get(index).is_some_and(|word| shell_assignment(word)) {
         index += 1;
@@ -1646,6 +1656,58 @@ mod tests {
             .status()
             .expect("run git");
         assert!(status.success());
+    }
+
+    #[test]
+    fn verification_programs_preserve_paths_with_spaces() {
+        let windows = "C:/Program Files (x86)/Tools/check.exe";
+        for command in [
+            format!(r#""{windows}" test"#),
+            format!("env -u TMP '{windows}' test"),
+            format!("env 'LABEL=two words' '{windows}' test"),
+        ] {
+            assert_eq!(
+                verification_command_programs(&command),
+                BTreeSet::from([windows.to_string()]),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            verification_command_programs(
+                r#"./verify\ suite test && printf "%s" "$('./helper tool' test)""#
+            ),
+            BTreeSet::from([
+                "./verify suite".into(),
+                "printf".into(),
+                "./helper tool".into()
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn verification_programs_track_changes_to_the_quoted_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let tool = root.join("check suite.exe");
+        let command = r#"./"check suite.exe" test"#;
+        std::fs::write(&tool, "first").unwrap();
+        let first = verification_toolchain_fingerprint(&root, &root, command)
+            .await
+            .unwrap();
+        std::fs::write(root.join("check"), "unrelated").unwrap();
+        assert_eq!(
+            first,
+            verification_toolchain_fingerprint(&root, &root, command)
+                .await
+                .unwrap()
+        );
+        std::fs::write(&tool, "second").unwrap();
+        assert_ne!(
+            first,
+            verification_toolchain_fingerprint(&root, &root, command)
+                .await
+                .unwrap()
+        );
     }
 
     #[test]
