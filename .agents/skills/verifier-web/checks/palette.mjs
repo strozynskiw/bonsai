@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { Palette, buildCommands, filterCommands, slashCommands, wireCompletions, mentionAt, fileToken, strayCommand } = await import(`${dir}/palette.js`);
+const { Palette, arrangeCommands, buildCommands, filterCommands, slashCommands, wireCompletions, mentionAt, fileToken, strayCommand } = await import(`${dir}/palette.js`);
 
 const calls = [];
 const act = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) });
@@ -32,24 +32,25 @@ for (const focused of [true, false]) {
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'find-chat', 'fork', 'rewind', 'context', 'compact', 'test', 'build', 'finish', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
+assert.deepEqual(ids(idle), ['review', 'test', 'build', 'finish', 'focus', 'find-chat', 'context', 'compact', 'plan-open', 'mode-planning', 'goal-edit', 'goal-pause', 'goal-clear', 'rewind', 'fork', 'export-markdown', 'export-json', 'new', 'home', 'plans', 'settings', 'session-1', 'session-2', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'authorize']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
 const running = buildCommands(ctx({ id: 2, running: true, readOnly: false, stopping: false, goalState: 'paused', hasChanges: false }), act);
-assert.deepEqual(ids(running).slice(0, 5), ['stop', 'focus', 'goal-edit', 'goal-resume', 'goal-clear']);
-assert.equal(running[0].detail, '⌘.');
+assert.deepEqual(ids(running).slice(0, 2), ['focus', 'stop'], 'the preselected row never stops the run');
+assert.equal(running[1].detail, '⌘.');
+assert.ok(ids(running).includes('goal-resume'));
 
 // Stopping hides stop; read-only hides every session action; no goal → "Set a goal".
 assert.ok(!ids(buildCommands(ctx({ id: 2, running: true, readOnly: false, stopping: true, goalState: null, hasChanges: false }), act)).includes('stop'));
 const ro = buildCommands(ctx({ id: 2, running: true, readOnly: true, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(ro), ['find-chat', 'rewind', 'context', 'plan-open', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
+assert.deepEqual(ids(ro), ['find-chat', 'context', 'plan-open', 'rewind', 'export-markdown', 'export-json', 'new', 'home', 'plans', 'settings', 'session-1', 'session-2', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'authorize']);
 const noGoal = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: null, hasChanges: false }), act);
 assert.equal(noGoal.find((c) => c.id === 'goal-edit').label, 'Set a goal');
 
 // One allowed level → no autonomy rows; no session → new + all sessions.
 const capped = buildCommands(ctx(null, { autonomy: { level: 'ask', levels: levels.slice(0, 1) }, mac: false }), act);
-assert.deepEqual(ids(capped), ['new', 'authorize', 'settings', 'plans', 'session-1', 'session-2']);
+assert.deepEqual(ids(capped), ['new', 'plans', 'settings', 'session-1', 'session-2', 'authorize']);
 assert.deepEqual(ids(filterCommands(capped, 'density')), ['settings']);
 assert.ok(ids(buildCommands(ctx(null, { canGoHome: true }), act)).includes('home'));
 
@@ -113,6 +114,44 @@ assert.deepEqual(calls.at(-1), ['continueInWorktree']);
 assert.ok(!ids(ro).includes('worktree-continue'));
 assert.ok(!ids(idle).includes('worktree-continue'));
 console.log('palette checks passed');
+
+// The full palette: recent commands, this chat, navigation, chats, settings.
+{
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
+  const page = { id: 'settings-Agents', group: 'Settings', label: 'Agents', run() {} };
+  const folder = { id: 'project-other', group: 'Project', label: 'other', run() {} };
+  const open = () => arrangeCommands([page, folder, ...idle], storage);
+  assert.deepEqual(ids(open()).slice(0, 4), ['review', 'test', 'build', 'finish']);
+  const groups = open().map(c => c.group).filter((group, i, all) => all.lastIndexOf(group) === i);
+  assert.deepEqual(groups.slice(-5), ['Go to', 'Project', 'Chat', 'Autonomy', 'Settings']);
+  assert.equal(open().length, idle.length + 2);
+  assert.equal(open().find(c => c.id === 'new').label, 'New chat');
+  assert.equal(filterCommands(open(), 'new chat')[0].id, 'new');
+  assert.equal(filterCommands(open(), 'new agent')[0].id, 'new', 'the old name still finds it');
+
+  const run = id => open().find(c => c.id === id).run();
+  for (const id of ['context', 'plan-open', 'home', 'new', 'home']) run(id);
+  assert.deepEqual(ids(open()).slice(0, 4), ['home', 'new', 'plan-open', 'review'], 'newest first, once each, three at most');
+  assert.equal(open()[0].group, 'Recent');
+  assert.equal(open().length, idle.length + 2, 'a recent command is not listed twice');
+  assert.deepEqual(ids(filterCommands(open(), 'go to mission')), ['home'], 'its own group still matches');
+
+  // One stray Enter must not stop, remove or approve anything.
+  const before = saved.get('bonsai.recentCommands');
+  for (const id of ['goal-clear', 'autonomy-yolo', 'session-1', 'project-other', 'compact', 'rewind']) run(id);
+  assert.equal(saved.get('bonsai.recentCommands'), before);
+  saved.set('bonsai.recentCommands', '["autonomy-yolo","goal-clear","gone","test"]');
+  assert.deepEqual(ids(open()).slice(0, 2), ['test', 'review']);
+  for (const broken of ['{', '7', 'null']) {
+    saved.set('bonsai.recentCommands', broken);
+    assert.equal(ids(open())[0], 'review');
+  }
+  const blocked = { getItem() { throw Error('blocked'); }, setItem() { throw Error('blocked'); } };
+  arrangeCommands(idle, blocked).find(c => c.id === 'home').run();
+  assert.deepEqual(calls.at(-1), ['home']);
+  console.log('palette order and recent commands ok');
+}
 
 // Export (BACKLOG #11): a read, so offered read-only too, and never
 // without an open session.

@@ -118,7 +118,7 @@ def review_chat(visible, click, project):
     source = project / "calc.py"
     original = "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n"
     source.write_text(original)
-    command(visible, "new agent")
+    command(visible, "new chat")
     visible("What should the agent work on?", focused=True)
     xdo("type", "split showcase")
     xdo("key", "ctrl+Return")
@@ -192,7 +192,7 @@ def wayland_alert(visible, mock, project, mako):
     if not alerts.queryAction().doAction(0):
         raise RuntimeError("Could not enable native notifications")
     visible("Send test alert", enabled=True)
-    command(visible, "new agent")
+    command(visible, "new chat")
     visible("What should the agent work on?", focused=True)
     # Hold the reply until Settings is in front. A foreground approval
     # intentionally generates no banner, even if a later poll sees it.

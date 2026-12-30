@@ -189,7 +189,7 @@ export class SettingsView {
       tabs.set(label, { tab, sections });
       menu.append(tab);
       choices.push([label, label]);
-      this.commands.push({id:'settings-' + label, group:'Settings', label, keywords, run:() => hooks.open(label)});
+      this.commands.push({id:'settings-' + label, group:'Settings', label, keywords, detail: label === 'Agents' ? 'helpers that chats hand work to' : '', run:() => hooks.open(label)});
     };
     add('Appearance', 'theme light dark density font text size motion',
       'M12 3a9 9 0 1 0 .1 0M12 3v18M15 5v14M18 7v10', appearance);
@@ -310,7 +310,7 @@ export class SettingsView {
     }
     const summary = approvals.find(([id]) => id === effective.autonomy)?.[2];
     const restricted = (saved.project.autonomy ?? saved.app.autonomy ?? 'ask') !== effective.autonomy;
-    const info = restricted ? 'The saved approval level is unavailable. New agents ask first.'
+    const info = restricted ? 'The saved approval level is unavailable. New chats ask first.'
       : summary ? 'Approvals in ' + name + ' · ' + summary : 'Waiting for approval levels…';
     this.grid.append(el('p', 'meta', info));
     if (focus) buttons().find(b => b.dataset.field === focus)?.focus({preventScroll:true});

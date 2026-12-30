@@ -52,33 +52,12 @@ export function buildCommands(ctx, act) {
     commands.push({ id, group, label, run, detail, keywords });
   }
 
-  if (ctx.pending != null && act.inbox) {
-    add('inbox', 'Go to', 'Open inbox', act.inbox, ctx.pending ? `${ctx.pending} waiting` : 'Requests and results', 'needs you pending requests approvals questions');
-  }
-  if (s && !s.readOnly) {
-    if (s.running && !s.stopping) add('stop', 'Run', 'Stop the run', act.stop, `${mod}.`, 'interrupt cancel halt');
-    if (s.hasChanges || s.worktree) add('review', 'Run', 'Open review', act.review, 'changed files', 'diff changes comments');
-    add('focus', 'Run', 'Write a message', act.focusMessage, `${mod}↵ sends`, 'composer focus prompt');
-    const goal = s.goalState;
-    add('goal-edit', 'Goal', goal ? 'Edit goal' : 'Set a goal', act.editGoal, goal ?? '', 'objective new');
-    if (goal === 'active') add('goal-pause', 'Goal', 'Pause goal', () => act.goal('pause'));
-    if (goal === 'paused') add('goal-resume', 'Goal', 'Resume goal', () => act.goal('resume'));
-    if (goal) add('goal-clear', 'Goal', 'Clear goal', () => act.goal('clear'), undefined, 'remove delete');
-  }
-  if (s && ctx.focused != null && act.toggleFocus) {
-    add('focus-mode', 'View', ctx.focused ? 'Exit focus mode' : 'Enter focus mode', act.toggleFocus, mod + '\\', 'layout sidebar panels');
-  }
   // Waiting for the busy checkout: move to a worktree, on the user's word only.
   if (s?.readOnly && s.canMoveToWorktree && act.continueInWorktree) {
     add('worktree-continue', 'Worktree', 'Continue in a worktree', act.continueInWorktree, 'stop waiting for the checkout', 'isolate move busy checkout parallel');
   }
-  if (s && act.find) add('find-chat', 'View', 'Find in chat', act.find, mod + 'F', 'search messages code logs');
-  if (s && !s.running && act.fork) add('fork', 'Run', 'Fork session…', act.fork, 'copy chat into a new worktree', 'branch copy history');
-  if (s && act.rewind) add('rewind', 'Run', 'Rewind to a checkpoint…', act.rewind, 'conversation, files or both', 'undo restore history recovery');
-  if (s && act.context) add('context', 'View', 'Show context', act.context, 'what the next message sends', 'ctx tokens window size pin usage');
-  if (s && !s.readOnly && !s.running && act.compact) {
-    add('compact', 'Run', 'Compact now', act.compact, 'shorten older messages', 'context ctx summarize shrink tokens');
-  }
+  // The first row is preselected, so it must be safe to run by accident.
+  if (s && !s.readOnly && (s.hasChanges || s.worktree)) add('review', 'Run', 'Open review', act.review, 'changed files', 'diff changes comments');
   if (s && !s.readOnly && !s.running && s.mode !== 'planning' && act.checks) {
     add('test', 'Run', 'Run tests', () => act.checks('test'), '/test', 'checks verify test suite');
     add('build', 'Run', 'Run build', () => act.checks('build'), '/build', 'checks verify compile');
@@ -87,11 +66,14 @@ export function buildCommands(ctx, act) {
   if (s && !s.running && act.finish) {
     add('finish', 'Run', 'Commit changes…', act.finish, '/commit', 'finish git commit branch save ship');
   }
-  // A finished worktree agent's changes: offered only once it is idle.
-  if (s && !s.readOnly && !s.running && s.worktree && act.land) {
-    add('worktree-merge', 'Worktree', 'Merge worktree into the checkout', () => act.land('merge'), 'apply its changes', 'land apply worktree changes');
-    add('worktree-keep', 'Worktree', 'Keep worktree as a branch', () => act.land('keep'), 'save as Git branch', 'land branch worktree changes');
-    add('worktree-discard', 'Worktree', 'Discard worktree', () => act.land('discard'), 'delete its changes', 'land drop delete worktree changes');
+  if (s && !s.readOnly) {
+    add('focus', 'Run', 'Write a message', act.focusMessage, `${mod}↵ sends`, 'composer focus prompt');
+    if (s.running && !s.stopping) add('stop', 'Run', 'Stop the run', act.stop, `${mod}.`, 'interrupt cancel halt');
+  }
+  if (s && act.find) add('find-chat', 'View', 'Find in chat', act.find, mod + 'F', 'search messages code logs');
+  if (s && act.context) add('context', 'View', 'Show context', act.context, 'what the next message sends', 'ctx tokens window size pin usage');
+  if (s && !s.readOnly && !s.running && act.compact) {
+    add('compact', 'Run', 'Compact now', act.compact, 'shorten older messages', 'context ctx summarize shrink tokens');
   }
   // The plan canvas (SPEC §5.4): open it any time; switching agents and
   // starting from the plan only while the session is idle and writable.
@@ -109,16 +91,42 @@ export function buildCommands(ctx, act) {
       }
     }
   }
+  if (s && !s.readOnly) {
+    const goal = s.goalState;
+    add('goal-edit', 'Goal', goal ? 'Edit goal' : 'Set a goal', act.editGoal, goal ?? '', 'objective new');
+    if (goal === 'active') add('goal-pause', 'Goal', 'Pause goal', () => act.goal('pause'));
+    if (goal === 'paused') add('goal-resume', 'Goal', 'Resume goal', () => act.goal('resume'));
+    if (goal) add('goal-clear', 'Goal', 'Clear goal', () => act.goal('clear'), undefined, 'remove delete');
+  }
+  // A finished worktree agent's changes: offered only once it is idle.
+  if (s && !s.readOnly && !s.running && s.worktree && act.land) {
+    add('worktree-merge', 'Worktree', 'Merge worktree into the checkout', () => act.land('merge'), 'apply its changes', 'land apply worktree changes');
+    add('worktree-keep', 'Worktree', 'Keep worktree as a branch', () => act.land('keep'), 'save as Git branch', 'land branch worktree changes');
+    add('worktree-discard', 'Worktree', 'Discard worktree', () => act.land('discard'), 'delete its changes', 'land drop delete worktree changes');
+  }
+  if (s && act.rewind) add('rewind', 'Run', 'Rewind to a checkpoint…', act.rewind, 'conversation, files or both', 'undo restore history recovery');
+  if (s && !s.running && act.fork) add('fork', 'Run', 'Fork session…', act.fork, 'copy chat into a new worktree', 'branch copy history');
   // Export is a read: offered for any open session, read-only included.
   if (s && act.exportSession) {
     add('export-markdown', 'Session', 'Export transcript as Markdown', () => act.exportSession('markdown'), '.md', 'download save share file md');
     add('export-json', 'Session', 'Export transcript as JSON', () => act.exportSession('json'), '.json', 'download save share file');
   }
-  add('new', 'Session', 'New agent', act.newSession, undefined, 'chat session create start spawn');
-  if (act.authorize) add('authorize', 'Settings', 'Connect a provider…', act.authorize, '/authorize', 'add new authorize credentials api key login models');
-  if (act.settings) add('settings', 'Go to', 'Settings', act.settings, 'workspace and preferences', 'shortcuts keyboard notifications appearance density trust limits versions');
-  if (act.library) add('plans', 'Go to', 'Saved plans', act.library, 'plan library', 'plans saved load snapshot');
+  if (s && ctx.focused != null && act.toggleFocus) {
+    add('focus-mode', 'View', ctx.focused ? 'Exit focus mode' : 'Enter focus mode', act.toggleFocus, mod + '\\', 'layout sidebar panels');
+  }
+  add('new', 'Go to', 'New chat', act.newSession, undefined, 'agent session create start');
+  if (ctx.pending != null && act.inbox) {
+    add('inbox', 'Go to', 'Open inbox', act.inbox, ctx.pending ? `${ctx.pending} waiting` : 'Requests and results', 'needs you pending requests approvals questions');
+  }
   if (s || ctx.canGoHome) add('home', 'Go to', 'Mission control', act.home, 'g m', 'home board agents activity running queue blockers');
+  if (act.library) add('plans', 'Go to', 'Saved plans', act.library, 'plan library', 'plans saved load snapshot');
+  if (act.settings) add('settings', 'Go to', 'Settings', act.settings, 'workspace and preferences', 'shortcuts keyboard notifications appearance density trust limits versions');
+  for (const other of ctx.sessions) {
+    const here = other.id === s?.id;
+    commands.push({ id: `session-${other.id}`, group: 'Chat', label: other.title,
+      detail: [`#${other.id}`, here ? 'current' : other.meta].filter(Boolean).join(' · '),
+      keywords: `session agent #${other.id} ${other.meta} ${other.project ?? ''}`, run: here ? act.currentSession : () => act.select(other.id) });
+  }
   if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
     for (const level of ctx.autonomy.levels) {
       const current = level.id === ctx.autonomy.level;
@@ -132,12 +140,7 @@ export function buildCommands(ctx, act) {
       });
     }
   }
-  for (const other of ctx.sessions) {
-    const here = other.id === s?.id;
-    commands.push({ id: `session-${other.id}`, group: 'Go to', label: other.title,
-      detail: [`#${other.id}`, here ? 'current' : other.meta].filter(Boolean).join(' · '),
-      keywords: `session agent chat #${other.id} ${other.meta} ${other.project ?? ''}`, run: here ? act.currentSession : () => act.select(other.id) });
-  }
+  if (act.authorize) add('authorize', 'Settings', 'Connect a provider…', act.authorize, '/authorize', 'add new authorize credentials api key login models');
   // Keep the catalog after navigation. Switching reloads an idle session.
   if (s && !s.readOnly && !s.running && ctx.models && act.model) {
     const current = ctx.models.current;
@@ -154,6 +157,33 @@ export function buildCommands(ctx, act) {
     }
   }
   return commands;
+}
+
+// Groups after the current chat's own actions, which come first.
+const LATER = ['Go to', 'Project', 'Chat', 'Autonomy', 'Settings', 'Model'];
+const RECENT = 'bonsai.recentCommands';
+// One Enter repeats the last command. Leave out what stops, removes or
+// approves work, and chats and models, which have their own recent lists.
+const REPEATABLE = /^(review|test|build|finish|focus|find-chat|context|plan-open|goal-edit|export-|focus-mode|new$|inbox|home|plans|settings|history)/;
+
+/** The full palette: recently used, this chat, navigation, chats, settings.
+ * @param {Command[]} commands @returns {Command[]} */
+export function arrangeCommands(commands, storage = globalThis.localStorage) {
+  let used = [];
+  try {
+    const saved = JSON.parse(storage.getItem(RECENT));
+    if (Array.isArray(saved)) used = saved;
+  } catch { /* nothing remembered */ }
+  const items = commands.map(command => REPEATABLE.test(command.id) ? { ...command, run: () => {
+    try { storage.setItem(RECENT, JSON.stringify([command.id, ...used.filter(id => id !== command.id)].slice(0, 9))); } catch { /* this page only */ }
+    command.run();
+  } } : command);
+  const recent = used.map(id => items.find(item => item.id === id && REPEATABLE.test(id))).filter(Boolean).slice(0, 3);
+  const rank = item => LATER.indexOf(item.group);
+  return [
+    ...recent.map(item => ({ ...item, group: 'Recent', keywords: item.group + ' ' + item.keywords })),
+    ...items.filter(item => !recent.includes(item)).sort((a, b) => rank(a) - rank(b)),
+  ];
 }
 
 /**

@@ -345,7 +345,7 @@ export class MissionView {
 
   #build() {
     const form = el('form', 'spawn');
-    form.setAttribute('aria-label', 'New agent');
+    form.setAttribute('aria-label', 'New chat');
 
     const text = /** @type {HTMLTextAreaElement} */ (el('textarea'));
     text.id = 'spawn-text';
@@ -369,9 +369,9 @@ export class MissionView {
     const model = el('button', 'spawn-model');
     model.hidden = true;
     const autonomy = el('select', 'spawn-autonomy');
-    autonomy.setAttribute('aria-label','New agent autonomy');
+    autonomy.setAttribute('aria-label','New chat autonomy');
     autonomy.disabled = true;
-    autonomy.title = 'Approval level for this agent only';
+    autonomy.title = 'Approval level for this chat only';
     const note = el('span', 'meta spawn-note');
     const error = liveRegion('alert', 'span', 'spawn-error');
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));

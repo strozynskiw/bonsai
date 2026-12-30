@@ -113,7 +113,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       if (project.current || project.loading) continue;
       for (const agent of project.agents ?? []) {
         items.push({
-          id: 'peer-' + project.label + '-' + agent.id, sessionId: agent.id, group: 'Agent',
+          id: 'peer-' + project.label + '-' + agent.id, sessionId: agent.id, group: 'Chat',
           label: agent.title?.trim() || 'Session ' + agent.id,
           detail: project.name + ' · #' + agent.id,
           keywords: ['session chat', project.name, agent.model, agent.pending_interactions ? 'waiting' :
@@ -409,7 +409,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       }
       const actions = node('div', 'project-row');
       actions.append(header);
-      for (const [action, icon, title] of [['history', '⋯', 'Manage history'], ['new', '+', 'New agent']]) {
+      for (const [action, icon, title] of [['history', '⋯', 'Manage history'], ['new', '+', 'New chat']]) {
         const control = button('icon-button', icon, () => switchTo(p, action));
         control.dataset.key = p.label + ':' + action;
         control.disabled = p.loading || (action === 'history' && !p.agents?.length);

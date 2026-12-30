@@ -21,6 +21,13 @@ in one and type a draft in the other. Open **Inbox** from the top bar.
 Check that the request is there, then press **Esc**. Your draft and
 scroll position should be just as you left them.
 
+## Repeat a command in the browser (next release)
+
+Open a chat in the browser or desktop app and press ⌘K or Ctrl+K. Actions
+for this chat come first, then navigation, chats and settings. Run
+**Show context**, then open the palette again. It should be at the top
+under **Recent**, ready for Enter.
+
 ## Find the stop key (next release)
 
 Press Esc while Bonsai is working with an empty draft and no queued

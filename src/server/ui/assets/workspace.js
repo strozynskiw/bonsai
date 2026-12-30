@@ -6,7 +6,7 @@ import { createInbox } from './triage.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
 import { browseModels, sessionSelection } from './models.js';
-import { Palette, buildCommands, wireCompletions } from './palette.js';
+import { Palette, arrangeCommands, buildCommands, wireCompletions } from './palette.js';
 import { createPanels, wireDivider } from './panels.js';
 import { collectChanges } from './review.js';
 import { planIsEmpty, saveState, planSaveError } from './plan.js';
@@ -867,20 +867,21 @@ export function createWorkspace({ state, dom, $ }) {
     if (!state.api) return;
     panels.close(false);
     const shortcuts = [];
-    if (state.sessions.length) shortcuts.push({id:'history', group:'Go to', label:'Manage history', keywords:'delete remove project agent sessions', run:manageHistory});
     const project = projects?.name || state.about?.workspace?.name;
     if (project) shortcuts.push({id:'project', group:'Project', label:project, keywords:'current folder', run:() => goHome()});
     shortcuts.push(...settingsView.commands);
     if (!state.settings && !state.library && chat.recoverable()) {
       shortcuts.push({id:'recover', group:'Run', label:'Continue last request', keywords:'retry resume interrupted failed', run:chat.recover});
     }
-    palette.open([...shortcuts, ...commands(), ...projects?.commands?.(true) ?? []]);
+    shortcuts.push(...commands());
+    if (state.sessions.length) shortcuts.push({id:'history', group:'Go to', label:'Manage history', keywords:'delete remove project agent sessions', run:manageHistory});
+    palette.open(arrangeCommands([...shortcuts, ...projects?.commands?.(true) ?? []]));
   }
 
   function wire() {
     wireDivider(dom.shell, dom.divider);
     wireCompletions(dom.message, $('slash'), {
-      commands, open: (items, scope) => scope === 'Switch model' ? pickModel(false) : palette.open(items, scope),
+      commands, open: (items, scope) => scope === 'Switch model' ? pickModel(false) : scope ? palette.open(items, scope) : openPalette(),
       generation: () => state.selectGeneration,
       search: (query, signal) => state.api.mentions(state.session.id, query, signal),
     });

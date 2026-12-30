@@ -157,7 +157,13 @@ appears under the chat, and selecting it opens the chat there.
 includes saved history. Press ↑ or ↓ to move between matching chats
 across projects, then Enter to open one. Use Tab to reach project actions.
 Press **Esc** to clear a query or return to chats. The command palette
-(**⌘K** or **Ctrl+K**) also switches projects.
+(**⌘K** or **Ctrl+K**) also switches projects. It lists your last three
+commands, then actions for the current chat, navigation, chats and settings.
+Commands that stop or remove work, or change approvals, stay out of the
+recent list.
+
+A **chat** is your conversation with Bonsai. An **agent** in **Settings →
+Agents** is a helper that a chat can hand work to.
 
 Open **⋯** at the bottom of the sidebar for **Saved plans** and
 **Manage history**. You can also use **⋯** beside a folder in the switcher

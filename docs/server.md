@@ -31,7 +31,7 @@ local approval in Desktop or the TUI. API authentication grants no repository
 trust. Server autonomy starts at Ask. A workspace-wide
 `control` token may select a level up to the one the operator saved in bonsai
 (`/mode` in the TUI), never above it. Browser agents have independent, durable
-policies, defaulting to Ask in the New agent form. A session-scoped token can
+policies, defaulting to Ask in the New chat form. A session-scoped token can
 read that session's policy and change it while loaded, without changing any
 other agent. Lowering the operator ceiling clamps loaded policies; an explicit
 policy lowered this way remains lowered after reload. The legacy `/autonomy`
@@ -100,7 +100,7 @@ fallback and 406 when neither representation is acceptable. GET and HEAD share
 the selected representation's headers and strong ETag; conditional requests can
 return 304. `Vary: Accept-Encoding` keeps identity and gzip caches separate.
 Only static UI responses use this path; API responses and event streams are
-unchanged. The build rejects an embedded gzip total of 157,500 bytes or more.
+unchanged. The build rejects an embedded gzip total of 158,000 bytes or more.
 
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need

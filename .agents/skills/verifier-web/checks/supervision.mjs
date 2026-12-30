@@ -42,7 +42,7 @@ assert.equal(activityText({progress_done:1,progress_total:3}), '1/3 · Working')
 const calling = open => activityText({}, {pending:[], status:'Calling model', open});
 assert.deepEqual([[], [{kind:'reasoning'}], [{kind:'assistant'}]].map(calling), ['Calling model', 'Thinking', 'Writing']);
 assert.equal(activityText({}, {pending:[],todos:[{content:'Index',status:'completed'},{content:'Test',status:'in_progress'}]}), '1/2 · Test');
-const peer = {id:'peer-project-7', sessionId:7, group:'Agent', label:'Build', keywords:'Peach'};
+const peer = {id:'peer-project-7', sessionId:7, group:'Chat', label:'Build', keywords:'Peach'};
 assert.deepEqual(filterCommands([peer], 'peach #7'), [peer]);
 assert.deepEqual(filterCommands([peer], '#71'), []);
 
