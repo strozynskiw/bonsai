@@ -560,6 +560,10 @@ Run the checks for your own change and report any cross-repository checks still 
                             | "apply_patch"
                     )
                 }));
+                if task.spec.is_batch_writer() {
+                    super::catalog::PACKAGE_WRITER_INSTRUCTIONS
+                        .clone_into(&mut task.spec.instructions);
+                }
                 task.spec.instructions.push_str(
                     " In this package checkout use only the supplied file tools. Shell and Git \
 are unavailable. Report outstanding checks instead of attempting to run them.",
