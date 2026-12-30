@@ -1972,6 +1972,54 @@ async fn worker_edit_receipt_keeps_exact_positions_and_original_evidence() {
 }
 
 #[tokio::test]
+async fn worker_edit_receipt_keeps_context_when_appending_tests_to_a_whole_file() {
+    let fixture = TestFixture::new();
+    let old = "from report import total\n\n\ndef test_empty():\n    assert total([]) == 0\n";
+    let new = format!("{old}\ndef test_refund():\n    assert total([10, -3]) == 7\n");
+    let path = fixture.create_file("test_report.py", old);
+    fixture
+        .read_tracker
+        .mark_read(&path.canonicalize().unwrap())
+        .await;
+    let edit =
+        crate::tool::EditTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+    let args = serde_json::json!({"path":"test_report.py", "old_string":old, "new_string":new});
+    let call = test_tool_call("append", "edit", &args.to_string());
+    let output = edit.execute(args).await.unwrap();
+    let full = output.rendered_summary();
+    let mut agent = review_agent(&fixture, String::new());
+    agent.set_execution_lane(crate::agent::ExecutionLane::subagent("worker"));
+    agent.push_message(assistant_tool_call_message(
+        "append",
+        "edit",
+        &call.arguments,
+    ));
+    agent.push_message(tool_result_message("append", full));
+    agent.tool_context_details.insert(
+        call.id.clone(),
+        crate::agent::output::tool_context_detail(&call, &output),
+    );
+    let wire = agent.outgoing_messages_for(agent.context_messages());
+    let receipt = crate::agent::message_content_string(wire.last().unwrap());
+    assert!(receipt.ends_with(
+        "  4: def test_empty():\n  5:     assert total([]) == 0\n  6-8: same numbered lines in new_string"
+    ));
+    assert_eq!(tool_message_text(&agent, "append"), full);
+    assert!(full.contains("  8:     assert total([10, -3]) == 7"));
+
+    for changed in [
+        full.replace("  4:", "  3:"),
+        full.replace("test_empty", "other"),
+        full.replace("10, -3", "10, -4"),
+        format!("{full}\n  … (excerpt truncated; read the file for the full view)"),
+    ] {
+        assert!(
+            crate::tool::EditTool::repeated_excerpt_receipt(&changed, &call.arguments).is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn worker_edit_receipt_requires_complete_matching_lines_on_the_wire() {
     let fixture = TestFixture::new();
     let new = "def total(rows):\n    return sum(row.minutes for row in rows)";

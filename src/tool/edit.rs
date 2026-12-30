@@ -454,7 +454,7 @@ impl EditTool {
         {
             return None;
         }
-        matching_line_receipt(summary, new)
+        matching_line_receipt(summary, old, new)
     }
 }
 #[async_trait]
@@ -761,11 +761,11 @@ fn post_edit_excerpt(diff: &crate::diff::FileDiff) -> Option<String> {
 
 /// A single, intact run of numbered lines is required. Hunk boundaries,
 /// truncation notices, line omissions and incomplete matches keep the excerpt.
-fn matching_line_receipt(summary: &str, replacement: &str) -> Option<String> {
+fn matching_line_receipt(summary: &str, old: &str, replacement: &str) -> Option<String> {
     let (_, body) = summary.split_once(POST_EDIT_EXCERPT_HEADING)?;
     let body = body.strip_prefix('\n')?;
     if body.len() > POST_EDIT_EXCERPT_MAX_BYTES
-        || replacement.len() > body.len()
+        || replacement.len() > POST_EDIT_EXCERPT_MAX_BYTES
         || replacement.contains('\r')
         || body.contains("[REDACTED")
     {
@@ -773,7 +773,7 @@ fn matching_line_receipt(summary: &str, replacement: &str) -> Option<String> {
     }
     let wanted = replacement.lines().collect::<Vec<_>>();
     let mut rows = body.split('\n').collect::<Vec<_>>();
-    if wanted.len() < 2 || rows.len() > POST_EDIT_EXCERPT_MAX_LINES {
+    if rows.len() > POST_EDIT_EXCERPT_MAX_LINES {
         return None;
     }
 
@@ -789,6 +789,24 @@ fn matching_line_receipt(summary: &str, replacement: &str) -> Option<String> {
     for (offset, row) in rows.iter().enumerate() {
         contents.push(row.strip_prefix(&format!("  {}: ", first + offset))?);
     }
+    // Appending tests by replacing a whole file leaves only the last hunk
+    // in the excerpt. Require its exact numbered suffix, including context,
+    // then shorten only the newly appended lines.
+    let append = wanted.len() > contents.len();
+    let wanted = if append {
+        if !old.ends_with('\n')
+            || !replacement.starts_with(old)
+            || wanted.get(first.checked_sub(1)?..)? != contents
+        {
+            return None;
+        }
+        wanted.get(old.lines().count()..)?
+    } else {
+        &wanted[..]
+    };
+    if wanted.len() < 2 {
+        return None;
+    }
     let mut matches = contents
         .windows(wanted.len())
         .enumerate()
@@ -800,7 +818,11 @@ fn matching_line_receipt(summary: &str, replacement: &str) -> Option<String> {
 
     let start = first + index;
     let end = start + wanted.len() - 1;
-    let receipt = format!("  {start}-{end}: excerpt repeats new_string lines");
+    let receipt = if append {
+        format!("  {start}-{end}: same numbered lines in new_string")
+    } else {
+        format!("  {start}-{end}: excerpt repeats new_string lines")
+    };
     rows.splice(index..index + wanted.len(), [receipt.as_str()]);
     let mut result = summary.strip_suffix(body)?.to_owned();
     result.push_str(&rows.join("\n"));
