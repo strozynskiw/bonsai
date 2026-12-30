@@ -56,7 +56,8 @@ globalThis.document = { body: new Element(), createElement: () => new Element(),
 const notifications = { supported: true, enabled: false, kinds: { done: false } };
 let attempts = 0, accept, fail;
 const update = () => settings.render({ notifications });
-const settings = new SettingsView(new Element(), {
+const root = new Element();
+const settings = new SettingsView(root, {
   home() {}, refresh() {}, changed: update,
   setNotificationKind(id, value) { notifications.kinds[id] = value; },
   testAlert() {
@@ -106,13 +107,24 @@ assert.doesNotMatch(settings.notice.textContent, /Test sent/);
 console.log('Notification test, feedback and retry checks passed');
 
 // The browser displays the saved decision but cannot request or grant trust.
-for (const trust of ['restricted', 'trusted']) {
+const { finishError } = await import(`${dir}/finish.js`);
+const { libraryError } = await import(`${dir}/library.js`);
+const denied = finishError({ code: 'workspace_untrusted' });
+assert.match(denied, /bonsai trust/);
+assert.match(denied, /terminal/i);
+assert.match(denied, /project folder/i);
+assert.ok(libraryError({ code: 'project_not_trusted' }).includes(denied));
+settings.show('Project');
+const find = (node, kind) => node.className === kind ? node : node.children?.map(child => find(child, kind)).find(Boolean);
+assert.equal(find(root, 'settings-section-head').children[0].textContent, 'Project');
+for (const trust of ['restricted', 'trusted', null]) {
   const workspace = { name: 'project', path: '/tmp/project', session_count: 0, trust };
   settings.render({ about: { workspace, limits: {} }, notifications });
   const [heading, ...fields] = settings.workspace.children;
   assert.equal(heading.children[1].textContent, trustLabel(trust));
   assert.ok(fields.every(field => field.type !== 'button'));
-  assert.ok(fields.some(field => field.textContent?.includes(trust === 'trusted' ? 'Bonsai Desktop' : 'bonsai trust')));
+  assert.ok(fields.every(field => !field.textContent?.includes('Desktop')));
+  assert.equal(fields.some(field => field.textContent === denied), trust !== 'trusted');
 }
 
 const {localDefaults, agentDefaults, approvalChoices, modelName} = await import(`${dir}/defaults.js`);

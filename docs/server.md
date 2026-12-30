@@ -106,11 +106,12 @@ The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
 `--allow-origin`.
 
-Browser Settings displays workspace trust and agent limits as read-only.
-Change trust locally in [Desktop](desktop.md#workspace-trust) or the TUI.
-For a restricted folder, run `bonsai trust` in a terminal in that folder.
-Check the path before confirming. Reopen the commit preview in the same
-browser chat to use the saved decision.
+**Settings → Project** shows the project folder, trust and agent limits.
+Signing in to the browser does not grant trust. For a restricted project,
+open a terminal in that folder on the computer running Bonsai and run
+`bonsai trust`. Check the path before confirming, then retry the action in
+the same browser chat. In [Desktop](desktop.md#workspace-trust), open
+**Settings → Project → Manage workspace trust…** instead.
 To change the agent limit, restart the server with `--agents`.
 Notification event choices (approval, question, done, failed) and appearance are saved in browser storage. **New chats** stores
 new-chat defaults for this browser origin and overrides by workspace path.

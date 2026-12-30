@@ -1,13 +1,13 @@
 // Settings pages for what a project can use: agents, skills and MCP servers.
 // The server owns the files; every change answers with the refreshed list.
-import { button, el, leaveGuard, segments, liveRegion, plural } from './dom.js';
+import { TRUST_HINT, button, el, leaveGuard, segments, liveRegion, plural } from './dom.js';
 import { modelLabel } from './mission.js';
 import { effortLabel } from './models.js';
 
 const WHY = {
   scope_denied: 'Open this page in the app or with the link from bonsai web.',
   unauthorized: 'Your connection expired. Reload the page.',
-  project_not_trusted: 'This project is not trusted. Use All projects instead.',
+  project_not_trusted: 'Project not trusted. ' + TRUST_HINT,
   library_name_taken: 'That name is already used. Choose another one.',
   library_not_saved: 'Could not save. Check that the settings folder can be written.',
   agent_not_found: 'This agent no longer exists.',
@@ -148,7 +148,7 @@ class LibraryPage {
     const focused = this.list.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
     const nodes = [];
     if (!this.data.trusted) {
-      nodes.push(el('p', 'warn-note', `${this.project} is not trusted, so what it brings itself is not used or shown here.`));
+      nodes.push(el('p', 'warn-note', `${this.project} is restricted. Its settings are inactive. ${TRUST_HINT}`));
     }
     const rows = this.rows(this.data);
     for (const origin of ['project', 'global', 'env', 'builtin']) {

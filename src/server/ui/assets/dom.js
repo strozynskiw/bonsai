@@ -1,5 +1,9 @@
-// Only the local operator can grant trust. The browser retries the same action.
-export const TRUST_HINT = 'Run bonsai trust in this folder, then retry.';
+import { desktop } from './notify.js';
+
+// Signing in never grants trust. Direct the operator to the local decision.
+export const TRUST_HINT = desktop?.reviewTrust
+  ? 'Open Settings → Project → Manage workspace trust…'
+  : 'In the project folder, run bonsai trust in a terminal, then retry.';
 
 export function plural(n, noun) {
   return n + ' ' + (n === 1 ? noun : noun.replace(/y$/, 'ie') + 's');

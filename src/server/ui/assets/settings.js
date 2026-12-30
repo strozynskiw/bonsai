@@ -21,7 +21,7 @@ export function trustLabel(trust) {
 export function settingsError(code) {
   if (code === 'scope_denied') return 'Use a workspace-wide read token.';
   if (code === 'unauthorized') return 'Connection expired. Reload.';
-  return 'Could not load workspace details. Try Refresh.';
+  return 'Could not load project details. Try Refresh.';
 }
 
 function section(title, description) {
@@ -73,7 +73,7 @@ export class SettingsView {
     const back = button('← Back', hooks.home, 'link-button settings-back');
     this.status = liveRegion('status', 'p', 'meta settings-status');
     this.error = liveRegion('alert', 'p', 'error');
-    const workspace = section('Workspace', 'Connected project and trust');
+    const workspace = section('Project', 'Trust and limits');
     const providers = section('Providers', 'Available connections');
     providers.body.append(button('+ Connect provider', () => hooks.authorize(), 'button primary'), el('p', 'meta', 'Use an API key, your Codex CLI login or a custom endpoint.'));
     const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'While this tab is hidden');
@@ -338,7 +338,7 @@ export class SettingsView {
   render({ about, loading, error, notifications, density, theme, size, motion, saved, models, autonomy }) {
     if (saved) this.#agents(saved, models, autonomy, about?.workspace);
     this.refresh.disabled = loading;
-    this.status.textContent = loading ? 'Reading workspace details…' : '';
+    this.status.textContent = loading ? 'Reading project details…' : '';
     this.error.textContent = error ? settingsError(error) : '';
     const key = JSON.stringify(about);
     if (key !== this.summaryKey) {
@@ -357,8 +357,8 @@ export class SettingsView {
             try { await desktop.reviewTrust(); }
             catch { this.error.textContent = 'Could not open workspace trust. Reopen this folder.'; }
           }));
-        } else {
-          this.workspace.append(el('p', 'meta', w.trust === 'trusted' ? 'Manage trust in Bonsai Desktop.' : TRUST_HINT));
+        } else if (w.trust !== 'trusted') {
+          this.workspace.append(el('p', 'meta', TRUST_HINT));
         }
         this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]), button("What's new", async () => {
           try { await this.hooks.whatsNew(); }
