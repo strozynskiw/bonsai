@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 mkdir -p "$work"/{bin,scripts,e2e/{tests,cases}}
 mkdir "$work/e2e/probe"
-cp e2e/cases/22_compound_permissions.sh "$work/e2e/probe/"
+cp e2e/cases/{22_compound_permissions,54_prompt_while_typing}.sh "$work/e2e/probe/"
 cp e2e/{run,lock,verifier,lib}.sh "$work/e2e/"
 cp scripts/quick-test.sh "$work/scripts/"
 cd "$work"
@@ -218,4 +218,64 @@ if [[ -f killed-early || -e shard.verifier-retention-lock || -e "$(cat launch-lo
   echo "case cleaned up before verifier shutdown released its locks" >&2
   exit 1
 fi
+# Exercise the typing case without a provider, wall-clock delays or tmux.
+# No later key, especially /quit, belongs in an unconfirmed pane.
+cat >> e2e/lib.sh <<'DRIVER'
+e2e_begin() {
+  E2E_NAME="$1"
+  E2E_HOME="$work/typing-$probe"
+  E2E_EVIDENCE="$E2E_HOME"
+  mkdir "$E2E_HOME"
+  echo mock > "$E2E_HOME/provider-url"
+  echo first > "$E2E_HOME/provider-requests.jsonl"
+  if [[ "$probe" == answered ]]; then echo second >> "$E2E_HOME/provider-requests.jsonl"; fi
+}
+python3() { :; }
+sleep() { :; }
+tui_start() { phase=start draft='' E2E_ASSERT_TRIES=2; }
+tui_text() {
+  [[ "$probe" == model ]] || echo "● Coding · mock-model · ask"
+  case "$phase:$probe" in
+    first:missing|second:missing-second|done:missing-result) ;;
+    first:*) echo "Allow this command to run? echo COMPOUND_ALLOW_APPROVED" ;;
+    second:marker) echo "TYPING_MARKER" ;;
+    second:*) echo "Allow this command to run? TYPING_MARKER" ;;
+    done:*) echo "COMPOUND_ALLOW_DENIED" ;;
+  esac
+  if [[ "$phase:$probe" == done:lost ]]; then return 0; fi
+  echo "│  > ${draft:-Ask the agent to inspect, edit, test, or explain...} │"
+}
+tx() {
+  [[ "$1" != has-session ]] || return 1
+  [[ "$1" == send-keys ]] || exit 1
+  case "$4" in
+    -l) draft+="$6"; return ;;
+    /model*) phase=model ;;
+    /autonomy*) phase=ask ;;
+    Run*) phase=first ;;
+    d) if [[ "$phase" == first ]]; then phase=second; else phase=done; fi ;;
+    C-u) phase=clear; if [[ "$probe" != uncleared ]]; then draft=; fi ;;
+    /quit) phase=quit ;;
+    *) exit 1 ;;
+  esac
+  echo "$phase" >> "$E2E_HOME/keys"
+}
+DRIVER
+for probe in missing answered missing-second marker missing-result lost uncleared model success; do
+  status=0
+  probe="$probe" E2E_SETTLE_TRIES=0 bash e2e/probe/54_prompt_while_typing.sh >typing.log || status=$?
+  expected=1
+  case "$probe" in
+    model) keys=model ;;
+    missing|answered) keys="model ask first" ;;
+    missing-second|marker) keys="model ask first second" ;;
+    missing-result|lost) keys="model ask first second done" ;;
+    uncleared) keys="model ask first second done clear" ;;
+    success) keys="model ask first second done clear quit"; expected=0 ;;
+  esac
+  if [[ "$status" != "$expected" || "$(paste -s -d ' ' "typing-$probe/keys")" != "$keys" ]]; then
+    cat typing.log "typing-$probe/keys"
+    exit 1
+  fi
+done
 echo "PASS: suite runner"
