@@ -274,20 +274,109 @@ impl Server {
     }
 
     async fn stop(&mut self) -> Result<()> {
-        let pid = self.child.id().context("server PID")?;
-        nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(pid as i32),
-            nix::sys::signal::Signal::SIGINT,
-        )?;
-        anyhow::ensure!(
-            tokio::time::timeout(Duration::from_secs(35), self.child.wait())
-                .await??
-                .success(),
-            "server shutdown failed"
-        );
-        Ok(())
+        stop_server(&mut self.child, nix::sys::signal::Signal::SIGINT).await
     }
 }
+
+async fn stop_server(child: &mut Child, signal: nix::sys::signal::Signal) -> Result<()> {
+    let pid = child.id().context("server PID")?;
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), signal)?;
+    anyhow::ensure!(
+        tokio::time::timeout(Duration::from_secs(35), child.wait())
+            .await??
+            .success(),
+        "server shutdown failed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_token_cleanup_requires_an_expired_owned_file_or_shutdown() -> Result<()> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    // Keep this test independent of the bearer value. A response proves that
+    // startup reached the listener before we interrupt the child.
+    async fn start(home: &Path, root: &Path) -> Result<(Child, PathBuf)> {
+        let mut child = command(home, root, "http://127.0.0.1:9")
+            .arg("serve")
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut lines = BufReader::new(child.stderr.take().context("stderr")?).lines();
+        let (origin, path) = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(line) = lines.next_line().await? {
+                if let Some(line) = line.strip_prefix("Experimental server ") {
+                    let (origin, rest) = line.split_once("; token ").context("origin")?;
+                    let (_, path) = rest.split_once(" in ").context("startup file")?;
+                    return Ok::<_, anyhow::Error>((origin.to_owned(), PathBuf::from(path)));
+                }
+            }
+            anyhow::bail!("no startup announcement")
+        })
+        .await??;
+        tokio::spawn(async move { while lines.next_line().await.ok().flatten().is_some() {} });
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()?
+            .head(origin)
+            .send()
+            .await?;
+        Ok((child, path))
+    }
+
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let state = home.path().join("state");
+    let (mut child, startup) = start(home.path(), root.path()).await?;
+    assert!(startup.is_file());
+    stop_server(&mut child, nix::sys::signal::Signal::SIGINT).await?;
+    assert!(!startup.try_exists()?);
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(state.join("bonsai.db")),
+    )
+    .await?;
+    let revoked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM server_tokens WHERE revoked=1")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(revoked, 1);
+
+    let (mut child, startup) = start(home.path(), root.path()).await?;
+    stop_server(&mut child, nix::sys::signal::Signal::SIGTERM).await?;
+    assert!(!startup.try_exists()?);
+
+    let (mut child, orphan) = start(home.path(), root.path()).await?;
+    child.kill().await?;
+    let (mut child, replaced) = start(home.path(), root.path()).await?;
+    assert!(orphan.is_file(), "not yet expired");
+    child.kill().await?;
+    std::fs::rename(&replaced, state.join("moved"))?;
+    std::fs::write(&replaced, [0; 43])?;
+    let minted = state.join(format!("server-token-web-{}", "z".repeat(43)));
+    let status = command(home.path(), root.path(), "http://127.0.0.1:9")
+        .args(["serve", "token", "mint", "--output"])
+        .arg(&minted)
+        .stdout(Stdio::null())
+        .status()
+        .await?;
+    assert!(status.success());
+    sqlx::query("UPDATE server_tokens SET expires_at_ms=0")
+        .execute(&mut db)
+        .await?;
+
+    let (mut child, startup) = start(home.path(), root.path()).await?;
+    assert!(!orphan.try_exists()?, "expired crash file");
+    assert!(replaced.is_file() && minted.is_file());
+    std::fs::rename(&startup, state.join("displaced"))?;
+    std::os::unix::fs::symlink(&minted, &startup)?;
+    stop_server(&mut child, nix::sys::signal::Signal::SIGINT).await?;
+    assert!(startup.is_symlink() && minted.is_file());
+    let revoked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM server_tokens WHERE revoked=1")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(revoked, 4, "three normal stops and the expired crash");
+    Ok(())
+}
+
 /// Over SSH there is no browser to open, so the terminal shows the link.
 #[cfg(unix)]
 #[tokio::test]

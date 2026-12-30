@@ -96,8 +96,32 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
             "Warning: remote server exposes sensitive session data; TLS and scoped authentication are required"
         );
     }
-    let (launch, startup_token) = launch_browser_ui(&storage, root, &config, address).await?;
-    let renewal = tokio::spawn(keep_signed_in(storage.clone(), startup_token));
+    // Register before publishing the startup file so an immediate stop
+    // also runs the drain and revokes the grant.
+    #[cfg(unix)]
+    let (mut interrupt, mut terminate) = {
+        use tokio::signal::unix::{SignalKind, signal};
+        (
+            signal(SignalKind::interrupt())?,
+            signal(SignalKind::terminate())?,
+        )
+    };
+    let epoch = super::auth::random_id()?;
+    let artifacts = super::artifacts::Artifacts::new(storage.home_dir())?;
+    #[cfg(unix)]
+    if let Err(error) = super::auth::clean_expired_startups(&storage, root).await {
+        tracing::warn!(%error, "Could not clean up expired startup tokens");
+    }
+    let (startup, secret) =
+        super::auth::StartupToken::issue(&storage, root, STARTUP_TOKEN_TTL).await?;
+    let launch = match launch_browser_ui(&startup, secret, &config, address) {
+        Ok(launch) => launch,
+        Err(error) => {
+            startup.retire(&storage).await?;
+            return Err(error);
+        }
+    };
+    let renewal = tokio::spawn(keep_signed_in(storage.clone(), startup.id.clone()));
     let cleanup = tokio::spawn(clean_up_daily(storage.clone()));
     let api = Api::new(ApiState {
         mentions: Default::default(),
@@ -107,12 +131,12 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         selection,
         config: config.clone(),
         host: address.to_string(),
-        epoch: super::auth::random_id()?,
+        epoch,
         mutations: pool.commands.clone(),
         streams: Arc::new(tokio::sync::Semaphore::new(8)),
         requests: Arc::new(tokio::sync::Semaphore::new(32)),
         rate: std::sync::Mutex::new((std::time::Instant::now(), 0)),
-        artifacts: super::artifacts::Artifacts::new(storage.home_dir())?,
+        artifacts,
         launch,
         autonomy,
         models,
@@ -123,31 +147,46 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     let shutdown = handle.clone();
     let shutting_down = pool.clone();
     let signal = tokio::spawn(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = interrupt.recv() => {},
+            _ = terminate.recv() => {},
+        }
+        #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
         shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
         shutting_down.shutdown(Duration::from_secs(30)).await
     });
     let router = api.router();
-    let result = if let (Some(cert), Some(key)) = (config.cert, config.key) {
-        let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
-        axum_server::from_tcp_rustls(listener, tls)?
-            .handle(handle)
-            .serve(router.into_make_service())
-            .await
-    } else {
-        axum_server::from_tcp(listener)?
-            .handle(handle)
-            .serve(router.into_make_service())
-            .await
-    };
+    let result = async {
+        if let (Some(cert), Some(key)) = (config.cert, config.key) {
+            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
+            axum_server::from_tcp_rustls(listener, tls)?
+                .handle(handle)
+                .serve(router.into_make_service())
+                .await
+        } else {
+            axum_server::from_tcp(listener)?
+                .handle(handle)
+                .serve(router.into_make_service())
+                .await
+        }
+        .context("Server listener failed")
+    }
+    .await;
     renewal.abort();
+    let _ = renewal.await;
     cleanup.abort();
     let drained = if signal.is_finished() {
-        signal.await.context("Shutdown supervisor failed")?
+        signal
+            .await
+            .context("Shutdown supervisor failed")
+            .and_then(|result| result)
     } else {
         signal.abort();
         pool.shutdown(Duration::from_secs(30)).await
     };
+    let retired = startup.retire(&storage).await;
     // A failed drain keeps the workspace lock alongside the sessions until
     // process exit; do not expose a false successful shutdown or unlock early.
     if let Err(error) = drained {
@@ -155,43 +194,29 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         return Err(error);
     }
     drop(owner);
-    result.context("Server listener failed")
+    result?;
+    retired
 }
-async fn launch_browser_ui(
-    storage: &Storage,
-    root: &Path,
+fn launch_browser_ui(
+    startup: &super::auth::StartupToken,
+    secret: String,
     config: &Config,
     address: std::net::SocketAddr,
-) -> Result<(super::ui::launch::LaunchCodes, String)> {
+) -> Result<super::ui::launch::LaunchCodes> {
     let scheme = if config.cert.is_some() {
         "https"
     } else {
         "http"
     };
-    let token_path = storage
-        .home_dir()
-        .join(format!("server-token-{}", super::auth::random_id()?));
-    let id = super::auth::mint(
-        storage,
-        root,
-        &token_path,
-        STARTUP_TOKEN_TTL.as_secs(),
-        Vec::new(),
-        ["read", "control", "respond", "artifacts", "providers"]
-            .map(String::from)
-            .to_vec(),
-    )
-    .await?;
     eprintln!(
-        "Experimental server {scheme}://{address}; token {id} in {}",
-        token_path.display()
+        "Experimental server {scheme}://{address}; token {} in {}",
+        startup.id,
+        startup.path.display()
     );
     eprintln!("Browser UI {scheme}://{address}/ (paste the token from that file)");
     let launch = super::ui::launch::LaunchCodes::default();
     if matches!(config.open, OpenUi::Browser | OpenUi::Link) {
-        let token = std::fs::read_to_string(&token_path)
-            .with_context(|| format!("Cannot read {}", token_path.display()))?;
-        let code = launch.issue(token.trim().to_owned())?;
+        let code = launch.issue(secret)?;
         // The code rides in the fragment, which browsers never send to the
         // server; it is single-use and expires, unlike the token it unlocks.
         let link = format!("{scheme}://{address}/#launch={code}");
@@ -210,7 +235,7 @@ async fn launch_browser_ui(
             });
         }
     }
-    Ok((launch, id))
+    Ok(launch)
 }
 
 fn print_sign_in_link(link: &str) {
@@ -236,7 +261,7 @@ async fn clean_up_daily(storage: Storage) {
 
 /// Keeps the startup token valid while its server runs, so a browser, desktop
 /// window or API client never signs out by itself. Revoking it still ends it
-/// at once, and a stopped server leaves a token that ends within the hour.
+/// at once. A crash leaves at most an hour of validity.
 async fn keep_signed_in(storage: Storage, token: String) {
     let ttl_ms = STARTUP_TOKEN_TTL.as_millis() as i64;
     let mut renewed_at = crate::util::time::now_ms();

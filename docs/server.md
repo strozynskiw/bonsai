@@ -167,9 +167,13 @@ The output must be a new file outside the workspace in an existing directory.
 TTL is 1–86400 seconds (default 3600). Repeat `--scope` and `--session` to narrow
 access; omitting scopes grants the four ordinary scopes; omitting sessions makes it workspace-wide.
 The startup token of `bonsai serve`, `bonsai web` and the desktop app stays valid
-while its server runs, also after the computer slept, and ends within an hour
-after the server stops. Revoke it to end access sooner. Minted tokens keep
-their own TTL.
+while its server runs, including after sleep. Stopping the server with
+Ctrl+C or Unix SIGTERM revokes it and removes its startup file.
+After a crash it expires within an hour. On Unix,
+the next start in that workspace after expiry removes the file if its identity
+still matches. Older startup files lack this ownership record and stay in
+place. Tokens created with `token mint --output` keep their own TTL. Their
+files stay under operator control.
 There is no HTTP mint endpoint. Revocation/expiry stops new commands and streams,
 not already accepted execution or its children. Use a different valid control
 token to interrupt. Tokens do not roll back completed effects.

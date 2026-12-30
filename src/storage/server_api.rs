@@ -209,6 +209,18 @@ impl Storage {
             .await?;
         Ok(())
     }
+    /// Confirm ownership and expiry before even opening a possible crash file.
+    #[cfg(unix)]
+    pub(crate) async fn api_token_expired(&self, workspace: &str, id: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM server_tokens WHERE id=? AND workspace=? AND expires_at_ms<=?)",
+        )
+        .bind(id)
+        .bind(workspace)
+        .bind(now_ms())
+        .fetch_one(&self.pool)
+        .await?)
+    }
     pub(crate) async fn api_revoke(&self, workspace: &str, id: &str) -> Result<()> {
         let result = sqlx::query("UPDATE server_tokens SET revoked=1 WHERE id=? AND workspace=?")
             .bind(id)
