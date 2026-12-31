@@ -216,6 +216,9 @@ pushed tag triggers the `Release` workflow: four targets, a measured
 performance report per target, `scripts/qualify_artifact.py` re-qualifying
 each packed binary (surface smoke, release-mode unit suite, sandbox probes,
 and the mock evals), checksums, a signed manifest, SBOM, and attestations.
+Measuring and re-qualifying are separate jobs that run at the same time on
+the binary the build job packed. Each can be restarted on its own, and
+nothing is published until all of them pass.
 Signing requires the `BONSAI_RELEASE_PUBLIC_KEY` variable and
 `BONSAI_RELEASE_PRIVATE_KEY` secret; the workflow refuses to publish on a
 mismatch. `scripts/release.sh --help` is the runbook. See

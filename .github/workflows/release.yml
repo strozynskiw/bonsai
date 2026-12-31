@@ -75,7 +75,8 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     # Starts beside verify: the matrix is the critical path, and publish
-    # still requires verify to pass.
+    # still requires verify to pass. Measuring and qualifying the packed binary
+    # are separate jobs, so they run side by side and restart on their own.
     runs-on: ${{ matrix.runs_on }}
     env:
       BONSAI_RELEASE_PUBLIC_KEY: ${{ vars.BONSAI_RELEASE_PUBLIC_KEY }}
@@ -86,27 +87,17 @@ jobs:
       matrix:
         include:
           - runs_on: ubuntu-22.04
-            runner_class: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            long_session_samples: 3
             include_completions: true
           - runs_on: ubuntu-22.04-arm
-            runner_class: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-            long_session_samples: 3
             include_completions: false
           - runs_on: macos-15
-            runner_class: macos-15
             target: aarch64-apple-darwin
-            long_session_samples: 3
             macos_deployment_target: "13.0"
             include_completions: false
           - runs_on: macos-15-intel
-            runner_class: macos-15-intel
             target: x86_64-apple-darwin
-            # The shared Intel host is the slowest release runner; one pair
-            # keeps the reviewed evidence inside the job time limit.
-            long_session_samples: 1
             macos_deployment_target: "13.0"
             include_completions: false
     steps:
@@ -116,26 +107,11 @@ jobs:
         run: |
           test -n "${BONSAI_RELEASE_PUBLIC_KEY}"
           test "$(printf '%s' "${BONSAI_RELEASE_PUBLIC_KEY}" | openssl base64 -d -A | wc -c | tr -d ' ')" = "32"
-      - name: Set up qualification Python
-        uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15.2'
-      - name: Install native sandbox prerequisites
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap curl dpkg-dev
       - name: Add target
         run: rustup target add ${{ matrix.target }}
-      - name: Build pre-eviction transcript memory control
-        run: |
-          cargo rustc --release --locked --target ${{ matrix.target }} --bin bonsai -- \
-            --cfg bonsai_perf_unbounded_layout_cache
-          cp target/${{ matrix.target }}/release/bonsai \
-            target/${{ matrix.target }}/release/bonsai-pre-eviction
       - name: Build release binary
         run: |
           cargo build --release --locked --target ${{ matrix.target }}
-          cp target/${{ matrix.target }}/release/bonsai \
-            target/${{ matrix.target }}/release/bonsai-shipping
       - name: Smoke release binary
         run: |
           target/${{ matrix.target }}/release/bonsai --version
@@ -145,7 +121,7 @@ jobs:
         run: |
           python3 -m unittest eval.test_parallel_delegation
           mkdir -p target/eval
-          python3 eval/parallel_delegation.py --binary target/${{ matrix.target }}/release/bonsai-shipping \
+          python3 eval/parallel_delegation.py --binary target/${{ matrix.target }}/release/bonsai \
             | tee target/eval/parallel-delegation.json
       - name: Upload delegation benchmark evidence
         if: always() && matrix.target == 'x86_64-unknown-linux-gnu'
@@ -154,9 +130,95 @@ jobs:
           name: parallel-delegation
           path: target/eval/parallel-delegation.json
           if-no-files-found: warn
+      - name: Pack binary
+        run: |
+          release_name="bonsai-${{ github.ref_name }}-${{ matrix.target }}"
+          out_dir="target/${{ matrix.target }}/release"
+          # Nothing here may build again before this step: a test build replaces
+          # the binary with one under dev-dependency feature unification.
+          mkdir -p dist
+          tar -czf "dist/${release_name}.tar.gz" -C "${out_dir}" bonsai
+          (cd dist && shasum -a 256 "${release_name}.tar.gz" > "${release_name}.tar.gz.sha256")
+          shasum -a 256 "${out_dir}/bonsai" | cut -d ' ' -f 1 > "dist/${release_name}.tar.gz.binary-sha256"
+          if [ "${{ matrix.include_completions }}" = "true" ]; then
+            "${out_dir}/bonsai" completions bash > dist/bonsai.bash
+            "${out_dir}/bonsai" completions zsh > dist/_bonsai
+            "${out_dir}/bonsai" completions fish > dist/bonsai.fish
+            (
+              cd dist
+              for completion in bonsai.bash _bonsai bonsai.fish; do
+                shasum -a 256 "${completion}" > "${completion}.sha256"
+              done
+            )
+          fi
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bonsai-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/*.binary-sha256
+            dist/bonsai.bash
+            dist/_bonsai
+            dist/bonsai.fish
+          if-no-files-found: error
+
+  measure:
+    name: Measure ${{ matrix.target }}
+    # The published binary itself, so these numbers describe what people install.
+    needs: build
+    runs-on: ${{ matrix.runs_on }}
+    env:
+      BONSAI_RELEASE_PUBLIC_KEY: ${{ vars.BONSAI_RELEASE_PUBLIC_KEY }}
+      BONSAI_RELEASE_TAG: ${{ github.ref_name }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_deployment_target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs_on: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            long_session_samples: 3
+          - runs_on: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            long_session_samples: 3
+          - runs_on: macos-15
+            target: aarch64-apple-darwin
+            long_session_samples: 3
+            macos_deployment_target: "13.0"
+          - runs_on: macos-15-intel
+            target: x86_64-apple-darwin
+            # The shared Intel host is the slowest release runner; one pair
+            # keeps the reviewed evidence inside the job time limit.
+            long_session_samples: 1
+            macos_deployment_target: "13.0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/rust-stable
+      - name: Add target
+        run: rustup target add ${{ matrix.target }}
+      - name: Download the packed binary
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: bonsai-${{ matrix.target }}
+          path: packed
+      - name: Unpack and check the shipping binary
+        run: |
+          archive="packed/bonsai-${{ github.ref_name }}-${{ matrix.target }}.tar.gz"
+          (cd packed && shasum -a 256 -c "$(basename "$archive").sha256")
+          mkdir -p shipping
+          tar -xzf "$archive" -C shipping bonsai
+          test "$(shasum -a 256 shipping/bonsai | cut -d ' ' -f 1)" = "$(cat "$archive.binary-sha256")"
+      - name: Build pre-eviction transcript memory control
+        run: |
+          cargo rustc --release --locked --target ${{ matrix.target }} --bin bonsai -- \
+            --cfg bonsai_perf_unbounded_layout_cache
+          cp target/${{ matrix.target }}/release/bonsai \
+            target/${{ matrix.target }}/release/bonsai-pre-eviction
       - name: Measure and compare release binary performance
         env:
-          BONSAI_PERF_BINARY: target/${{ matrix.target }}/release/bonsai-shipping
+          BONSAI_PERF_BINARY: shipping/bonsai
           BONSAI_PERF_PRE_EVICTION_BINARY: target/${{ matrix.target }}/release/bonsai-pre-eviction
           BONSAI_PERF_REPORT: dist/bonsai-${{ github.ref_name }}-${{ matrix.target }}.performance.json
           BONSAI_PERF_SAMPLES: "5"
@@ -164,7 +226,7 @@ jobs:
           # Qualify the 500 ms bar on a pinned development runner; shared
           # release hosts record timings for per-target baseline review.
           BONSAI_PERF_STARTUP_BUDGET_MS: "record"
-          BONSAI_PERF_RUNNER_CLASS: ${{ matrix.runner_class }}
+          BONSAI_PERF_RUNNER_CLASS: ${{ matrix.runs_on }}
           PERFORMANCE_BASELINE: eval/baselines/performance/${{ matrix.target }}.json
         run: |
           mkdir -p dist
@@ -183,31 +245,50 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: performance-${{ matrix.target }}
-          path: dist/*.performance.json
+          path: |
+            dist/*.performance.json
+            dist/*.performance.json.sha256
           if-no-files-found: warn
-      - name: Pack binary
-        run: |
-          release_name="bonsai-${{ github.ref_name }}-${{ matrix.target }}"
-          out_dir="target/${{ matrix.target }}/release"
-          # Cargo's test build can replace the ordinary binary with one built
-          # under dev-dependency feature unification. Pack the exact immutable
-          # shipping copy whose hash and memory the harness measured instead.
-          cp "${out_dir}/bonsai-shipping" "${out_dir}/bonsai"
-          mkdir -p dist
-          tar -czf "dist/${release_name}.tar.gz" -C "${out_dir}" bonsai
-          (cd dist && shasum -a 256 "${release_name}.tar.gz" > "${release_name}.tar.gz.sha256")
-          shasum -a 256 "${out_dir}/bonsai" | cut -d ' ' -f 1 > "dist/${release_name}.tar.gz.binary-sha256"
-          if [ "${{ matrix.include_completions }}" = "true" ]; then
-            "${out_dir}/bonsai" completions bash > dist/bonsai.bash
-            "${out_dir}/bonsai" completions zsh > dist/_bonsai
-            "${out_dir}/bonsai" completions fish > dist/bonsai.fish
-            (
-              cd dist
-              for completion in bonsai.bash _bonsai bonsai.fish; do
-                shasum -a 256 "${completion}" > "${completion}.sha256"
-              done
-            )
-          fi
+
+  qualify:
+    name: Qualify ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.runs_on }}
+    env:
+      BONSAI_RELEASE_PUBLIC_KEY: ${{ vars.BONSAI_RELEASE_PUBLIC_KEY }}
+      BONSAI_RELEASE_TAG: ${{ github.ref_name }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_deployment_target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs_on: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runs_on: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runs_on: macos-15
+            target: aarch64-apple-darwin
+            macos_deployment_target: "13.0"
+          - runs_on: macos-15-intel
+            target: x86_64-apple-darwin
+            macos_deployment_target: "13.0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/rust-stable
+      - name: Set up qualification Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.2'
+      - name: Install native sandbox prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap curl dpkg-dev
+      - name: Add target
+        run: rustup target add ${{ matrix.target }}
+      - name: Download the packed binary
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: bonsai-${{ matrix.target }}
+          path: dist
       - name: Qualify packed native artifact
         # The 1800s per-check default is not enough for the release-mode unit
         # suite on the Intel macOS runner: v0.4.12 timed out the inline check at
@@ -215,7 +296,7 @@ jobs:
         # kill also invalidates the incremental target directory, so the next
         # check paid for a full rebuild (1742s for 23 tests). v0.13.0 reached
         # 5400s there on a slow runner, while arm64 macOS needed 4211s. Keep a
-        # generous but bounded ceiling; the job itself may take six hours.
+        # generous but bounded ceiling.
         run: >-
           python3 scripts/qualify_artifact.py
           --target '${{ matrix.target }}'
@@ -229,7 +310,9 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          binary="target/$TARGET/release/bonsai-shipping"
+          mkdir -p shipping
+          tar -xzf "dist/bonsai-$GITHUB_REF_NAME-$TARGET.tar.gz" -C shipping bonsai
+          binary=shipping/bonsai
           deb="bonsai-cli-$GITHUB_REF_NAME-$TARGET.deb"
           scripts/package-cli-deb.sh "$binary" "${GITHUB_REF_NAME#v}" "dist/$deb"
           (cd dist && sha256sum "$deb" > "$deb.sha256")
@@ -246,20 +329,13 @@ jobs:
           name: qualification-${{ matrix.target }}
           path: qualification/${{ matrix.target }}/qualification.json
           if-no-files-found: error
-      - name: Upload release artifact
+      - name: Upload the CLI package for APT
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: bonsai-${{ matrix.target }}
-          path: |
-            dist/*.tar.gz
-            dist/bonsai-cli-*.deb
-            dist/*.sha256
-            dist/*.binary-sha256
-            dist/*.performance.json
-            dist/bonsai.bash
-            dist/_bonsai
-            dist/bonsai.fish
-            !dist/*.txt
+          name: bonsai-cli-${{ matrix.target }}
+          path: dist/bonsai-cli-*
+          if-no-files-found: error
 
   # The desktop app ships beside the CLI as signed native bundles with their
   # own manifest. Automatic updates are optional for native installers.
@@ -361,7 +437,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [verify, build, sbom, desktop]
+    needs: [verify, build, measure, qualify, sbom, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -374,6 +450,12 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           pattern: bonsai-*
+          merge-multiple: true
+          path: dist
+      - name: Download performance reports
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: performance-*
           merge-multiple: true
           path: dist
       - name: Download desktop bundles
@@ -468,7 +550,11 @@ jobs:
             dist/desktop-manifest.json.sig \
             dist/bonsai.bash \
             dist/_bonsai \
-            dist/bonsai.fish; do
+            dist/bonsai.fish \
+            "dist/bonsai-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.performance.json" \
+            "dist/bonsai-${GITHUB_REF_NAME}-aarch64-unknown-linux-gnu.performance.json" \
+            "dist/bonsai-${GITHUB_REF_NAME}-aarch64-apple-darwin.performance.json" \
+            "dist/bonsai-${GITHUB_REF_NAME}-x86_64-apple-darwin.performance.json"; do
             if [ ! -f "$asset" ]; then
               echo "missing release asset: $asset"
               missing=1
