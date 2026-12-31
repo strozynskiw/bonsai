@@ -185,6 +185,7 @@ fn job_snapshot(row: &sqlx::sqlite::SqliteRow) -> Result<VerificationJobSnapshot
 }
 
 /// What this platform can say about a recorded producer process.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProducerLiveness {
     /// The process exists (or belongs to another user, which still means it

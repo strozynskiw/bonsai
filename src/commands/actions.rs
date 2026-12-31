@@ -51,6 +51,7 @@ pub(crate) enum IdleAction {
     PullRequest,
     Retry,
     Review,
+    #[cfg(unix)]
     Rewind,
     Sandbox,
     SecurityReview,

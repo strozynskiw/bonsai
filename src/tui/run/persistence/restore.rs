@@ -120,7 +120,7 @@ pub(in crate::tui::run) async fn resume_session_inner(
         return Ok(());
     };
     if elsewhere {
-        if deps.agent.lock().await.rewind_is_idle().await {
+        if deps.agent.lock().await.is_idle_in_background().await {
             app.reopen_in(session_id);
         } else {
             push_command_message(
@@ -386,6 +386,7 @@ impl PreparedResume {
             &selection,
             summary.source_plan_id,
         );
+        #[cfg(unix)]
         if summary.forked_from.is_some() {
             match deps.storage.fork_prompt(session_id).await {
                 Ok(prompt) => app.composer.offer_text(prompt),

@@ -1682,6 +1682,7 @@ fn followup_delivery_is_invocation_owned_and_cannot_arrive_after_close() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn net_changes_in_live_events_prepend_pages_and_rewinds() {
     use super::{contract, sink::SessionSink};

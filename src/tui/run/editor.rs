@@ -1,7 +1,9 @@
 //! An operator-selected editor for a single unsent composer draft.
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+#[cfg(any(unix, test))]
+use std::fs;
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

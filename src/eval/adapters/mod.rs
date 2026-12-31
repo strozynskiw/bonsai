@@ -450,6 +450,7 @@ fn print_outcome(outcome: &AdapterRunOutcome, json: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs;
 
     use super::*;

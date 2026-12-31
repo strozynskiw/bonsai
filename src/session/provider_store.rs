@@ -609,6 +609,8 @@ fn harden_private_file(path: &Path) -> Result<()> {
         std::fs::set_permissions(path, permissions)
             .with_context(|| format!("Failed to set private permissions on {path:?}"))?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 

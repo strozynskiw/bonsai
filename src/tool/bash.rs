@@ -2180,9 +2180,11 @@ mod tests {
     use super::output::{MAX_OUTPUT_CHARS, SMOL_MAX_OUTPUT_CHARS};
     use super::policy::GateVerdict;
     use super::*;
+    #[cfg(unix)]
     use crate::config::{
         Config, ConfigSource, FailureBehavior, HookAction, HookDef, HookEvent, HookMatcher,
     };
+    #[cfg(unix)]
     use crate::extension::status::ExtensionRegistry;
     use crate::interaction::{EscalationDecision, InteractionOutcome};
     use crate::output::OutputSink;

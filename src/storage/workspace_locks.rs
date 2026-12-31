@@ -199,6 +199,7 @@ impl std::fmt::Debug for WorkspaceLockGuard {
 }
 
 impl WorkspaceLockGuard {
+    #[cfg(unix)]
     /// Release the row before a short-lived caller exits its Tokio runtime.
     pub(crate) async fn release(mut self) -> Result<()> {
         self.storage.release_workspace_lock(self.id).await?;

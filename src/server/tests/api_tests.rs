@@ -5331,6 +5331,7 @@ async fn completion_artifact_scope_never_exposes_verification_or_review_secrets(
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn http_artifact_is_private_copy_attachment_and_scope_bound() {
     let h = HttpFixture::new().await;

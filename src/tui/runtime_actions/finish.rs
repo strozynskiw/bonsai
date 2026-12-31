@@ -430,7 +430,7 @@ async fn apply(
             "Trust this project first: committing runs its Git hooks.",
         );
     }
-    if deps.project_root != deps.session_project_root && !agent.rewind_is_idle().await {
+    if deps.project_root != deps.session_project_root && !agent.is_idle_in_background().await {
         return refuse(form, "Finish or stop background work in this copy first.");
     }
     let request_id = form.request_id;

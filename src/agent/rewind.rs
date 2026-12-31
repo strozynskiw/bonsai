@@ -74,13 +74,6 @@ impl Agent {
         }
     }
 
-    pub(crate) async fn rewind_is_idle(&self) -> bool {
-        !self.has_active_subagent_runs()
-            && !self.background_tasks.has_running().await
-            && !self.terminals.has_running().await
-            && self.goal.active_run_lease().await.is_none()
-    }
-
     pub(crate) async fn invalidate_after_code_rewind(&mut self) {
         self.forget_completion_effects();
         self.clear_rewind_read_state().await;

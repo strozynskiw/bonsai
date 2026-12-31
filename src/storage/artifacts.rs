@@ -1,30 +1,18 @@
 //! Exclusive private copies and the rows that make them downloadable.
 use super::Storage;
 use anyhow::{Result, ensure};
-use nix::{
-    fcntl::{OFlag, open, openat},
-    sys::stat::Mode,
-};
 use serde::Serialize;
 use sqlx::Row;
 use std::{
     fs::File,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
-const DIR: OFlag = OFlag::O_RDONLY
-    .union(OFlag::O_DIRECTORY)
-    .union(OFlag::O_NOFOLLOW)
-    .union(OFlag::O_CLOEXEC);
-const READ: OFlag = OFlag::O_RDONLY
-    .union(OFlag::O_NOFOLLOW)
-    .union(OFlag::O_NONBLOCK)
-    .union(OFlag::O_CLOEXEC);
 #[derive(Clone, Debug)]
 pub(crate) struct ArtifactFiles {
-    directory: Arc<File>,
+    directory: Arc<Directory>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Artifact {
@@ -33,23 +21,132 @@ pub(crate) struct Artifact {
     pub digest: String,
     pub name: String,
 }
-impl ArtifactFiles {
-    pub fn new(home: &Path) -> Result<Self> {
+
+/// The private directory, held open so its files are reached without looking
+/// up the path again.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Directory(File);
+
+#[cfg(unix)]
+impl Directory {
+    fn open(path: PathBuf) -> Result<Self> {
+        use nix::{
+            fcntl::{OFlag, open},
+            sys::stat::Mode,
+        };
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        let path = home.join("server-artifacts");
         match std::fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
-        let directory = File::from(open(&path, DIR, Mode::empty())?);
+        let directory = File::from(open(
+            &path,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )?);
         let meta = directory.metadata()?;
         ensure!(
             meta.uid() == nix::unistd::geteuid().as_raw() && meta.mode() & 0o077 == 0,
             "Artifact store must be private"
         );
+        Ok(Self(directory))
+    }
+
+    fn at(&self, name: &str, flags: nix::fcntl::OFlag, mode: u16) -> io::Result<File> {
+        use nix::{fcntl::OFlag, sys::stat::Mode};
+        let flags = flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let mode = Mode::from_bits_truncate(mode.into());
+        Ok(File::from(nix::fcntl::openat(&self.0, name, flags, mode)?))
+    }
+
+    fn read(&self, name: &str) -> io::Result<File> {
+        use nix::fcntl::OFlag;
+        self.at(name, OFlag::O_RDONLY | OFlag::O_NONBLOCK, 0)
+    }
+
+    fn create(&self, name: &str) -> io::Result<File> {
+        use nix::fcntl::OFlag;
+        self.at(
+            name,
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL,
+            0o400,
+        )
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        use nix::unistd::{UnlinkatFlags, unlinkat};
+        Ok(unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir)?)
+    }
+}
+
+/// The directory sits in the user's profile, whose access list keeps other
+/// accounts out. The open handle keeps the name from being replaced.
+#[cfg(windows)]
+#[derive(Debug)]
+struct Directory {
+    path: PathBuf,
+    _held: File,
+}
+
+#[cfg(windows)]
+impl Directory {
+    fn open(path: PathBuf) -> Result<Self> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        match std::fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)?;
+        let meta = held.metadata()?;
+        ensure!(
+            meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "Artifact store must be a real directory"
+        );
+        Ok(Self { path, _held: held })
+    }
+
+    /// Nobody can change the file while the returned handle is open.
+    fn read(&self, name: &str) -> io::Result<File> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ,
+        };
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(self.path.join(name))?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("Artifact is a link"));
+        }
+        Ok(file)
+    }
+
+    fn create(&self, name: &str) -> io::Result<File> {
+        File::create_new(self.path.join(name))
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        std::fs::remove_file(self.path.join(name))
+    }
+}
+
+impl ArtifactFiles {
+    pub fn new(home: &Path) -> Result<Self> {
         Ok(Self {
-            directory: Arc::new(directory),
+            directory: Arc::new(Directory::open(home.join("server-artifacts"))?),
         })
     }
 
@@ -66,22 +163,14 @@ impl ArtifactFiles {
 
     pub(crate) fn open(&self, id: &str) -> Result<File> {
         Self::validate_id(id)?;
-        Ok(File::from(openat(
-            &*self.directory,
-            id,
-            READ,
-            Mode::empty(),
-        )?))
+        Ok(self.directory.read(id)?)
     }
 
     fn remove_one(&self, id: &str) -> Result<()> {
         Self::validate_id(id)?;
-        match nix::unistd::unlinkat(
-            &*self.directory,
-            id,
-            nix::unistd::UnlinkatFlags::NoRemoveDir,
-        ) {
-            Ok(()) | Err(nix::errno::Errno::ENOENT) => Ok(()),
+        match self.directory.remove(id) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -101,12 +190,7 @@ impl ArtifactFiles {
         sync: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<PendingFile> {
         Self::validate_id(&record.id)?;
-        let mut target = File::from(openat(
-            &*self.directory,
-            record.id.as_str(),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::from_bits_truncate(0o400),
-        )?);
+        let mut target = self.directory.create(&record.id)?;
         // Only a successful exclusive create transfers ownership to this guard.
         let guard = PendingFile {
             store: self.clone(),
@@ -215,7 +299,6 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::storage::test_utils::TestStorage;
-    use std::os::unix::fs::MetadataExt;
 
     fn record() -> Artifact {
         Artifact {
@@ -250,7 +333,11 @@ mod tests {
         let pending = files.stage(&record, &b"abc"[..], File::sync_all)?;
         assert!(files.stage(&record, &b"xyz"[..], File::sync_all).is_err());
         let file = files.open(&record.id)?;
-        assert_eq!(file.metadata()?.mode() & 0o777, 0o400);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(file.metadata()?.mode() & 0o777, 0o400);
+        }
         assert_eq!(io::read_to_string(file)?, "abc");
         drop(pending);
         assert!(files.open(&record.id).is_err());

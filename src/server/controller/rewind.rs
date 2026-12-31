@@ -141,7 +141,7 @@ impl Controller {
             Some("session_busy")
         } else {
             match loaded.core.try_lock() {
-                Ok(core) if core.agent.rewind_is_idle().await => None,
+                Ok(core) if core.agent.is_idle_in_background().await => None,
                 _ => Some("session_busy"),
             }
         };
@@ -182,7 +182,7 @@ impl Controller {
             return Err(RewindError::Busy);
         }
         let core = loaded.core.try_lock().map_err(|_| RewindError::Busy)?;
-        if !core.agent.rewind_is_idle().await {
+        if !core.agent.is_idle_in_background().await {
             return Err(RewindError::Busy);
         }
         if loaded.sink.checkpoint_revision() != revision {

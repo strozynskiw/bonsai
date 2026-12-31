@@ -50,6 +50,7 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::PullRequest => pull_request(context),
         IdleAction::Retry => retry(context),
         IdleAction::Review => review(context),
+        #[cfg(unix)]
         IdleAction::Rewind => rewind(context),
         IdleAction::Sandbox => sandbox(context),
         IdleAction::SecurityReview => security_review(context),

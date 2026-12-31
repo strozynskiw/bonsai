@@ -3338,6 +3338,7 @@ async fn changes_waiting_in_other_worktrees_answer_a_request_for_changes() {
     assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn resume_keeps_earlier_effects_until_the_files_are_rewound() {
     let fixture = TestFixture::new();
@@ -3446,6 +3447,7 @@ async fn retry(agent: &mut Agent) -> AgentRunResult {
         .unwrap()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn typed_continue_keeps_edits_made_before_the_stop() {
     let fixture = TestFixture::new();

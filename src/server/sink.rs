@@ -259,6 +259,7 @@ impl SessionSink {
         self.generation
     }
 
+    #[cfg(unix)]
     /// Selection fence for a loaded runtime and its current published state.
     pub(crate) fn checkpoint_revision(&self) -> String {
         let state = self
@@ -268,6 +269,7 @@ impl SessionSink {
         format!("{}:{}", self.generation, state.sequence)
     }
 
+    #[cfg(unix)]
     /// Replace history under the publication fence, invalidating all replay
     /// before the restore and asking existing subscribers to resnapshot.
     pub(crate) fn rewound(&self, mut transcript: Vec<TranscriptItem>) {

@@ -2,7 +2,7 @@
 use crate::storage::Storage;
 use crate::storage::artifacts::{Artifact, ArtifactFiles};
 use anyhow::{Context, Result, ensure};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use nix::{
     fcntl::{OFlag, open, openat},
     sys::stat::Mode,
@@ -13,14 +13,14 @@ use std::{
     path::Path,
 };
 const MAX: u64 = 64 * 1024 * 1024;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::path::Component;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 const DIR: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
-#[cfg(test)]
+#[cfg(all(test, unix))]
 const READ: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_NONBLOCK)
@@ -38,7 +38,7 @@ impl Artifacts {
     /// Caller must explicitly qualify a generated deliverable under the existing
     /// read policy. This conservative adapter rejects config/secret names and
     /// unsupported outputs; a tool trace alone is never qualification.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn register(
         &self,
         storage: &Storage,
@@ -185,7 +185,7 @@ fn completion_bytes(report: &crate::completion_report::CompletionReport) -> Resu
     })?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn open_below(root: &Path, relative: &Path) -> Result<File> {
     let mut directory = open(root, DIR, Mode::empty())?;
     let mut parts = relative.components().peekable();
@@ -211,10 +211,9 @@ fn copy_checked(source: File) -> Result<(File, u64, String)> {
 }
 
 fn copy_checked_with(mut source: File, after_copy: impl FnOnce()) -> Result<(File, u64, String)> {
-    use std::os::unix::fs::MetadataExt;
     let before = source.metadata()?;
     ensure!(
-        before.is_file() && before.nlink() == 1 && before.len() <= MAX,
+        before.is_file() && is_only_name(&before) && before.len() <= MAX,
         "Artifact must be a bounded non-linked regular file"
     );
     let mut copy = tempfile::tempfile()?;
@@ -236,18 +235,49 @@ fn copy_checked_with(mut source: File, after_copy: impl FnOnce()) -> Result<(Fil
     ensure!(
         before.len() == total
             && before.len() == after.len()
-            && before.mtime() == after.mtime()
-            && before.mtime_nsec() == after.mtime_nsec()
-            && before.ctime() == after.ctime()
-            && before.ctime_nsec() == after.ctime_nsec()
-            && after.nlink() == 1,
+            && same_version(&before, &after)
+            && is_only_name(&after),
         "Artifact changed during copy"
     );
     copy.seek(SeekFrom::Start(0))?;
     Ok((copy, total, hasher.finalize().to_hex().to_string()))
 }
 
-#[cfg(test)]
+#[cfg(unix)]
+fn is_only_name(meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) == 1
+}
+
+#[cfg(unix)]
+fn same_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let version = |meta: &std::fs::Metadata| {
+        (
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        )
+    };
+    version(before) == version(after)
+}
+
+/// Windows has no stable link count here. The caller compares the digest of
+/// the copy with the saved one.
+#[cfg(windows)]
+fn is_only_name(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// The store opens its files without sharing writes, so a change is refused
+/// while the copy runs. The last write time covers any other source.
+#[cfg(windows)]
+fn same_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    before.last_write_time() == after.last_write_time()
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

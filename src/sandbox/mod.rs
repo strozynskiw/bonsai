@@ -807,6 +807,7 @@ impl CommandSandbox {
     }
 }
 
+#[cfg(unix)]
 /// Return the first executable regular file named `name` in `paths`.
 ///
 /// This preserves `OsString` path components end-to-end, including non-UTF-8
@@ -821,6 +822,7 @@ fn resolve_executable_in_paths(
         .find(|candidate| is_executable_file(candidate))
 }
 
+#[cfg(unix)]
 fn resolve_executable(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
@@ -834,13 +836,6 @@ fn is_executable_file(path: &Path) -> bool {
 
     path.metadata()
         .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.metadata()
-        .map(|metadata| metadata.is_file())
         .unwrap_or(false)
 }
 
@@ -935,7 +930,7 @@ fn env_deny_network() -> Option<bool> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod resolver_tests {
     use super::*;
     #[cfg(not(target_os = "macos"))]

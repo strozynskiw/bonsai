@@ -4,6 +4,7 @@
 //! would want at `balanced`. Every request goes through the same preparation
 //! and approval as in a session.
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -23,8 +24,11 @@ use crate::sandbox::{CommandSandbox, SandboxBackend};
 use crate::storage::test_utils::TestStorage;
 use crate::storage::{AuthorizationDecisionRecord, SessionId};
 use crate::tool::test_utils::TestFixture;
+#[cfg(unix)]
 use crate::tool::workspace_lock::WorkspaceLockContext;
-use crate::tool::{ActionPolicy, ApprovalLevel, AuthorizationLedger, Tool};
+#[cfg(unix)]
+use crate::tool::{ActionPolicy, Tool};
+use crate::tool::{ApprovalLevel, AuthorizationLedger};
 use crate::yolo::YoloMode;
 
 /// Wanted for code nobody has read: it runs unasked where a sandbox bounds what

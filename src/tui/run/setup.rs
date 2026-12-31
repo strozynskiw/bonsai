@@ -413,7 +413,7 @@ impl crossterm::Command for EnableButtonEventMouseCapture {
 
     #[cfg(windows)]
     fn execute_winapi(&self) -> io::Result<()> {
-        crossterm::Command::execute_winapi(&EnableMouseCapture)
+        crossterm::Command::execute_winapi(&crossterm::event::EnableMouseCapture)
     }
 
     #[cfg(windows)]

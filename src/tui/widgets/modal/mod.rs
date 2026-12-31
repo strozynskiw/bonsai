@@ -401,12 +401,12 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
             render_review_scope_picker(f, modal, app, *cursor)
         }
         PickerModal::Finish(form) => finish::render_finish(f, modal, app, form),
+        #[cfg(unix)]
         PickerModal::RewindPicker {
             checkpoints,
             cursor,
         } => {
             let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
-            #[cfg(unix)]
             let layout =
                 if let Some(crate::tui::event::PendingConfirmation::Rewind { summary, .. }) =
                     &app.modal_ui.confirmation

@@ -1,6 +1,14 @@
 use super::*;
 
 impl Agent {
+    /// Whether nothing this session started is still running.
+    pub(crate) async fn is_idle_in_background(&self) -> bool {
+        !self.has_active_subagent_runs()
+            && !self.background_tasks.has_running().await
+            && !self.terminals.has_running().await
+            && self.goal.active_run_lease().await.is_none()
+    }
+
     pub(crate) fn can_retry_last_turn(&self) -> bool {
         self.last_retryable_turn
     }

@@ -3,7 +3,6 @@
 use super::*;
 use crate::tui::event::{
     CoreAction, EffectAction, InputAction, ModalAction, ModalControlAction, PickerAction,
-    ScrollAction,
 };
 
 #[cfg(unix)]
@@ -34,7 +33,7 @@ pub(super) async fn apply_rewind_picker(
             .try_lock()
             .map_err(|_| anyhow::anyhow!("Rewind is unavailable while a run is active"))?;
         anyhow::ensure!(
-            agent.rewind_is_idle().await,
+            agent.is_idle_in_background().await,
             "Finish or stop active background work before rewinding"
         );
         let transcript = checkpoint_transcript(app);
@@ -84,7 +83,9 @@ pub(super) async fn apply_rewind_picker(
         app.selection.transcript = None;
         app.selection.transcript_focus = None;
         app.reduce(AppAction::Modal(ModalAction::CloseModal));
-        app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+        app.reduce(AppAction::Scroll(
+            crate::tui::event::ScrollAction::ScrollBottom,
+        ));
         app.composer.offer_text(rewound.prompt);
         state.signatures.reset();
         anyhow::Ok(())
@@ -133,7 +134,7 @@ async fn fork_current_session(
     const BUSY: &str = "Finish or stop active work before forking";
     anyhow::ensure!(!app.task_state.is_busy(), BUSY);
     let agent = deps.agent.try_lock().map_err(|_| anyhow::anyhow!(BUSY))?;
-    anyhow::ensure!(agent.rewind_is_idle().await, BUSY);
+    anyhow::ensure!(agent.is_idle_in_background().await, BUSY);
     // Read the saved decision: trust given during setup applies here at once.
     let project = deps
         .storage

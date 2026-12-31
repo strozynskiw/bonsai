@@ -1,5 +1,7 @@
 use super::*;
-use crate::agent::{MessageProvenance, is_volatile_terminal_message};
+use crate::agent::MessageProvenance;
+#[cfg(unix)]
+use crate::agent::is_volatile_terminal_message;
 
 fn subagent_runner_with_registry(
     fixture: &TestFixture,

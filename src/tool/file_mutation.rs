@@ -878,6 +878,7 @@ pub(crate) async fn remove_created_file(
     .await
 }
 
+#[cfg(unix)]
 fn temporary_file_name(write_path: &Path) -> std::ffi::OsString {
     let file_name = write_path
         .file_name()
@@ -887,6 +888,7 @@ fn temporary_file_name(write_path: &Path) -> std::ffi::OsString {
     format!(".{file_name}.bonsai-tmp-{}-{counter}", std::process::id()).into()
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 enum OwnedWritePrecondition {
     None,
@@ -894,6 +896,7 @@ enum OwnedWritePrecondition {
     Exact(String),
 }
 
+#[cfg(unix)]
 impl OwnedWritePrecondition {
     fn as_borrowed(&self) -> WritePrecondition<'_> {
         match self {
@@ -904,6 +907,7 @@ impl OwnedWritePrecondition {
     }
 }
 
+#[cfg(unix)]
 impl From<WritePrecondition<'_>> for OwnedWritePrecondition {
     fn from(value: WritePrecondition<'_>) -> Self {
         match value {

@@ -309,6 +309,7 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let (header, body, footer) = super::finish::finish_layout(form, width);
             ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
         }
+        #[cfg(unix)]
         PickerModal::RewindPicker {
             checkpoints,
             cursor,
@@ -608,6 +609,7 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
             let layout = super::finish::visible_layout(form, modal);
             Some(decision_max_scroll(modal, layout))
         }
+        #[cfg(unix)]
         PickerModal::RewindPicker {
             checkpoints,
             cursor,

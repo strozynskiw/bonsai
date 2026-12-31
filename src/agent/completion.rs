@@ -1027,6 +1027,7 @@ impl Agent {
         }
     }
 
+    #[cfg(unix)]
     /// Rewound files undo the effects this request was credited with.
     pub(super) fn forget_completion_effects(&mut self) {
         self.completion.action_observed = false;

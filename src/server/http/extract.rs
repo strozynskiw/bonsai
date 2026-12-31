@@ -104,6 +104,7 @@ impl FromRequestParts<Api> for SessionRequest {
 #[derive(Debug)]
 pub(super) enum MutationKind {
     Control,
+    #[cfg_attr(not(unix), allow(dead_code))]
     Checkpoint,
     Admission,
 }
