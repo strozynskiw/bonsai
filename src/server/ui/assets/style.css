@@ -292,7 +292,9 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
 #inbox-open { display: flex; align-items: center; gap: 6px; padding: 0 6px; font-size: var(--type-small); }
 #inbox-open:hover { background: var(--surface-active); }
 #inbox-open span:empty, #running-count:empty { display: none; }
-#usage { padding-inline: 8px; }
+#usage { padding-inline: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Mission Control has a short title and it comes first. The rest gives way. */
+.home #session-title { flex: none; }
 #usage:empty { display: none; }
 .prompt:focus, .inbox:focus { outline: 2px solid var(--link); outline-offset: -2px; }
 /* Shared selectors for the project picker and both chat composers. */
@@ -331,7 +333,7 @@ option { background: var(--surface); color: var(--text); }
   .chat-shortcuts { display: block; border-block: 1px solid var(--hairline); margin-block: 4px; padding-block: 4px; }
 }
 @media (max-width: 1100px) {
-  .brand span, .topbar #session-detail { display: none; }
+  .brand span, .topbar #session-detail, .home #usage span + span { display: none; }
   .topbar { gap: 4px; padding-inline: 10px; }
 }
 .card-worktree { margin: 0; font-size: var(--type-meta); color: var(--muted); }
@@ -2008,6 +2010,7 @@ p.verification { margin: 0; font-size: var(--type-meta); }
 .provider-connection > div { flex: 1 1 175px; min-width: 0; overflow-wrap: anywhere; }
 .provider-connection [role=status]:not(:empty) { margin-top: 6px; color: var(--text-2); }
 #unified-inbox .rewind-body { flex: 1; padding-top: 6px; }
+#unified-inbox .rewind-body:has(> .inbox:not([hidden])) { padding-top: 18px; }
 .inbox-result:focus-visible, .inbox-card:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; border-radius: 6px; }
 .inbox-result .actions button { min-height: 34px; }
 .inbox-result .result-name { font-weight: 560; }

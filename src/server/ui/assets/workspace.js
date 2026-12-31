@@ -1,7 +1,7 @@
 import { authorizeProvider, testConnection } from './providers.js';
 // Coordinate Mission control, navigation, notifications and the shared render loop.
 import { ApiError } from './api.js';
-import { MissionView, forgetBriefs, loadBriefs, missionFocus, todayUsage } from './mission.js';
+import { MissionView, forgetBriefs, loadBriefs, missionFocus, todayLine, todayUsage } from './mission.js';
 import { createInbox } from './triage.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
@@ -367,11 +367,15 @@ export function createWorkspace({ state, dom, $ }) {
         stepPending(step);
       }
     } else inbox.leave();
-    const cost = state.settings || state.library ? '' : s ? formatCost(s.usage.cost_micros)
-      : home ? [mission.capacityLine, todayLine(todayUsage(state.sessions))].filter(Boolean).join(' · ') : '';
-    if (dom.usage.textContent !== cost) dom.usage.textContent = cost;
+    // The slots and the cost are separate parts, so a tight header can drop one.
+    const parts = state.settings || state.library ? [] : s ? [formatCost(s.usage.cost_micros)]
+      : home ? [mission.capacityLine, todayLine(todayUsage(state.sessions))] : [];
+    const cost = parts.filter(Boolean).join(' · ');
+    if (dom.usage.textContent !== cost) {
+      dom.usage.replaceChildren(...parts.filter(Boolean).map((part, i) => el('span', '', (i ? ' · ' : '') + part)));
+    }
     dom.usage.title = cost && s
-      ? `Cost of this chat · ${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tokens in total` : '';
+      ? `Cost of this chat · ${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tokens in total` : cost;
     const rewindBlocked = chat.render(s, summary, queued, views.reviewRequests(s?.id, !!summary?.worktree));
     restorePrompt?.();
     restoreCard?.();
@@ -389,12 +393,6 @@ export function createWorkspace({ state, dom, $ }) {
     syncUrl();
     if (s) projects?.selected(s.id);
     views.render(s, summary, rewindBlocked);
-  }
-
-  /** "today $1.20" for Mission control's top bar. */
-  function todayLine(today) {
-    const cost = formatCost(today.cost_micros);
-    return cost && `today ${cost}${today.unpriced ? ` + ${today.unpriced} unpriced` : ''}`;
   }
 
   const sidebar = new SessionSidebar({

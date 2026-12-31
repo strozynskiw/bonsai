@@ -122,7 +122,7 @@ assert.equal(isHeld({state:'held'}),true);
 
 // Card details: the activity line, the model label and today's totals.
 {
-  const { cardActivity, modelLabel, todayUsage } = await import(`${dir}/mission.js`);
+  const { cardActivity, modelLabel, todayLine, todayUsage } = await import(`${dir}/mission.js`);
   const card = (column, summary, extra = {}) => ({ column, summary: s(9, summary), queued: false, held: false, brief: '', ...extra });
   assert.equal(cardActivity(card('needs', { pending_interactions: 2 })), '', 'the header already carries the request count');
   assert.equal(cardActivity(card('paused', { goal_state: 'paused' })), 'paused by you');
@@ -142,6 +142,10 @@ assert.equal(isHeld({state:'held'}),true);
   const today = todayUsage([s(1, { updated_at_ms: noon - 60_000, cost_micros: 410000 }), s(2, { updated_at_ms: noon - 1000, cost_micros: null }), s(3, { updated_at_ms: noon - 86_400_000 })], noon);
   assert.deepEqual(today, { agents: 2, cost_micros: 410000, unpriced: 1 });
   assert.deepEqual(todayUsage([s(2, { updated_at_ms: noon, cost_micros: null })], noon), { agents: 1, cost_micros: null, unpriced: 1 });
+  assert.equal(todayLine(today), 'today $0.41 · no known price for 1 chat');
+  assert.equal(todayLine({ cost_micros: 0, unpriced: 3 }), 'today $0.00 · no known price for 3 chats');
+  assert.equal(todayLine({ cost_micros: 410000, unpriced: 0 }), 'today $0.41');
+  assert.equal(todayLine({ cost_micros: null, unpriced: 2 }), '', 'no sum to qualify');
 }
 
 // Every isolation choice is retained in the server payload.

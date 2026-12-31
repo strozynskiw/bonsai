@@ -275,6 +275,13 @@ export function todayUsage(sessions, now = Date.now()) {
   return { agents: today.length, cost_micros: priced.length ? cost : null, unpriced: today.length - priced.length };
 }
 
+/** "today $1.20" for Mission control's top bar. It says when the sum leaves chats out. */
+export function todayLine({ cost_micros, unpriced }) {
+  const cost = formatCost(cost_micros);
+  if (!cost || !unpriced) return cost && `today ${cost}`;
+  return `today ${cost} · no known price for ${unpriced} chat${unpriced === 1 ? '' : 's'}`;
+}
+
 // ------------------------------------------------------------------- view
 
 /** Phone supervision puts prompts first and keeps stopped agents in Recent. */
