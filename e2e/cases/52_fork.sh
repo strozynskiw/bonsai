@@ -49,7 +49,7 @@ expect "second answer" "Model reply 2."
 tui_keys "/fork" Enter
 expect "fork picker" "Fork from before a prompt"
 expect "newest prompt is selected" "> Plant a birch"
-expect "effect is explained" "and your files stay as they are."
+expect "effect is explained" "Opens a new session on a copy of your current files."
 tui_keys Down
 expect "arrows choose an earlier prompt" "> Plant an oak"
 tui_keys Escape

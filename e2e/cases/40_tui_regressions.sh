@@ -204,7 +204,7 @@ tx set-buffer "obscured"
 tx paste-buffer -p -t "$E2E_SESSION"
 tui_keys d
 expect "denial processed" "Decision received."
-expect "denied call counted as unsuccessful" "1 failed"
+expect "denied call counted on its own" "Denied · 1 tool"
 expect "the tool row records the refusal" "· denied"
 forbid "denied edit is not a change" "edited src/numbers.txt"
 forbid_input "paste behind the permission dialog ignored" "obscured"

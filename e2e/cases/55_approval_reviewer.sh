@@ -26,7 +26,7 @@ tui_keys "Run the scripted probes." Enter
 # The first command runs without a prompt, so the first prompt is the second.
 expect "the user is asked about the second command" "Allow this command to run"
 expect "the prompt names the second command" "echo REVIEW_TWO"
-expect "the prompt says why" "the mock judge says ask"
+expect "the prompt says why" "judge says ask"
 tui_keys a
 expect "the third command asks" "rm -rf review-three"
 forbid "the reviewer has no say in a deletion" "Needs approval · approval reviewer"
