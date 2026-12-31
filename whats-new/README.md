@@ -1,6 +1,6 @@
 # What's new and what to test
 
-Try these features in **0.12.0**. To build the working tree locally, run
+Try these features in **0.13.0**. To build the working tree locally, run
 
 ```sh
 cargo build --release --locked
@@ -19,14 +19,14 @@ without sending it. Switch to **Board**, open **Plan options**, choose
 **Hide planner chat**,
 then **Show planner chat**. Your draft should still be there.
 
-## Review a finished turn in chat (next release)
+## Review a finished turn in chat
 
 In the browser or desktop app, ask Bonsai to inspect a file and run the
 project's tests. Watch the steps appear while it works. After the answer,
 open the **steps** row to see the recorded actions in order. Check that
 failed calls and any approval decisions stay visible with the row closed.
 
-## Follow several agents (next release)
+## Follow several agents
 
 In the browser or desktop app, open **Mission Control**. Choose **List**
 to inspect an agent or **Board** to compare progress. Turn on **Timeline**
@@ -37,7 +37,7 @@ in one and type a draft in the other. Open **Inbox** from the top bar.
 Check that the request is there, then press **Esc**. Your draft and
 scroll position should be just as you left them.
 
-## Say what to do instead (next release)
+## Say what to do instead
 
 At the Ask level, tell Bonsai to change a file you can throw away. When
 it asks, press E in the terminal or choose **Deny and explain…** in the
@@ -46,21 +46,21 @@ the first file is untouched and that Bonsai continues in the same turn
 with a new request. Your words never approve anything. D still denies at
 once.
 
-## Answer a question in your own words (next release)
+## Answer a question in your own words
 
 Ask Bonsai to “offer me three names for this project and wait”. In the
 terminal, press F2 for **Other…** and type a different one, or highlight
 a name and press F3 to add a note. In the browser, use the field below
 the choices.
 
-## Repeat a command in the browser (next release)
+## Repeat a command in the browser
 
 Open a chat in the browser or desktop app and press ⌘K or Ctrl+K. Actions
 for this chat come first, then navigation, chats and settings. Run
 **Show context**, then open the palette again. It should be at the top
 under **Recent**, ready for Enter.
 
-## See the sandbox limits in effect (next release)
+## See the sandbox limits in effect
 
 In a disposable project, compare the status below the terminal composer with
 `/settings`, `/mode` and `/sandbox`. In a loaded browser or desktop chat, open
@@ -69,31 +69,31 @@ fully blocks command networks, expect **commands offline** and **web tools
 blocked**. Bonsai can still handle eligible localhost and selected HTTPS
 reads while the shell stays offline.
 
-## Find the stop key (next release)
+## Find the stop key
 
 Press Esc while Bonsai is working with an empty draft and no queued
 messages. The hint explains that Ctrl+C stops the run. Check that the run
 continues until you actually press Ctrl+C.
 
-## Reuse a prompt (next release)
+## Reuse a prompt
 
 Send “Explain how the parser works”, then reopen the same project.
 Press Ctrl+R, type `parser` and press Enter. The prompt should appear
 in the composer, ready to edit. It waits for a separate Enter to send.
 
-## Edit a draft in your editor (next release)
+## Edit a draft in your editor
 
 Start Bonsai with `VISUAL=vim bonsai`. Type a draft and press F6. Add a
 line, save and quit the editor. Check that the composer contains both
 lines and that nothing was sent. Leave any attachment markers in order.
 
-## Start a chat from the command line (next release)
+## Start a chat from the command line
 
 Try `bonsai "Explain how the tests are organized"`. After setup, check
 that Bonsai sends the request once and leaves the terminal open for a
 follow-up. Use `-p` when you want the answer printed before exit.
 
-## Check permissions before a headless edit (next release)
+## Check permissions before a headless edit
 
 Run `bonsai -p "Add a test for empty input"` at the default Ask level in
 a disposable project. Check that the warning appears before work starts.
@@ -101,7 +101,7 @@ Headless mode cannot ask for approval. Use the terminal app to approve
 individual steps, or choose `--autonomy balanced` for routine edits and
 checks that the policy permits.
 
-## Search saved chats in the terminal (next release)
+## Search saved chats in the terminal
 
 Open `/search`, type a phrase from an earlier chat and press Enter. Try
 `/search parser` to skip the prompt. Matches include the project and
@@ -117,14 +117,14 @@ revised each line, **Overall** should show the two final additions (`+2 -0`).
 Press `e` to see the last edit, `[` to step back and `e` to return. Try
 `←` and `→` on a narrow terminal to read a long line.
 
-## Inspect delegated work in the terminal (next release)
+## Inspect delegated work in the terminal
 
 Ask Bonsai to “Have one agent review the tests and another check the docs.”
 Open `/work` or press F9, then Tab to **Jobs**. Check that each agent has a
 separate status. Press Enter to read the result before the prompt and steps.
 Press Esc and F5 to refresh the list while a run finishes.
 
-## Find options for one command (next release)
+## Find options for one command
 
 Run `bonsai help web` and compare it with `bonsai web --help`. Both should
 show the same web options and examples. Try `bonsai help recovery diff` for
@@ -142,7 +142,7 @@ To verify, upgrade a disposable database and run both commands from a
 temporary `BONSAI_HOME`. Check that unrelated files and the newest usable
 backup are still present.
 
-## Find chats by task (next release)
+## Find chats by task
 
 When the first answer leaves a chat unnamed, Bonsai uses the task in
 your request. With the web verifier's mock model, send
@@ -150,7 +150,7 @@ your request. With the web verifier's mock model, send
 the sidebar. Send a follow-up and reopen the chat. The title should
 stay the same. Hover over it in Mission Control to read the full name.
 
-## Let a goal choose whether to delegate (next release)
+## Let a goal choose whether to delegate
 
 Try `/goal Compare the parser errors with the formatter errors and add a test
 for a discrepancy` in a disposable project. Bonsai can use foreground
@@ -159,7 +159,7 @@ the goal. Review any saved worktree results first, then resume the goal.
 Try the same prompt with “Work solo” to keep it in one agent. For an explicit
 plan you can review before starting, use experimental `/batch`.
 
-## Review chats before deleting them (next release)
+## Review chats before deleting them
 
 In a disposable project with three idle chats, open **⋯ → Delete chats**
 in the browser or desktop sidebar. Check that nothing is selected. Tick
@@ -182,7 +182,7 @@ preview in the same browser chat. The browser itself cannot grant trust.
 Only a folder trusted before startup can supply a local `.env` file.
 Existing shell variables take precedence.
 
-## Find an earlier check in web chat (next release)
+## Find an earlier check in web chat
 
 Ask Bonsai to run your project's tests. Then ask “What do those tests
 cover?” without running any commands. Open **Checks** from the context
@@ -191,13 +191,13 @@ Ask for an edit and check that the old result now mentions the change.
 In **Review**, use **Finished runs** to select the earlier result, then
 **View in chat** to return to it.
 
-## Read long command output in the browser (next release)
+## Read long command output in the browser
 
 Ask Bonsai to run a command that prints thousands of lines and changes
 nothing. Open its **Terminal** card and choose **Open full output**. The run
 should not report any changed files.
 
-## Start a chat with a file or screenshot (next release)
+## Start a chat with a file or screenshot
 
 In the browser, open **New chat** in a trusted project containing
 `cart.py`. Type `@car`, then press Enter to insert the file. Try `/model`
@@ -933,7 +933,7 @@ text.
 Found a problem? `/bug <what happened>` collects the details in a local file that
 you can read before you share it.
 
-## Keep a deferred question answer in saved chat history (next release)
+## Keep a deferred question answer in saved chat history
 
 When a coding agent asks a question while doing independent work, choose an
 option and let it continue. Its **Answer received** history row keeps the

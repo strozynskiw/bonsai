@@ -1,6 +1,36 @@
 {
   "releases": [
     {
+      "version": "0.13.0",
+      "date": "2026-12-31",
+      "highlights": [
+        {
+          "title": "Answer fewer approval prompts",
+          "detail": "At Balanced, Bonsai runs project code without asking when the sandbox blocks the network. Pushes and credential files still need your approval."
+        },
+        {
+          "title": "Tell the agent what to do instead",
+          "detail": "When you refuse an action, press E in the terminal or choose Deny and explain in the browser. The agent reads your line and carries on in the same turn."
+        },
+        {
+          "title": "Get edits tested automatically",
+          "detail": "After an edit, Bonsai runs your project's quick tests and tries to fix failures. It skips tests that need approval or take over a minute."
+        },
+        {
+          "title": "Start and reuse prompts in the terminal",
+          "detail": "Run bonsai \"your request\" to start a chat. Press Ctrl+R to find an earlier prompt, or F6 to write a long one in your editor."
+        },
+        {
+          "title": "Add files and images to a new chat",
+          "detail": "In the browser, type @ to add a file to your first message, or attach, paste or drop an image."
+        },
+        {
+          "title": "Read long chats more easily",
+          "detail": "In the browser, finished steps fold into one row, and Open full output shows everything a long command printed."
+        }
+      ]
+    },
+    {
       "version": "0.12.0",
       "date": "2026-12-30",
       "highlights": [
