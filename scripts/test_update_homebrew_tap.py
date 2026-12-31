@@ -53,6 +53,12 @@ class UpdateHomebrewTapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive must be"):
             UPDATER.parse_assets(manifest, "v1.2.3")
 
+    def test_ignores_the_windows_build(self) -> None:
+        manifest = json.loads((FIXTURES / "release-manifest.json").read_text(encoding="utf-8"))
+        expected = UPDATER.parse_assets(manifest, "v1.2.3")
+        manifest["assets"].append({"target": "x86_64-pc-windows-msvc"})
+        self.assertEqual(UPDATER.parse_assets(manifest, "v1.2.3"), expected)
+
     def test_rejects_asset_without_a_supported_target(self) -> None:
         manifest = json.loads(
             (FIXTURES / "release-manifest.json").read_text(encoding="utf-8")

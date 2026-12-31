@@ -20,6 +20,8 @@ TARGETS = {
     "aarch64-unknown-linux-gnu": "arm64_linux",
     "x86_64-unknown-linux-gnu": "x86_64_linux",
 }
+# Released, but Homebrew does not run there.
+OTHER_TARGETS = ("x86_64-pc-windows-msvc",)
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,8 @@ def parse_assets(manifest: dict[str, Any], tag: str) -> dict[str, ReleaseAsset]:
         if not isinstance(raw, dict):
             raise ValueError("manifest asset entries must be objects")
         target = raw.get("target")
+        if target in OTHER_TARGETS:
+            continue
         if not isinstance(target, str) or target not in TARGETS:
             raise ValueError(f"manifest contains unsupported target: {target!r}")
         if target in assets:
@@ -76,7 +80,7 @@ def parse_assets(manifest: dict[str, Any], tag: str) -> dict[str, ReleaseAsset]:
     missing = set(TARGETS) - set(assets)
     if missing:
         raise ValueError(
-            "manifest targets must be exactly the four supported targets "
+            "manifest targets must be the four that Homebrew supports "
             f"(missing: {', '.join(sorted(missing))})"
         )
     return assets
