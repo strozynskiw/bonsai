@@ -17,7 +17,10 @@ E2E_NO_PROVIDER=
 # would otherwise hide a failure to persist the skip.
 tui_start 140 38 '(Coding|Planning) ·' keep || e2e_done
 forbid "skipped setup stays dismissed after restarting" "Welcome to Bonsai"
+# The trust question can open a moment after the first screen.
+expect "the trust question opens" "Workspace trust"
 tui_keys Escape
+forbid "Escape closes the trust question" "Workspace trust"
 tui_keys "/settings" Enter
 for section in Model Safety Appearance Chats; do
   expect "settings groups include $section" "$section"
