@@ -14,3 +14,5 @@ pub(crate) mod test_env;
 pub(crate) mod time;
 pub(crate) mod tool_args;
 pub(crate) mod utf8;
+#[cfg(windows)]
+pub(crate) mod windows_private;

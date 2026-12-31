@@ -1,4 +1,5 @@
-//! Bearer material is generated locally, stored only in an exclusive 0600 file.
+//! Bearer material is generated locally, stored only in an exclusive file that
+//! no other account can open.
 use crate::storage::{Storage, server_api::ApiToken};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
@@ -77,23 +78,21 @@ fn token_path(root: &Path, output: &Path) -> Result<std::path::PathBuf> {
     Ok(parent.join(output.file_name().context("Missing token filename")?))
 }
 fn private_write(path: &Path, bytes: &[u8]) -> Result<std::fs::File> {
+    use std::io::Write;
     #[cfg(unix)]
-    {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let mut file = std::fs::OpenOptions::new()
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(file)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, bytes);
-        anyhow::bail!("Private server credentials are not supported on this platform")
-    }
+            .open(path)?
+    };
+    #[cfg(windows)]
+    let mut file = crate::util::windows_private::create_new(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(file)
 }
 
 /// Private launch credential. Its ID binds the generated name to the file
@@ -125,8 +124,11 @@ impl StartupToken {
         let secret = random_id()?;
         // Until activation below, these bytes cannot authorize any request.
         let file = private_write(&path, secret.as_bytes())?;
+        // On Windows a lock would also stop the launcher from reading the file.
+        // The open handle marks the owner there.
+        #[cfg(unix)]
         file.try_lock().context("Cannot lock startup token")?;
-        let id = startup_id(&path, &file.metadata()?).context("Invalid startup file")?;
+        let id = open_startup_id(&path, &file)?.context("Invalid startup file")?;
         let token = Self {
             id,
             path,
@@ -159,49 +161,87 @@ impl StartupToken {
     }
 }
 
+fn startup_name(path: &Path) -> Option<&str> {
+    let name = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("server-token-web-")?;
+    (name.len() == 43
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then_some(name)
+}
+
 // Bind the startup-only ID to an unchanged, single-link file. Neither reads
 // nor access times affect it. No path, timestamp, or inode is stored in clear.
-fn startup_id(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+fn startup_id(name: &str, length: u64, identity: Option<String>) -> Option<String> {
+    let identity = identity.filter(|_| length == 43)?;
+    Some(format!("web1-{}", digest(&format!("{name}:{identity}"))))
+}
+
+#[cfg(unix)]
+fn file_identity(meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    (meta.is_file()
+        && meta.nlink() == 1
+        && meta.uid() == nix::unistd::geteuid().as_raw()
+        && meta.mode() & 0o077 == 0)
+        .then(|| {
+            format!(
+                "{}:{}:{}:{}:{}:{}",
+                meta.dev(),
+                meta.ino(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.mtime(),
+                meta.mtime_nsec()
+            )
+        })
+}
+
+/// The ID of a startup file that is already open.
+fn open_startup_id(path: &Path, file: &std::fs::File) -> Result<Option<String>> {
+    let Some(name) = startup_name(path) else {
+        return Ok(None);
+    };
+    let meta = file.metadata()?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let name = path
-            .file_name()?
-            .to_str()?
-            .strip_prefix("server-token-web-")?;
-        if name.len() != 43
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            || !meta.is_file()
-            || meta.nlink() != 1
-            || meta.uid() != nix::unistd::geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-            || meta.len() != 43
-        {
-            return None;
-        }
-        let identity = format!(
-            "{name}:{}:{}:{}:{}:{}:{}",
-            meta.dev(),
-            meta.ino(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-            meta.mtime(),
-            meta.mtime_nsec()
-        );
-        Some(format!("web1-{}", digest(&identity)))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, meta);
-        None
-    }
+    let identity = file_identity(&meta);
+    #[cfg(windows)]
+    let identity = crate::util::windows_private::identity(file)?;
+    Ok(startup_id(name, meta.len(), identity))
+}
+
+/// The ID of the startup file at `path`, without following a link.
+fn startup_id_at(path: &Path) -> std::io::Result<Option<String>> {
+    let Some(name) = startup_name(path) else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    let (length, identity) = {
+        let meta = path.symlink_metadata()?;
+        (meta.len(), file_identity(&meta))
+    };
+    #[cfg(windows)]
+    let (length, identity) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        let file = std::fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        (
+            file.metadata()?.len(),
+            crate::util::windows_private::identity(&file)?,
+        )
+    };
+    Ok(startup_id(name, length, identity))
 }
 
 fn remove_if_owned(path: &Path, id: &str) -> Result<()> {
-    match path.symlink_metadata() {
-        Ok(meta) if startup_id(path, &meta).as_deref() == Some(id) => std::fs::remove_file(path)?,
+    match startup_id_at(path) {
+        Ok(found) if found.as_deref() == Some(id) => std::fs::remove_file(path)?,
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
@@ -209,11 +249,36 @@ fn remove_if_owned(path: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Open a startup file that no running server still holds.
+fn open_abandoned(path: &Path) -> Option<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        let file = options.open(path).ok()?;
+        file.try_lock().ok()?;
+        Some(file)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        };
+        // Refusing to share writes fails while the owner's handle is open.
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(path)
+            .ok()
+    }
+}
+
 /// Only called under this workspace's exclusive server lock. A second lock
 /// on the particular file protects sleeping owners even past their TTL.
-#[cfg(unix)]
 pub(super) async fn clean_expired_startups(storage: &Storage, root: &Path) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let workspace = root.to_string_lossy();
     for entry in std::fs::read_dir(storage.home_dir())? {
         let entry = entry?;
@@ -225,25 +290,16 @@ pub(super) async fn clean_expired_startups(storage: &Storage, root: &Path) -> Re
             continue;
         }
         let path = entry.path();
-        let Some(id) = path
-            .symlink_metadata()
-            .ok()
-            .and_then(|meta| startup_id(&path, &meta))
-        else {
+        let Ok(Some(id)) = startup_id_at(&path) else {
             continue;
         };
         if !storage.api_token_expired(&workspace, &id).await? {
             continue;
         }
-        let Ok(file) = std::fs::File::options()
-            .read(true)
-            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-            .open(&path)
-        else {
+        let Some(file) = open_abandoned(&path) else {
             continue;
         };
-        if file.try_lock().is_err() || startup_id(&path, &file.metadata()?).as_deref() != Some(&id)
-        {
+        if open_startup_id(&path, &file)?.as_deref() != Some(&id) {
             continue;
         }
         // The issuing server holds this lock until renewal has stopped.

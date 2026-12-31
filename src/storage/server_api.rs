@@ -245,7 +245,6 @@ impl Storage {
         Ok(())
     }
     /// Confirm ownership and expiry before even opening a possible crash file.
-    #[cfg(unix)]
     pub(crate) async fn api_token_expired(&self, workspace: &str, id: &str) -> Result<bool> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM server_tokens WHERE id=? AND workspace=? AND expires_at_ms<=?)",

@@ -108,7 +108,6 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     };
     let epoch = super::auth::random_id()?;
     let artifacts = super::artifacts::Artifacts::new(storage.home_dir())?;
-    #[cfg(unix)]
     if let Err(error) = super::auth::clean_expired_startups(&storage, root).await {
         tracing::warn!(%error, "Could not clean up expired startup tokens");
     }
