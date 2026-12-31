@@ -6,6 +6,7 @@ pub(crate) mod gh;
 pub(crate) mod git;
 pub(crate) mod home;
 pub(crate) mod http;
+pub(crate) mod paths;
 pub(crate) mod shell;
 pub(crate) mod slug;
 pub(crate) mod sync;

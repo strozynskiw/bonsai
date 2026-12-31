@@ -9,6 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use thiserror::Error;
 
 use crate::tool::risk::names_credentials;
+use crate::util::paths::shown;
 
 /// A larger folder is only looked at in part, so typing stays quick.
 const MAX_SUGGESTED_ENTRIES: usize = 1_000;
@@ -254,7 +255,7 @@ impl ReadFolders {
         // The credential check of the tools looks only below the folder.
         if folder.starts_with(state)
             || holds(state)
-            || names_credentials(&folder.to_string_lossy().to_ascii_lowercase())
+            || names_credentials(&shown(&folder).to_string_lossy().to_ascii_lowercase())
         {
             return Err(ReadFolderError::Private(folder));
         }
@@ -491,7 +492,7 @@ mod tests {
                 assert!(shown.contains("shop_page"), "{shown}");
             } else {
                 assert!(
-                    shown.contains(&file.display().to_string()),
+                    shown.contains(&crate::util::paths::shown(&file).display().to_string()),
                     "{}: {shown}",
                     tool.name()
                 );

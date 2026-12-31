@@ -450,7 +450,8 @@ fn names_removal(lower: &str) -> bool {
 
 /// A literal path that stays below the working directory.
 fn is_workspace_path(path: &str) -> bool {
-    !path.starts_with(['/', '~', '-', '<', '>', '|', '&'])
+    !is_full_path(path)
+        && !path.starts_with(['~', '-', '<', '>', '|', '&'])
         && !path.contains(['$', '`', '*', '?', '['])
         && !path.split('/').any(|component| component == "..")
 }
@@ -1049,6 +1050,9 @@ fn names_publication(task: &str) -> bool {
 /// a mounted folder is open to whatever the image does.
 fn host_access_tier(args: &[&str]) -> Option<RiskTier> {
     let mounted = |source: &str| {
+        if is_full_path(source) && !source.starts_with('/') {
+            return Some(RiskTier::High);
+        }
         let source = source.split(':').next().unwrap_or(source);
         if (!source.is_empty() && source.trim_matches('/').is_empty())
             || source.ends_with("docker.sock")
@@ -1540,7 +1544,7 @@ fn dangerous_redirect_target(target: &str) -> Option<RiskTier> {
     if is_scratch_path(target) && !target.split('/').any(|part| part.starts_with('.')) {
         return Some(RiskTier::Medium);
     }
-    if target.starts_with('/') || is_home_path(target) {
+    if is_full_path(target) || is_home_path(target) {
         return Some(RiskTier::High);
     }
     Some(RiskTier::Medium)
@@ -2235,7 +2239,7 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
     let mut remote_or_out_of_tree = false;
     for (index, token) in args.iter().enumerate() {
         let trimmed = token.trim_matches(['\'', '"']);
-        if (trimmed.starts_with('/') && !is_scratch_path(trimmed)) || trimmed.starts_with('~') {
+        if (is_full_path(trimmed) && !is_scratch_path(trimmed)) || trimmed.starts_with('~') {
             remote_or_out_of_tree = true;
         }
         if shows_foreign_file(trimmed) {
@@ -2613,7 +2617,8 @@ fn reads_sensitive_path(prog: &str, words: &[&str]) -> bool {
 
 pub(in crate::tool) fn looks_like_sensitive_path(path: &str) -> bool {
     let normalized = path.trim_matches(['\'', '"']).replace('\\', "/");
-    if normalized.starts_with('/')
+    if is_full_path(&normalized)
+        || is_full_path(path.trim_matches(['\'', '"']))
         || normalized.starts_with('~')
         || normalized.starts_with("${home}")
         || normalized.starts_with("$home")
@@ -2621,6 +2626,17 @@ pub(in crate::tool) fn looks_like_sensitive_path(path: &str) -> bool {
         return !matches!(normalized.as_str(), "/dev/null" | "/dev/zero");
     }
     names_credentials(&normalized)
+}
+
+/// Whether a word names a place by its full path instead of one below the
+/// working directory. Windows also accepts `\` between the names, so there a
+/// way out such as `..\other` counts too: the rules for `..` look for `/`.
+fn is_full_path(path: &str) -> bool {
+    path.starts_with('/')
+        || crate::util::paths::starts_with_drive(path)
+        || (cfg!(windows)
+            && path.contains('\\')
+            && (path.starts_with('\\') || path.split(['/', '\\']).any(|part| part == "..")))
 }
 
 /// Whether a path, wherever it is, names a well-known place for credentials.
@@ -2793,6 +2809,30 @@ mod tests {
 
     fn tier(command: &str) -> RiskTier {
         classify_bash(&analyze_command(command))
+    }
+
+    #[test]
+    fn a_path_on_a_windows_drive_leaves_the_project() {
+        for command in [
+            "cat C:/Users/a/notes.txt",
+            r"cat 'C:\Users\a\notes.txt'",
+            r"cat '\Users\a\notes.txt'",
+            "echo x > C:/Users/a/notes.txt",
+            "docker run -v C:/Users/a:/data image",
+        ] {
+            assert!(tier(command) >= RiskTier::High, "{command}");
+        }
+        for command in ["cat src/a.rs", "git show HEAD:src/a.rs"] {
+            assert_eq!(tier(command), RiskTier::ReadOnly, "{command}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_way_out_with_backslashes_leaves_the_project() {
+        for command in [r"cat '..\other\a.txt'", r"echo x > '..\other\a.txt'"] {
+            assert!(tier(command) >= RiskTier::High, "{command}");
+        }
     }
 
     #[test]
