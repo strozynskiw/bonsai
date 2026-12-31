@@ -4082,7 +4082,11 @@ mod tests {
             !invalidated.contains("verification cache hit"),
             "{invalidated}"
         );
-        assert!(invalidated.contains("src/lib.rs:1:"), "{invalidated}");
+        let place = std::path::Path::new("src").join("lib.rs");
+        assert!(
+            invalidated.contains(&format!("{}:1:", place.display())),
+            "{invalidated}"
+        );
         let failed_key = VerificationCacheKey {
             cwd: fixture.project_root.clone(),
             command: "cargo check --offline".to_string(),
