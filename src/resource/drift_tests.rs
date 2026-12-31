@@ -457,6 +457,7 @@ fn slash_command_docs_mentions_resolve_to_registered_commands() {
         if token == "/command"
             || token == "/review-pr"
             || rest.len() < 2
+            || (cfg!(not(unix)) && matches!(token, "/rewind" | "/fork"))
             || rest.contains('/')
             || !rest
                 .chars()
@@ -528,6 +529,8 @@ fn slash_command_docs_headless_column_matches_the_registry() {
 }
 
 /// `/help` and the `/` menu follow the registry, so the page has its order.
+/// The page describes every command, and Windows leaves out `/rewind`.
+#[cfg(unix)]
 #[test]
 fn slash_command_docs_have_the_order_of_help() {
     let everyday = |command: &&crate::commands::CommandMetadata| {

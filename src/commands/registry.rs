@@ -2019,7 +2019,8 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 76 + usize::from(cfg!(unix)));
+        // /rewind and /fork need Unix.
+        assert_eq!(COMMANDS.len(), 75 + 2 * usize::from(cfg!(unix)));
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

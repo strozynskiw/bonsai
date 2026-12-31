@@ -600,11 +600,10 @@ mod tests {
         let skill = registry.get("deploy").expect("deploy skill");
         assert_eq!(skill.description, "Ship the release");
         assert_eq!(skill.body, "Run the deploy script.");
-        assert!(
-            skill
-                .render_for_context()
-                .contains(&format!("{:?}", root.path().join(".bonsai/skills/deploy")))
-        );
+        assert!(skill.render_for_context().contains(&format!(
+            "{:?}",
+            root.path().join(".bonsai").join("skills").join("deploy")
+        )));
         assert!(!skill.is_global());
     }
 
@@ -940,7 +939,7 @@ mod tests {
         assert!(skill.is_global());
         let rendered = skill.render_for_context();
         assert!(rendered.contains("global bonsai skills"));
-        assert!(rendered.contains(&format!("{:?}", home.path().join("skills/g"))));
+        assert!(rendered.contains(&format!("{:?}", home.path().join("skills").join("g"))));
         assert!(rendered.contains("the body"));
     }
 

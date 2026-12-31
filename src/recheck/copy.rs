@@ -90,7 +90,8 @@ fn remove_abandoned(parent: &Path) {
     }
 }
 
-#[cfg(test)]
+// Windows cannot change the time of a folder opened this way.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -264,7 +264,9 @@ mod tests {
         fs::write(path(2), b"interrupted copy")?;
         fs::write(path(3), b"")?;
         for n in 1..=3 {
-            fs::File::open(path(n))?
+            fs::File::options()
+                .write(true)
+                .open(path(n))?
                 .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(n))?;
         }
         assert_eq!(prune_migration_backups(&storage.paths, None).await?, 0);
@@ -312,7 +314,7 @@ mod tests {
         for n in 1..=4 {
             let path = backup(n);
             fs::copy(storage.db_path(), &path).unwrap();
-            let file = fs::File::open(path).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
             file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(n))
                 .unwrap();
         }
