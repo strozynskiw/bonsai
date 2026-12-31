@@ -895,7 +895,7 @@ async fn commands_that_need_one_resource_run_one_at_a_time() {
         let lock = project.db.temp_dir.path().join("in-use");
         let check = format!(
             "integration_tests() {{ mkdir {0} || echo OVERLAP; sleep 0.5; rmdir {0} 2>/dev/null; }}; integration_tests",
-            lock.display()
+            crate::util::paths::in_shell(&lock)
         );
         let steps = |me: &str, other: &str| vec![signal(me), wait(other), bash(&check)];
         project

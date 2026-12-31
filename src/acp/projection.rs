@@ -831,7 +831,13 @@ mod tests {
                 serde_json::to_value(update).unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(json!(projected), fixture["updates"]);
+        let mut projected = json!(projected);
+        if cfg!(windows) {
+            // The sample shows Unix paths.
+            let text = projected.to_string().replace(r"\\", "/");
+            projected = serde_json::from_str(&text).unwrap();
+        }
+        assert_eq!(projected, fixture["updates"]);
     }
 
     /// Every `SessionEvent` kind the HTTP contract publishes has exactly one

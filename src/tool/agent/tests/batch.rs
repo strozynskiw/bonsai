@@ -264,7 +264,14 @@ async fn an_invalid_batch_launches_nothing() {
         ),
         (with("tools", json!([])), "`tools` is empty"),
         (
-            with("prompt", json!("read /usr/bin/env now")),
+            with(
+                "prompt",
+                json!(if cfg!(windows) {
+                    r"read C:\Windows\System32\cmd.exe now"
+                } else {
+                    "read /usr/bin/env now"
+                }),
+            ),
             "outside the current project",
         ),
         (with("limits", json!({"turns": 0})), "greater than zero"),

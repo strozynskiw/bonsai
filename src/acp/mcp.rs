@@ -111,7 +111,7 @@ mod tests {
             (
                 McpServerConfig {
                     transport: McpTransportConfig::Stdio {
-                        command: "/bin/sh".into(),
+                        command: crate::util::shell::user_shell(),
                         args: vec!["--stdio".into()],
                         env: BTreeMap::new(),
                         cwd: None,
@@ -130,7 +130,8 @@ mod tests {
     fn editor_stdio_is_a_reference_not_an_argument_or_environment_override() {
         let home = tempfile::tempdir().unwrap();
         let mut config = config(home.path());
-        let approved = McpServerStdio::new("editor-alias", "/bin/sh").args(vec!["--stdio".into()]);
+        let approved = McpServerStdio::new("editor-alias", crate::util::shell::user_shell())
+            .args(vec!["--stdio".into()]);
         assert!(validate(&[McpServer::Stdio(approved.clone())], &config).is_ok());
         assert!(
             validate(
