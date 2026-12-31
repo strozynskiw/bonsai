@@ -151,15 +151,20 @@ async function check() {
         const deny = panel.getByRole('button', {name:'Deny', exact:true});
         const refusal = await deny.boundingBox();
         assert.ok(more && refusal && more.height >= 44 && more.width >= 44 &&
-          Math.abs(more.y - refusal.y) < 2 && more.y + more.height <= box.y + box.height,
-          'Keep More options beside the immediate decisions so a long diff cannot clip it');
+          more.y >= refusal.y + refusal.height && more.y + more.height <= box.y + box.height,
+          'Keep More options in a second row inside the card so a long diff cannot clip it');
+        assert.ok(await panel.locator('.actions > button, summary').evaluateAll(nodes => nodes.every(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size === 1;
+        })), 'No choice may break its label at ' + width);
         await deny.focus();
         await page.keyboard.press('Tab');
         const explain = panel.getByRole('button', { name: 'Deny and explain…', exact: true });
         assert.ok(await explain.evaluate(node => node === document.activeElement));
         const bounds = await explain.boundingBox();
         assert.ok(bounds && bounds.width >= 44 && bounds.height >= 44 &&
-          bounds.x >= refusal.x + refusal.width && bounds.x + bounds.width <= more.x);
+          Math.abs(bounds.y - more.y) < 2 && bounds.x + bounds.width <= more.x);
         await page.keyboard.press('Enter');
         const field = panel.getByRole('textbox');
         assert.ok(await field.evaluate(node => node === document.activeElement));

@@ -12,12 +12,12 @@ export const REWIND_MODES = [
 export function rewindReason(code) {
   return {
     resume_required: 'Load this session first.',
-    session_busy: 'Stop the run and background tasks, then refresh.',
+    session_busy: 'Stop the run and background tasks, then try again.',
     worktree_unavailable: 'Check Git for index conflicts.',
     start_queued: 'Cancel the queued start first.',
     fork_unconfirmed: 'Check Mission Control for the fork before retrying.',
-    checkpoint_changed: 'Session changed. Refresh checkpoints.',
-    checkpoint_not_found: 'Checkpoint unavailable. Refresh checkpoints.',
+    checkpoint_changed: 'The chat has moved on. Try again.',
+    checkpoint_not_found: 'That message is no longer available. Try again.',
     rewind_conflict: 'File conflict or missing history. Check files or rewind conversation only.',
     workspace_untrusted: TRUST_HINT,
     recovery_required: 'Stop the server and use local recovery before resuming.',
@@ -177,10 +177,9 @@ export class RewindDialog {
     this.treeNote = node('p', 'rewind-footnote', 'Fork in Ask mode from this checkout, including local changes.');
     body.append(this.target, this.forkNote, this.status, this.error, label, this.points, modes, this.fileNote, this.rewindNote, this.treeNote);
     const foot = node('footer', 'rewind-actions');
-    this.refresh = button('Refresh checkpoints', () => this.flow.load(this.id));
-    this.resume = button('Load session', () => this.flow.load(this.id, true));
+    this.refresh = button('Try again', () => this.#read(this.id));
     this.submit = button('Rewind conversation', () => this.flow.submit(this.id), 'button danger');
-    foot.append(this.refresh, this.resume, this.submit);
+    foot.append(this.refresh, this.submit);
     dialog.append(head, body, foot);
     dialog.addEventListener('close', () => { if (!dialog.open) this.id = null; });
     dialog.addEventListener('keydown', event => {
@@ -202,7 +201,12 @@ export class RewindDialog {
     this.render();
     if (!this.dialog.open) this.dialog.showModal();
     this.heading.focus();
-    if (!row.request) void this.flow.load(id);
+    if (!row.request) void this.#read(id);
+  }
+  /** Opening the dialog asks for this chat, so a stored one is loaded for it. */
+  async #read(id) {
+    await this.flow.load(id);
+    if (this.id === id && this.flow.state(id).listing?.reason === 'resume_required') await this.flow.load(id, true);
   }
   sync(id) { if (this.dialog.open && id !== this.id) this.dialog.close(); }
   render() {
@@ -241,9 +245,8 @@ export class RewindDialog {
       input.checked = input.value === row.mode;
       input.disabled = row.phase !== 'ready' || (input.value !== 'conversation' && !!fileNote);
     }
-    this.refresh.hidden = !!row.request;
-    this.refresh.disabled = loading;
-    this.resume.hidden = !!row.request || row.listing?.reason !== 'resume_required';
+    // One main action. Reading again only helps when something is in the way.
+    this.refresh.hidden = !!row.request || loading || !row.error && row.listing?.ready !== false;
     this.submit.textContent = fork
       ? row.phase === 'uncertain' ? 'Check fork result' : row.phase === 'working' ? 'Creating fork…' : 'Create fork'
       : row.phase === 'uncertain' ? 'Check rewind result'
@@ -253,8 +256,7 @@ export class RewindDialog {
     // it to the next useful control, without interrupting a reader elsewhere.
     if (phaseChanged && this.dialog.open && document.activeElement === document.body && !loading && row.phase !== 'working') {
       const target = row.phase === 'uncertain' ? this.submit
-        : ['refused', 'load_error'].includes(row.phase) ? this.refresh
-        : !this.resume.hidden ? this.resume : !this.points.disabled ? this.points : this.heading;
+        : !this.refresh.hidden ? this.refresh : !this.points.disabled ? this.points : this.heading;
       target.focus();
     }
   }
