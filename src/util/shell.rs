@@ -4,7 +4,56 @@ use std::borrow::Cow;
 use std::path::Path;
 
 /// The shell used when `$SHELL` is unset — and by every test.
-pub(crate) const POSIX_SHELL: &str = "/bin/sh";
+#[cfg(unix)]
+fn posix_shell() -> String {
+    "/bin/sh".to_string()
+}
+
+/// Commands are written for a POSIX shell. On Windows that is the Bash that
+/// comes with Git, which bonsai needs anyway.
+#[cfg(windows)]
+fn posix_shell() -> String {
+    static BASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BASH.get_or_init(|| {
+        let folder = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let on_path: Vec<_> = std::env::split_paths(&path).collect();
+        let installed = [
+            folder("ProgramFiles"),
+            folder("ProgramW6432"),
+            folder("LOCALAPPDATA").map(|local| local.join("Programs")),
+        ];
+        let installed: Vec<_> = installed
+            .into_iter()
+            .flatten()
+            .map(|programs| programs.join("Git"))
+            .collect();
+        // A missing file is still named in full. A bare `bash` could start the
+        // one in System32, which runs in a Linux virtual machine.
+        git_bash(&on_path, &installed)
+            .unwrap_or_else(|| r"C:\Program Files\Git\bin\bash.exe".into())
+            .to_string_lossy()
+            .into_owned()
+    })
+    .clone()
+}
+
+/// Find Git's Bash next to a `git.exe` on `PATH`, else in the usual folders.
+#[cfg(any(windows, test))]
+fn git_bash(
+    on_path: &[std::path::PathBuf],
+    installed: &[std::path::PathBuf],
+) -> Option<std::path::PathBuf> {
+    let beside_git = on_path
+        .iter()
+        .filter(|folder| folder.is_absolute() && folder.join("git.exe").is_file())
+        // Git\cmd and Git\bin, or Git\mingw64\bin.
+        .flat_map(|folder| folder.ancestors().skip(1).take(2));
+    beside_git
+        .chain(installed.iter().map(std::path::PathBuf::as_path))
+        .map(|git| git.join("bin").join("bash.exe"))
+        .find(|bash| bash.is_file())
+}
 
 /// The shell named by `$SHELL`, or `None` when the variable is unset.
 ///
@@ -22,10 +71,13 @@ fn configured_shell() -> Option<String> {
 /// their terminal.
 #[cfg(not(test))]
 pub(crate) fn user_shell() -> String {
-    configured_shell().unwrap_or_else(|| POSIX_SHELL.to_string())
+    // Git Bash sets SHELL to a path that only exists inside Git Bash.
+    configured_shell()
+        .filter(|shell| cfg!(unix) || Path::new(shell).is_file())
+        .unwrap_or_else(posix_shell)
 }
 
-/// The shell every test runs commands in: [`POSIX_SHELL`], never the
+/// The shell every test runs commands in: [`posix_shell`], never the
 /// developer's own.
 ///
 /// Test commands are POSIX — `i=0`, `$$`, `$!`, `for i in $(seq 1 5000)` — so on
@@ -35,7 +87,7 @@ pub(crate) fn user_shell() -> String {
 /// shell happened to accept the syntax.
 #[cfg(test)]
 pub(crate) fn user_shell() -> String {
-    POSIX_SHELL.to_string()
+    posix_shell()
 }
 
 /// Model-issued shell commands default to Bash. The operator can opt into
@@ -50,7 +102,7 @@ pub(crate) fn model_shell() -> String {
     if Path::new(BASH).is_file() {
         BASH.to_string()
     } else {
-        POSIX_SHELL.to_string()
+        posix_shell()
     }
 }
 
@@ -149,9 +201,37 @@ mod tests {
     }
 
     #[test]
+    fn git_bash_is_found_beside_git_and_never_in_a_relative_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |path: &str| {
+            let path = home.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let folder = |path: &str| home.path().join(path);
+        file("System32/bash.exe");
+        file("Git/cmd/git.exe");
+        file("Git/mingw64/bin/git.exe");
+        let bash = file("Git/bin/bash.exe");
+        let other = file("Other/bin/bash.exe");
+        for git in ["Git/cmd", "Git/mingw64/bin"] {
+            assert_eq!(
+                git_bash(&[folder("System32"), folder(git)], &[folder("Other")]),
+                Some(bash.clone())
+            );
+        }
+        assert_eq!(
+            git_bash(&[folder("System32")], &[folder("Missing"), folder("Other")]),
+            Some(other)
+        );
+        assert_eq!(git_bash(&["Git/cmd".into(), folder("System32")], &[]), None);
+    }
+
+    #[test]
     fn user_shell_ignores_the_developers_shell_under_test() {
         crate::util::test_env::with_var("SHELL", Some("/bin/fish"), || {
-            assert_eq!(user_shell(), POSIX_SHELL);
+            assert_eq!(user_shell(), posix_shell());
         });
     }
 
