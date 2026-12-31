@@ -603,7 +603,6 @@ pub(crate) fn sidebar_bonsai_active(app: &AppState) -> bool {
         return false;
     }
     app.transcript.is_empty()
-        && app.modal.is_none()
         && app.modal_ui.hidden_questions.is_empty()
         && app.plan.phases.is_empty()
         && app.todo.is_empty()

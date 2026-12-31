@@ -60,7 +60,45 @@ pub fn draw(f: &mut Frame, app: &AppState) {
         widgets::input::render(f, regions.input, regions.input_footer, app);
         widgets::input::set_cursor(f, regions.input, app);
     }
+    // The theme picker previews its colors on the screen behind it.
+    let previews = matches!(
+        app.modal,
+        Some(crate::tui::event::ModalKind::Picker(
+            crate::tui::event::PickerModal::ThemePicker { .. }
+        ))
+    );
+    if app.modal.is_some() && !previews {
+        for region in [Some(regions.main), regions.plan, regions.sidebar]
+            .into_iter()
+            .flatten()
+            .chain(regions.show_input.then_some(regions.input))
+        {
+            dim_backdrop(f, region);
+        }
+    }
     widgets::modal::render(f, area, app);
+}
+
+/// Fade what stays visible around a popup, so cut-off lines do not compete with
+/// it. The header and the status row keep their colors: they stay current.
+fn dim_backdrop(f: &mut Frame, area: Rect) {
+    use ratatui::style::Color;
+    const FADE: f32 = 0.6;
+    let base = theme::palette().bg;
+    let buffer = f.buffer_mut();
+    for position in area.intersection(buffer.area).positions() {
+        let cell = &mut buffer[position];
+        match (cell.fg, base) {
+            (Color::Rgb(..), Color::Rgb(..)) => {
+                cell.fg = theme::mix(cell.fg, base, FADE);
+                if matches!(cell.bg, Color::Rgb(..)) {
+                    cell.bg = theme::mix(cell.bg, base, FADE);
+                }
+            }
+            // Colors that cannot be blended are left to the terminal.
+            _ => cell.modifier.insert(Modifier::DIM),
+        }
+    }
 }
 
 pub(crate) fn draw_header(f: &mut Frame, area: Rect, app: &AppState, show_input: bool) {
@@ -1476,6 +1514,51 @@ mod tests {
                 "{command} should wait until something is typed, got {rendered:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_popup_keeps_the_welcome_tree_and_fades_what_is_behind_it() {
+        let _guard = theme::TEST_LOCK.blocking_lock();
+        let area = Rect::new(0, 0, 120, 36);
+        let draw_with = |modal| {
+            let mut app = AppState::new("codex", "m".to_string(), "bonsai".to_string(), None);
+            app.modal = modal;
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+            terminal.draw(|frame| draw(frame, &app)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let plain = draw_with(None);
+        let mode = draw_with(Some(crate::tui::event::ModalKind::Picker(
+            crate::tui::event::PickerModal::ModePicker {
+                rows: Vec::new(),
+                cursor: 0,
+            },
+        )));
+        let theme_picker = draw_with(Some(crate::tui::event::ModalKind::Picker(
+            crate::tui::event::PickerModal::ThemePicker {
+                cursor: 0,
+                original_theme: "forest".to_string(),
+            },
+        )));
+        // The welcome title, left of and above every dialog.
+        let title = (4..20)
+            .map(|x| (x, 3))
+            .find(|at| plain[*at].symbol() == "W")
+            .expect("welcome title");
+        assert_ne!(mode[title].fg, plain[title].fg, "the chat fades");
+        assert_eq!(theme_picker[title].fg, plain[title].fg, "previews do not");
+        for at in [(2, 0), (4, area.height - 1)] {
+            assert_eq!(mode[at], plain[at], "status rows stay as they are");
+        }
+        let right = |buffer: &ratatui::buffer::Buffer| {
+            (0..8)
+                .flat_map(|y| (80..120).map(move |x| (x, y)))
+                .map(|at| buffer[at].symbol().to_owned())
+                .collect::<String>()
+        };
+        assert_eq!(right(&mode), right(&plain), "the tree panel is unchanged");
+        assert!(right(&mode).contains("Bonsai"));
     }
 
     #[test]

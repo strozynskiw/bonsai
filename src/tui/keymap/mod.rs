@@ -445,7 +445,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+G",
         action: Some(KeyAction::CopyMode),
-        help: "copy mode: native terminal selection (or /select)",
+        help: "copy mode: select with the terminal (/select)",
         intent: |_| KeyIntent::Action(AppAction::Core(CoreAction::ToggleMouseCapture)),
     },
     GlobalChord {

@@ -328,7 +328,7 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
             (Fixed("Esc"), "return from sidebar or plan"),
             (
                 Fixed("Esc in chat"),
-                "steer queued messages, or show Ctrl+C on an empty draft",
+                "steer queued messages, or point to Ctrl+C",
             ),
             (All(A::SwitchAgent), "switch agent"),
             (Fixed("Tab"), "complete / cycle focus"),

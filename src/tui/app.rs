@@ -394,7 +394,7 @@ impl AppState {
     /// the event loop repaints at the poll cadence for the duration instead of
     /// the 1s idle interval, so the growth stays smooth.
     pub(crate) fn bonsai_growing(&self) -> bool {
-        if self.modes.reduced_motion || self.modes.screen_reader_mode {
+        if self.modes.reduced_motion || self.modes.screen_reader_mode || self.modal.is_some() {
             return false;
         }
         self.sidebar_bonsai.is_growing()

@@ -21,8 +21,11 @@ pub(super) const MODAL_CHROME_ROWS: u16 = 6;
 /// one-cell horizontal padding on each side. Content wraps at `width - this`.
 pub(super) const MODAL_FRAME_COLUMNS: u16 = 4;
 
-/// The five modal footprints. Width and height caps live here, so a new modal
-/// picks an existing tier instead of inventing another percentage.
+/// The modal footprints. Widths and height caps live here, so a new modal picks
+/// an existing tier instead of inventing another size.
+///
+/// Dialogs come in two fixed widths. Everything larger spans the terminal
+/// between the header and the status row, so no cut-off lines show beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModalFootprint {
     /// Decision dialogs: one question, one answer (confirms, choices).
@@ -31,33 +34,23 @@ pub(super) enum ModalFootprint {
     Picker,
     /// Wizards, forms and browsers, which need room for fields and columns.
     Form,
-    /// Reading surfaces, managers and tables.
+    /// Reading surfaces, managers, tables and Settings.
     Wide,
-    /// Surfaces that own the whole terminal (Settings, onboarding).
+    /// First-run setup, which has nothing behind it yet.
     Full,
 }
 
-impl ModalFootprint {
-    /// `(width percent, height cap percent)` of the terminal area.
-    const fn percents(self) -> (u16, u16) {
-        match self {
-            Self::Prompt => (74, 70),
-            Self::Picker => (74, 80),
-            Self::Form => (86, 88),
-            Self::Wide => (92, 92),
-            Self::Full => (100, 100),
-        }
-    }
+/// Columns a dialog leaves free on both sides together. With fewer, it takes
+/// the whole width instead of drawing its frame next to the one behind it.
+const MIN_BACKDROP_COLUMNS: u16 = 8;
 
-    /// Width floor for the tier: a prompt needs room for a wrapped question, a
-    /// wizard for a field label beside its value.
-    const fn min_width(self) -> u16 {
+impl ModalFootprint {
+    /// Fixed width of a dialog tier; `None` spans the terminal.
+    const fn columns(self) -> Option<u16> {
         match self {
-            Self::Prompt => 60,
-            Self::Picker => 48,
-            Self::Form => 52,
-            Self::Wide => 56,
-            Self::Full => MIN_MODAL_WIDTH,
+            Self::Prompt | Self::Picker => Some(84),
+            Self::Form => Some(110),
+            Self::Wide | Self::Full => None,
         }
     }
 
@@ -65,52 +58,42 @@ impl ModalFootprint {
     /// width before they can measure, because their rows depend on how the text
     /// wraps inside the frame.
     pub(super) fn width(self, area: Rect) -> u16 {
-        let (percent_x, _) = self.percents();
-        capped_width(area.width, percent_x, self.min_width())
+        match self.columns() {
+            Some(columns) if area.width >= columns + MIN_BACKDROP_COLUMNS => columns,
+            _ => area.width,
+        }
+    }
+
+    /// The most rows the tier takes.
+    fn max_rows(self, area: Rect) -> u16 {
+        // Short terminals need their rows for content and decisions, not backdrop.
+        if area.height <= 18 {
+            return area.height;
+        }
+        match self {
+            Self::Prompt => percentage_rows(area.height, 70),
+            Self::Picker => percentage_rows(area.height, 80),
+            Self::Form => percentage_rows(area.height, 88),
+            // The header and the status row stay visible.
+            Self::Wide => area.height - 2,
+            Self::Full => area.height,
+        }
     }
 
     /// Resolve the modal rect inside `area`. `content_rows` is the measured
-    /// height (chrome plus body rows) for a content-sized popup; `None` lets the
-    /// height track the tier's cap, which is what reading surfaces, tables and
-    /// forms do by design.
+    /// height (chrome plus body rows) for a content-sized popup; `None` takes the
+    /// tier's cap, which is what reading surfaces, tables and forms do by design.
+    ///
+    /// A short popup shrinks to the rows it measured, and a long one stops at the
+    /// cap and scrolls through the shell instead of filling the screen.
     pub(super) fn area(self, area: Rect, content_rows: Option<u16>) -> Rect {
-        if self == Self::Full {
-            return area;
-        }
-        let (percent_x, percent_y) = self.percents();
-        // Short terminals need their rows for content and decisions, not backdrop.
-        if area.height <= 18 {
-            return centered_rect_capped_in(
-                area,
-                percent_x,
-                100,
-                content_rows.unwrap_or(area.height),
-                self.min_width(),
-            );
-        }
-        // The tier's percentage caps the height either way: a short popup shrinks to
-        // the rows it measured, and a long one stops at the cap and scrolls through
-        // the shell instead of filling the screen.
-        let cap = percentage_rows(area.height, percent_y).min(area.height.saturating_sub(1));
-        let rows = content_rows.map_or(cap, |rows| rows.min(cap));
-        centered_rect_capped_in(area, percent_x, percent_y, rows, self.min_width())
+        let cap = self.max_rows(area);
+        centered_rect(area, self.width(area), content_rows.unwrap_or(cap), cap)
     }
 }
 
 fn percentage_rows(total: u16, percent: u16) -> u16 {
     ((u32::from(total) * u32::from(percent)) / 100) as u16
-}
-
-/// The horizontal half of [`centered_rect_capped_in`], shared with
-/// [`ModalFootprint::width`] so a measured popup and its drawn rect can never
-/// disagree about the inner width it wraps at.
-fn capped_width(area_width: u16, percent_x: u16, min_width: u16) -> u16 {
-    if area_width <= 82 {
-        return area_width.saturating_sub(2).max(area_width.min(min_width));
-    }
-    percentage_rows(area_width, percent_x)
-        .max(min_width.max(MIN_MODAL_WIDTH).min(area_width))
-        .min(area_width)
 }
 
 /// Total rows a shell modal needs for measured `header_rows`, `body_rows` and
@@ -385,7 +368,7 @@ fn manager_area(item: &ManagerModal, area: Rect) -> Rect {
         ManagerModal::PermissionsManager { rows, .. } => {
             wide_unless_empty(area, rows, NO_PERMISSION_RULES, 2)
         }
-        ManagerModal::Settings { .. } => ModalFootprint::Full.area(area, None),
+        ManagerModal::Settings { .. } => ModalFootprint::Wide.area(area, None),
         ManagerModal::SandboxStatus { .. } => {
             ModalFootprint::Prompt.area(area, Some(sandbox_status_rows(area)))
         }
@@ -411,7 +394,7 @@ fn manager_area(item: &ManagerModal, area: Rect) -> Rect {
 /// Rows the model picker needs for its widest pane: the filter row, the pane's
 /// content rows (one per provider and per model, plus the model-chain reset
 /// slot) with the two border rows every pane draws, and the two footer rows,
-/// inside the frame. Capped at the wide tier's percentage so a large catalog
+/// inside the frame. Capped at the wide tier's height so a large catalog
 /// still windows its panes instead of growing past the footprint.
 fn model_picker_rows(
     area: Rect,
@@ -448,8 +431,7 @@ fn model_picker_rows(
         .saturating_add(1) // filter
         .saturating_add(body)
         .saturating_add(super::model::model_picker_footer_rows(body, inner_width).0);
-    let (_, percent_y) = ModalFootprint::Wide.percents();
-    rows.min(percentage_rows(area.height, percent_y))
+    rows.min(ModalFootprint::Wide.max_rows(area))
 }
 
 /// Resolve live follow and reflow before clamping. Other dialogs only need
@@ -1583,45 +1565,21 @@ pub(super) fn wrapped_line_count(line: &Line<'static>, width: usize) -> u16 {
 /// Floor so a content-sized modal never collapses to an unreadable sliver: a
 /// frame, one body row, one footer row and the footer spacer.
 pub(super) const MIN_MODAL_HEIGHT: u16 = 6;
+#[cfg(test)]
 pub(super) const MIN_MODAL_WIDTH: u16 = 36;
 
-/// The one sizing primitive: centre a box of `percent_x` width, with a height
-/// that tracks `content_rows` yet never exceeds `percent_y` of the area (the
-/// cap). Short dialogs stop getting tall vertical padding while long ones stay
-/// capped and scroll internally. Passing the cap as `content_rows` makes the
-/// height percentage-driven, which is how the footprint tiers whose height
-/// should track the terminal are expressed.
-pub(super) fn centered_rect_capped_in(
-    area: Rect,
-    percent_x: u16,
-    percent_y: u16,
-    content_rows: u16,
-    min_width: u16,
-) -> Rect {
-    let cap = percentage_rows(area.height, percent_y)
-        .min(area.height)
-        .max(MIN_MODAL_HEIGHT.min(area.height));
+/// Centre a box of `width` whose height tracks `content_rows` but never exceeds
+/// `cap`. Short dialogs get no tall padding while long ones scroll internally.
+pub(super) fn centered_rect(area: Rect, width: u16, content_rows: u16, cap: u16) -> Rect {
+    let cap = cap.max(MIN_MODAL_HEIGHT).min(area.height);
     let height = content_rows.clamp(MIN_MODAL_HEIGHT.min(cap), cap);
-
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(area.height.saturating_sub(height) / 2),
-            Constraint::Length(height),
-            Constraint::Min(0),
-        ])
-        .split(area);
-
-    let width = capped_width(area.width, percent_x, min_width);
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(area.width.saturating_sub(width) / 2),
-            Constraint::Length(width),
-            Constraint::Min(0),
-        ])
-        .split(vertical[1]);
-    horizontal[1]
+    let width = width.min(area.width);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
 }
 
 pub(crate) fn question_prompt_area(
@@ -1968,16 +1926,6 @@ mod tests {
     }
 
     #[test]
-    fn footprints_widen_with_the_tier() {
-        let area = Rect::new(0, 0, 100, 40);
-        assert_eq!(ModalFootprint::Prompt.area(area, None).width, 74);
-        assert_eq!(ModalFootprint::Picker.area(area, None).width, 74);
-        assert_eq!(ModalFootprint::Form.area(area, None).width, 86);
-        assert_eq!(ModalFootprint::Wide.area(area, None).width, 92);
-        assert_eq!(ModalFootprint::Full.area(area, None), area);
-    }
-
-    #[test]
     fn a_long_footer_wraps_instead_of_clipping() {
         // Six hint pairs cannot fit 60 columns on one row: the shell must reserve
         // a second footer row instead of clipping the tail.
@@ -2047,31 +1995,52 @@ mod tests {
     }
 
     #[test]
+    fn popups_use_two_dialog_widths_or_the_whole_terminal() {
+        let width = |tier: ModalFootprint, columns| tier.width(Rect::new(0, 0, columns, 40));
+        for columns in [40, 80, 91, 92, 117, 118, 140, 220] {
+            let dialog = if columns < 92 { columns } else { 84 };
+            let form = if columns < 118 { columns } else { 110 };
+            assert_eq!(width(ModalFootprint::Prompt, columns), dialog);
+            assert_eq!(width(ModalFootprint::Picker, columns), dialog);
+            assert_eq!(width(ModalFootprint::Form, columns), form);
+            assert_eq!(width(ModalFootprint::Wide, columns), columns);
+        }
+    }
+
+    #[test]
+    fn large_popups_keep_the_header_and_status_row_visible() {
+        for (columns, rows) in [(80, 24), (120, 36), (140, 40)] {
+            let area = Rect::new(0, 0, columns, rows);
+            assert_eq!(
+                ModalFootprint::Wide.area(area, None),
+                Rect::new(0, 1, columns, rows - 2)
+            );
+        }
+    }
+
+    #[test]
     fn capped_modal_shrinks_to_content_on_a_tall_terminal() {
-        // On a tall terminal the old percentage height (36% of 100 = 36 rows)
-        // left a short confirm swimming in padding. Content sizing pins it to
-        // the content height instead.
+        // A short confirm must not swim in padding.
         let area = Rect::new(0, 0, 120, 100);
-        let modal = centered_rect_capped_in(area, 74, 36, 8, MIN_MODAL_WIDTH);
+        let modal = centered_rect(area, 84, 8, 36);
         assert_eq!(modal.height, 8, "height should track content, not the cap");
         // Still vertically centered.
         assert_eq!(modal.y, (100 - 8) / 2);
     }
 
     #[test]
-    fn capped_modal_never_exceeds_the_percentage_cap() {
+    fn capped_modal_never_exceeds_the_cap() {
         // A picker with many rows must not grow past the cap; it scrolls
         // internally instead.
         let area = Rect::new(0, 0, 120, 40);
-        let cap = 40 * 44 / 100; // percent_y = 44
-        let modal = centered_rect_capped_in(area, 74, 44, 200, MIN_MODAL_WIDTH);
-        assert_eq!(modal.height, cap);
+        let modal = centered_rect(area, 84, 200, 17);
+        assert_eq!(modal.height, 17);
     }
 
     #[test]
     fn capped_modal_keeps_a_readable_floor_on_a_tiny_terminal() {
         let area = Rect::new(0, 0, 80, 8);
-        let modal = centered_rect_capped_in(area, 74, 36, 2, MIN_MODAL_WIDTH);
+        let modal = centered_rect(area, 80, 2, 2);
         assert!(modal.height >= MIN_MODAL_HEIGHT.min(area.height));
     }
 
@@ -2086,14 +2055,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_modal_uses_full_terminal_area() {
+    fn settings_uses_the_same_area_as_other_large_popups() {
         let area = Rect::new(3, 4, 120, 30);
         let kind = ModalKind::Manager(crate::tui::event::ManagerModal::Settings {
             rows: Vec::new(),
             cursor: 0,
         });
 
-        assert_eq!(modal_area(area, &kind), area);
+        assert_eq!(modal_area(area, &kind), Rect::new(3, 5, 120, 28));
     }
 
     #[test]
@@ -2109,8 +2078,8 @@ mod tests {
 
         // No search header, one empty-list row, a three-line footer: frame 2 +
         // header 0 + body 1 + footer 3 + spacer 1. A short catalog no longer takes
-        // the wide tier's 46 rows.
-        assert_eq!(modal_area(area, &kind), Rect::new(5, 21, 110, 7));
+        // the wide tier's 48 rows.
+        assert_eq!(modal_area(area, &kind), Rect::new(0, 21, 120, 7));
     }
 
     #[test]

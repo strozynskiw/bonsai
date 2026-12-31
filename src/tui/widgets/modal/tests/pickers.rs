@@ -533,6 +533,10 @@ fn keys_lists_each_function_key_once_in_order() {
     let text = shortcuts_text(&Default::default());
     assert!(text.contains("after a rejected prompt: choose a model"));
     assert!(text.contains("Work and Find: refresh"));
+    // Frame, padding and scrollbar take six of the 80 columns.
+    for line in text.lines() {
+        assert!(line.chars().count() <= 74, "wraps at 80 columns: {line}");
+    }
 }
 
 #[test]
