@@ -289,10 +289,10 @@ async fn commit_authorization(
         .await;
     let session = staged_session_store.session_mut(id);
     if let Some(base_url) = outcome.base_url {
-        session.base_url = base_url;
+        session.set_base_url(base_url);
     }
     if let Some(model) = outcome.model {
-        session.model = model;
+        session.set_configured_model(model);
     }
     if let Some(context_window) = endpoint_context_window_override {
         session.context_window = context_window;

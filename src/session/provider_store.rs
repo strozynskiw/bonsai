@@ -47,9 +47,9 @@ impl ProviderSession {
             changed = true;
         }
         if matches!(self.credential_source, CredentialSource::None)
-            && !matches!(existing.credential_source, CredentialSource::None)
+            && !matches!(existing.stored_source(), CredentialSource::None)
         {
-            self.credential_source = existing.credential_source.clone();
+            self.credential_source = existing.stored_source().clone();
             changed = true;
         }
         if self.account_id.trim().is_empty() && !existing.account_id.trim().is_empty() {
@@ -398,6 +398,7 @@ impl SessionStore {
         let mut store = self.clone();
         store.persistence = SessionPersistence::Toml;
         store.clear_runtime_secrets_for_persistence();
+        store.restore_saved_connections();
         store
     }
 

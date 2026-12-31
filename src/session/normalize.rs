@@ -8,22 +8,6 @@ use crate::provider::ReasoningSelection;
 use super::*;
 
 impl ProviderSession {
-    fn override_api_key(&mut self, variable: &str, value: String) {
-        if value.trim().is_empty() {
-            return;
-        }
-        // A later settings save must not make a protected key depend on
-        // this shell (or this project's .env) for all future projects.
-        if matches!(
-            self.credential_source,
-            CredentialSource::File | CredentialSource::Keyring
-        ) {
-            self.saved_connection = Some((self.credential_source.clone(), self.base_url.clone()));
-        }
-        self.api_key = value;
-        self.credential_source = CredentialSource::Environment(variable.to_owned());
-    }
-
     fn normalize_reasoning(&mut self, metadata: &crate::provider::ProviderMetadata) {
         let mut normalized = HashMap::new();
         for (model, reasoning) in self.model_reasoning.drain() {
@@ -83,19 +67,19 @@ impl SessionStore {
                 && let Some(value) = value_for(var)
                 && !value.is_empty()
             {
-                session.override_api_key(var, value);
+                session.use_environment_key(var, value);
             }
             if let Some(var) = meta.env_var_model.as_deref()
                 && let Some(value) = value_for(var)
                 && !value.is_empty()
             {
-                session.model = value;
+                session.use_environment_model(&value);
             }
             if let Some(var) = meta.env_var_base_url.as_deref()
                 && let Some(value) = value_for(var)
                 && !value.is_empty()
             {
-                session.base_url = value;
+                session.use_environment_base_url(&value);
             }
         }
     }
@@ -216,19 +200,19 @@ fn apply_connection_env_overrides(
         && let Some(value) = value_for(var)
         && !value.is_empty()
     {
-        session.override_api_key(var, value);
+        session.use_environment_key(var, value);
     }
     if let Some(var) = connection.model_env.as_deref()
         && let Some(value) = value_for(var)
         && !value.is_empty()
     {
-        session.model = value;
+        session.use_environment_model(&value);
     }
     if let Some(var) = connection.base_url_env.as_deref()
         && let Some(value) = value_for(var)
         && !value.is_empty()
     {
-        session.base_url = value;
+        session.use_environment_base_url(&value);
     }
 }
 

@@ -235,10 +235,12 @@ fn initialize_local_provider(
     catalog: &ModelCatalog,
 ) {
     let provider = session.session_mut(provider_id);
-    provider.base_url = catalog
-        .connection(connection_id)
-        .map(|connection| connection.default_base_url.to_string())
-        .unwrap_or_default();
+    provider.set_base_url(
+        catalog
+            .connection(connection_id)
+            .map(|connection| connection.default_base_url.to_string())
+            .unwrap_or_default(),
+    );
     provider.account_id.clear();
     provider.is_fedramp_account = false;
     provider.authorized_at = Some(std::time::SystemTime::now());

@@ -354,7 +354,7 @@ impl Storage {
                 connection_id,
                 ProviderSession {
                     api_key: String::new(),
-                    saved_connection: None,
+                    environment: Default::default(),
                     credential_source: crate::session::CredentialSource::from_db(
                         row.try_get::<String, _>("credential_source")?.as_str(),
                         row.try_get("credential_reference")?,
@@ -392,7 +392,10 @@ impl Storage {
         auth_policy: SaveAuthPolicy,
         session_id: Option<SessionId>,
     ) -> Result<()> {
-        let mut store = store.clone_for_persistence();
+        // The conversation keeps the model it runs, which an environment
+        // variable may have supplied for this process only.
+        let running = store;
+        let mut store = running.clone_for_persistence();
         if matches!(auth_policy, SaveAuthPolicy::PreserveExisting)
             && let Some(existing) = self.load_session_store_raw().await?
         {
@@ -437,11 +440,11 @@ impl Storage {
         }
 
         if let Some(id) = session_id {
-            let selected = store.current_session();
+            let selected = running.current_session();
             Self::write_run_selection(
                 &mut tx,
                 id,
-                store.current_kind_id(),
+                running.current_kind_id(),
                 &selected.model,
                 selected.reasoning,
             )

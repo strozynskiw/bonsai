@@ -1749,7 +1749,7 @@ mod tests {
     fn make_session() -> ProviderSession {
         ProviderSession {
             api_key: "sk-ant-test".to_string(),
-            saved_connection: None,
+            environment: Default::default(),
             credential_source: crate::session::CredentialSource::Session,
             base_url: String::new(),
             model: "claude-sonnet-4-5".to_string(),

@@ -512,10 +512,6 @@ impl super::SessionStore {
     pub(super) fn clear_runtime_secrets_for_persistence(&mut self) {
         for session in self.providers.values_mut() {
             session.api_key.clear();
-            if let Some((source, base_url)) = session.saved_connection.take() {
-                session.base_url = base_url;
-                session.credential_source = source;
-            }
         }
     }
 }
