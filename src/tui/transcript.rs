@@ -278,6 +278,11 @@ impl ExecutionGroup {
             })
     }
 
+    /// How many of the unsuccessful calls the user refused.
+    pub(crate) fn denied_count(&self) -> usize {
+        self.tools.iter().filter(|tool| tool.denied()).count()
+    }
+
     pub(crate) fn tool_indices(&self) -> std::ops::Range<usize> {
         0..self.tools.len()
     }
@@ -420,6 +425,15 @@ impl ToolActivity {
     /// includes an edit that was only proposed.
     pub(crate) fn shown_diff(&self) -> Option<&crate::diff::FileDiff> {
         self.diff.as_deref().or_else(|| self.recorded_changes())
+    }
+
+    /// The user refused this call, so it never ran.
+    pub(crate) fn denied(&self) -> bool {
+        self.status == ToolStatus::Failed
+            && self.tool_result.as_deref().is_some_and(|result| {
+                result.status == crate::protocol::ToolExecutionStatus::Failed
+                    && result.denied_request_id.is_some()
+            })
     }
 
     /// Trust the structured tool result, never a line of command output.

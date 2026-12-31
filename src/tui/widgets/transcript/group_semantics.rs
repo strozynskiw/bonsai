@@ -17,6 +17,7 @@ enum ExecutionPhase {
     Edit,
     Verify,
     Recover,
+    Denied,
     Summarize,
     Ask,
 }
@@ -30,6 +31,7 @@ impl ExecutionPhase {
             Self::Edit => "Edit",
             Self::Verify => "Verify",
             Self::Recover => "Recover",
+            Self::Denied => "Denied",
             Self::Summarize => "Summarize",
             Self::Ask => "Ask",
         }
@@ -42,6 +44,7 @@ pub(super) struct ExecutionGroupSemantics {
     total: usize,
     succeeded: usize,
     failed: usize,
+    denied: usize,
     running: usize,
     read_files: BTreeSet<String>,
     edited_files: BTreeSet<String>,
@@ -64,8 +67,21 @@ impl ExecutionGroupSemantics {
         if self.running > 0 {
             parts.push(format!("{} running", self.running));
         }
-        if self.failed > 0 {
-            parts.push(format!("{} ok / {} failed", self.succeeded, self.failed));
+        // "Denied · 1 tool" already says it all.
+        let denied = if self.phase == ExecutionPhase::Denied {
+            0
+        } else {
+            self.denied
+        };
+        if self.failed > 0 || denied > 0 {
+            let mut outcomes = vec![format!("{} ok", self.succeeded)];
+            if self.failed > 0 {
+                outcomes.push(format!("{} failed", self.failed));
+            }
+            if denied > 0 {
+                outcomes.push(format!("{denied} denied"));
+            }
+            parts.push(outcomes.join(" / "));
         }
         if !self.read_files.is_empty() {
             parts.push(file_summary("read", &self.read_files));
@@ -99,7 +115,9 @@ impl ExecutionGroupSemantics {
 }
 
 pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics {
-    let (succeeded, failed, running, total) = group.tool_counts();
+    let (succeeded, unsuccessful, running, total) = group.tool_counts();
+    let denied = group.denied_count();
+    let failed = unsuccessful.saturating_sub(denied);
     let mut read_files = BTreeSet::new();
     let mut edited_files = BTreeSet::new();
     let mut command_labels = Vec::new();
@@ -165,6 +183,8 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
     // even when the question was cancelled.
     let phase = if all_questions {
         ExecutionPhase::Ask
+    } else if denied > 0 && denied == total {
+        ExecutionPhase::Denied
     } else if has_edit {
         ExecutionPhase::Edit
     } else if has_verify {
@@ -188,6 +208,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         total,
         succeeded,
         failed,
+        denied,
         running,
         read_files,
         edited_files,
@@ -480,6 +501,40 @@ mod tests {
         assert!(!summary.contains("edited"), "{summary}");
         assert!(!summary.contains("read "), "{summary}");
         assert!(summary.starts_with("Recover"), "{summary}");
+    }
+
+    #[test]
+    fn a_refused_call_is_denied_not_failed() {
+        let denied = || {
+            let mut call = activity("bash", r#"{"command":"python3 x.py"}"#, ToolStatus::Failed);
+            let mut result = crate::protocol::ToolResult::legacy(
+                "denied".into(),
+                crate::protocol::ToolExecutionStatus::Failed,
+            );
+            result.denied_request_id = Some(1);
+            call.tool_result = Some(Box::new(result));
+            call
+        };
+        let read = |status| activity("read", r#"{"file_path":"a.rs"}"#, status);
+        let summary = |tools| summarize_group(&group(tools)).summary(0);
+
+        let alone = summary(vec![denied()]);
+        assert!(alone.starts_with("Denied · 1 tool"), "{alone}");
+        assert!(
+            !alone.contains("ok") && !alone.contains("failed"),
+            "{alone}"
+        );
+
+        let mixed = summary(vec![read(ToolStatus::Succeeded), denied()]);
+        assert!(mixed.contains("1 ok / 1 denied"), "{mixed}");
+        assert!(
+            !mixed.contains("failed") && !mixed.contains("Recover"),
+            "{mixed}"
+        );
+
+        let both = summary(vec![read(ToolStatus::Failed), denied()]);
+        assert!(both.contains("0 ok / 1 failed / 1 denied"), "{both}");
+        assert!(both.starts_with("Recover"), "{both}");
     }
 
     #[test]
