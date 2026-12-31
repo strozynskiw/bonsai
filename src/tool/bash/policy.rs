@@ -254,8 +254,7 @@ pub(super) fn explained(
         let segments = super::command::split_command_segments(command);
         let detail = segments
             .iter()
-            .enumerate()
-            .find(|(_, part)| {
+            .find(|part| {
                 confinement.segment_tier(part) == RiskTier::Destructive
                     || arguments_tier(analysis, part) == Some(RiskTier::Destructive)
             })
@@ -264,12 +263,11 @@ pub(super) fn explained(
                     crate::tool::risk::floor_reason(analysis, analysis.permission_command())
                         .to_owned()
                 },
-                |(idx, part)| {
-                    format!(
-                        "segment {} · {}",
-                        idx + 1,
-                        crate::tool::risk::floor_reason(analysis, part)
-                    )
+                |part| {
+                    let reason = crate::tool::risk::floor_reason(analysis, part);
+                    // Name the program, so a chain shows which part asks.
+                    crate::tool::risk::program_name(part)
+                        .map_or_else(|| reason.to_owned(), |name| format!("{name} · {reason}"))
                 },
             );
         let remedy = remedy.map(|r| format!(" · {r}")).unwrap_or_default();

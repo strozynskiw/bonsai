@@ -2382,6 +2382,16 @@ mod tests {
     }
 
     #[test]
+    fn the_prompt_names_only_plain_programs() {
+        use super::super::program_name;
+        assert_eq!(program_name("python3 x.py"), Some("python3"));
+        assert_eq!(program_name("/opt/bin/Tool --yes"), Some("Tool"));
+        assert_eq!(program_name("\u{1b}[2Jrm x"), None);
+        assert_eq!(program_name(&"x".repeat(33)), None);
+        assert_eq!(program_name(""), None);
+    }
+
+    #[test]
     fn the_prompt_says_what_an_argument_does() {
         let analysis = analyze_command("git -c core.pager=./x log");
         assert_eq!(

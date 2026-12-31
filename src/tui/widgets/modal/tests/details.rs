@@ -1241,15 +1241,15 @@ fn permission_prompt_keeps_a_worker_file_change_visible_on_narrow_terminals() {
             "Allow this file change?",
             "from task 'output'",
             "(sub-3)",
-            "S/P/N apply only",
+            "S, P and N cover only these",
             "write: \"output.txt\"",
             "[workspace-write]",
             "+output-ready",
             "A/Enter once",
             "D/Esc deny",
-            "S session",
-            "P project allow",
-            "N never",
+            "S allow for this session",
+            "P always allow in this project",
+            "N always deny in this project",
         ] {
             assert!(
                 text.contains(marker),
@@ -1263,7 +1263,7 @@ fn permission_prompt_keeps_a_worker_file_change_visible_on_narrow_terminals() {
         assert!(limit > 0);
         long.modal_ui.modal_scroll = limit;
         let end = buffer_text(&render_full_modal(area, &long));
-        for marker in ["from task 'output'", "+last", "D/Esc deny", "N never"] {
+        for marker in ["from task 'output'", "+last", "D/Esc deny", "N always deny"] {
             assert!(end.contains(marker), "missing {marker} at {width}:\n{end}");
         }
     }
@@ -2134,11 +2134,15 @@ fn plan_finding_detail_lines_render_header_and_sections() {
 fn one_time_reason_keeps_command_and_origin_without_a_second_explanation() {
     use crate::interaction::ApprovalScope;
     let command =
-        "python3 -B -m unittest && git diff --check\nAlways ask · segment 1 · interpreter";
+        "python3 -B -m unittest && git diff --check\nAlways ask · python3 · can run any code";
     let p = permission_prompt(command, Some("tests"), ApprovalScope::Once);
     assert_eq!(rendered_lines_text(&p.subtitle), "from tests");
-    assert_eq!(rendered_lines_text(&p.body), command);
-    let footer = rendered_lines_text(&approval_footer(&p.scopes));
+    // A gap keeps the reason from reading as part of the command.
+    assert_eq!(
+        rendered_lines_text(&p.body),
+        "python3 -B -m unittest && git diff --check\n\nAlways ask · python3 · can run any code"
+    );
+    let footer = rendered_lines_text(&approval_footer(&p));
     assert!(footer.contains("once") && footer.contains("deny"));
     assert!(!footer.contains("session") && !footer.contains("project"));
 
@@ -2157,32 +2161,37 @@ fn confirm_prompt_specs_render_expected_content() {
         None,
         crate::interaction::ApprovalScope::ExactCommand,
     );
-    assert!(p.scopes.contains(&("P", "project")));
+    assert!(p.scopes.iter().any(|(key, _)| *key == "P"));
     assert_eq!(rendered_lines_text(&p.body), "ls -la");
-    let footer = rendered_lines_text(&approval_footer(&p.scopes));
+    let footer = rendered_lines_text(&approval_footer(&p));
     assert!(
         footer.contains("A/Enter once"),
         "permission advertises Enter as allow-once: {footer}"
     );
     assert!(
-        footer.contains("P project"),
-        "permission offers project: {footer}"
+        footer.contains("S allow for this session")
+            && footer.contains("P always allow in this project"),
+        "permission offers session and project: {footer}"
     );
     // The persistent-deny "Never" hint rides alongside the project scope.
     assert!(
-        footer.contains("N never"),
+        footer.contains("N always deny in this project"),
         "permission offers a per-project never: {footer}"
+    );
+    assert!(
+        footer.contains("cover only this exact command in this directory.\nS allow"),
+        "the scope sits right above the choices it limits: {footer}"
     );
 
     let once = permission_prompt("delete", None, crate::interaction::ApprovalScope::Once);
-    let footer = rendered_lines_text(&approval_footer(&once.scopes));
+    let footer = rendered_lines_text(&approval_footer(&once));
     assert!(!footer.contains("session") && !footer.contains("project"));
     let read = permission_prompt(
         "GET /doc",
         None,
         crate::interaction::ApprovalScope::HttpsRead,
     );
-    let footer = rendered_lines_text(&approval_footer(&read.scopes));
+    let footer = rendered_lines_text(&approval_footer(&read));
     assert!(footer.contains("session") && !footer.contains("project"));
 
     let family = permission_prompt(
@@ -2190,7 +2199,7 @@ fn confirm_prompt_specs_render_expected_content() {
         None,
         crate::interaction::ApprovalScope::SuggestedFamily("Same PR"),
     );
-    let footer = rendered_lines_text(&approval_footer(&family.scopes));
+    let footer = rendered_lines_text(&approval_footer(&family));
     assert!(footer.contains("Enter/F similar") && footer.contains("A once"));
     assert!(rendered_lines_text(&family.subtitle).contains("Same PR"));
 
@@ -2204,7 +2213,7 @@ fn confirm_prompt_specs_render_expected_content() {
     );
     let text = rendered_lines_text(&network.subtitle);
     assert!(text.contains("Same package") && text.contains("Writes stay confined"));
-    let footer = rendered_lines_text(&approval_footer(&network.scopes));
+    let footer = rendered_lines_text(&approval_footer(&network));
     assert!(footer.contains("Enter network for similar") && footer.contains("A escape once"));
 
     // Sandbox escalation: never offers project; subtitle warns about confinement.
@@ -2213,14 +2222,14 @@ fn confirm_prompt_specs_render_expected_content() {
         None,
         crate::interaction::SandboxEscalationKind::SandboxOnly,
     );
-    assert!(!s.scopes.contains(&("P", "project")));
-    let s_footer = rendered_lines_text(&approval_footer(&s.scopes));
+    assert!(!s.scopes.iter().any(|(key, _)| *key == "P"));
+    let s_footer = rendered_lines_text(&approval_footer(&s));
     assert!(
-        !s_footer.contains("P project"),
+        !s_footer.contains("P always"),
         "sandbox escape never offers a persistent project rule: {s_footer}"
     );
     assert!(
-        !s_footer.contains("N never"),
+        !s_footer.contains("N always"),
         "sandbox escape never offers a persistent per-project deny: {s_footer}"
     );
     let subtitle = rendered_lines_text(&s.subtitle);
@@ -2234,7 +2243,7 @@ fn confirm_prompt_specs_render_expected_content() {
     let subtitle = rendered_lines_text(&destructive.subtitle);
     assert!(subtitle.contains("one run only"));
     assert!(subtitle.contains("both the command and its sandbox escape"));
-    let footer = rendered_lines_text(&approval_footer(&destructive.scopes));
+    let footer = rendered_lines_text(&approval_footer(&destructive));
     assert!(!footer.contains("session") && !footer.contains("project"));
 
     // Web domain: the redirect subtitle appears only when redirected.
@@ -2245,7 +2254,7 @@ fn confirm_prompt_specs_render_expected_content() {
     );
     // Every approval prompt explains itself even with no origin recorded.
     assert!(
-        rendered_lines_text(&direct.subtitle).contains("stores a rule for this host"),
+        rendered_lines_text(&approval_footer(&direct)).contains("S, P and N cover this host."),
         "the plain web prompt carries its one-line explanation"
     );
     let redirected = web_domain_prompt("evil.com", "https://evil.com/x", Some("good.com"), None);

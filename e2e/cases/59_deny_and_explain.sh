@@ -25,6 +25,9 @@ tui_keys "/autonomy ask" Enter
 tui_keys "Write the file and name the release." Enter
 expect "first write asks" "first.txt"
 expect "the footer offers a reason beside deny" "E say why"
+expect "each lasting choice says what it does" "S allow for this session"
+expect "a saved refusal names the project" "N always deny in this project"
+expect "the scope stands beside the choices" "S, P and N cover only these files"
 
 tui_keys e
 expect "E opens one line" "Deny and explain"
@@ -52,6 +55,7 @@ tui_keys F2
 tui_keys "Birch" Enter
 expect "the agent received the typed answer" "DENY_EXPLAIN_OK"
 forbid "no answer went missing" "DENY_EXPLAIN_BROKEN"
+forbid "a refusal is not counted as a failure" "0 ok / 1 failed"
 cp "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl"
 expect_meta "the turn returns to idle" "● Coding · mock-model"
 tui_quit

@@ -676,8 +676,8 @@ fn edit_approval_shows_the_change_and_requires_a_visible_fresh_decision() {
         "src/parser.rs",
         "A/Enter",
         "D/Esc",
-        "P project",
-        "N never",
+        "P always allow in this project",
+        "N always deny in this project",
     ] {
         assert!(text.contains(marker), "missing {marker}: {text}");
     }

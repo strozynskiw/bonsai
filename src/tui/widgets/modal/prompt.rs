@@ -4,7 +4,8 @@ use super::picker_common::pad_ascii;
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-type ApprovalScopes = &'static [(&'static str, &'static str)];
+type Choice = (&'static str, &'static str);
+type ApprovalScopes = &'static [Choice];
 
 /// A one-shot approval dialog: a heading, optional dim subtitle lines, a body,
 /// and a scoped once/session/(project/)deny footer. The five approval prompts
@@ -15,26 +16,55 @@ pub(super) struct ConfirmPrompt {
     pub title: &'static str,
     pub heading: Line<'static>,
     pub subtitle: Vec<Line<'static>>,
+    /// What the lasting choices cover. Shown right above them.
+    pub note: Option<&'static str>,
     pub body: Vec<Line<'static>>,
     pub scopes: ApprovalScopes,
 }
 
-pub(super) fn approval_footer(scopes: &ApprovalScopes) -> Vec<Line<'static>> {
-    if *scopes == approval_hints(true) || *scopes == HOOK_TRUST {
-        return vec![
-            footer_hint_line(if *scopes == HOOK_TRUST {
-                &[("A/Enter", "once"), ("D/Esc", "deny")]
-            } else {
-                APPROVAL_ONCE
-            }),
-            footer_hint_line(&[
-                ("S", "session"),
-                ("P", "project allow"),
-                ("N", "never · project deny"),
-            ]),
-        ];
+/// The choices that last, then the immediate answers on the bottom row, where
+/// every popup keeps its dismiss key.
+fn split_choices(scopes: ApprovalScopes) -> (Vec<Choice>, Vec<Choice>) {
+    scopes
+        .iter()
+        .copied()
+        .partition(|(_, label)| super::hints::short_lasting_choice(label).is_some())
+}
+
+/// One row for each choice that lasts, below what those choices cover.
+pub(super) fn approval_footer(prompt: &ConfirmPrompt) -> Vec<Line<'static>> {
+    let (lasting, now) = split_choices(prompt.scopes);
+    let mut lines = Vec::with_capacity(lasting.len() + 2);
+    if !lasting.is_empty() {
+        lines.extend(prompt.note.map(modal_subtitle));
     }
-    vec![footer_hint_line(scopes)]
+    lines.extend(
+        lasting
+            .into_iter()
+            .map(|choice| footer_hint_line(&[choice])),
+    );
+    lines.push(footer_hint_line(&now));
+    lines
+}
+
+/// The short labels, for a terminal too small to spell the choices out.
+fn compact_approval_footer(scopes: ApprovalScopes) -> Vec<Line<'static>> {
+    let (lasting, now) = split_choices(scopes);
+    let mut lines = Vec::with_capacity(2);
+    if !lasting.is_empty() {
+        let short: Vec<_> = lasting
+            .into_iter()
+            .map(|(key, label)| {
+                (
+                    key,
+                    super::hints::short_lasting_choice(label).unwrap_or(label),
+                )
+            })
+            .collect();
+        lines.push(footer_hint_line(&short));
+    }
+    lines.push(footer_hint_line(&now));
+    lines
 }
 
 /// The fixed header above a confirm prompt: the decision, then its subtitles.
@@ -53,7 +83,7 @@ pub(super) fn confirm_prompt_rows(area: Rect, prompt: &ConfirmPrompt) -> u16 {
     super::rows::decision_rows(
         &confirm_prompt_header_lines(prompt),
         &prompt.body,
-        &approval_footer(&prompt.scopes),
+        &approval_footer(prompt),
         super::rows::decision_inner_width(area),
     )
 }
@@ -66,7 +96,8 @@ struct DecisionView<'a> {
 
 fn decision_view<'a>(area: Rect, app: &AppState, prompt: &'a ConfirmPrompt) -> DecisionView<'a> {
     let mut header_lines = confirm_prompt_header_lines(prompt);
-    let width = theme::frame("", true).inner(area).width.max(1) as usize;
+    let inner = theme::frame("", true).inner(area);
+    let width = inner.width.max(1) as usize;
     let footer = match app.modal_ui.confirmation {
         Some(crate::tui::event::PendingConfirmation::Denial {
             ref explanation, ..
@@ -118,7 +149,18 @@ fn decision_view<'a>(area: Rect, app: &AppState, prompt: &'a ConfirmPrompt) -> D
             }
             vec![footer_hint_line(&[("Y", rule), ("Esc", "back")])]
         }
-        _ => approval_footer(&prompt.scopes),
+        _ => {
+            let full = approval_footer(prompt);
+            // Three rows stay free for what is being approved.
+            if wrapped_lines_height(&header_lines, width) + action_height(&full, width) + 3
+                <= usize::from(inner.height)
+            {
+                full
+            } else {
+                header_lines.extend(prompt.note.map(modal_subtitle));
+                compact_approval_footer(prompt.scopes)
+            }
+        }
     };
     let regions = split_scrollable_modal_lines(area, &header_lines, &footer);
     let mut body = std::borrow::Cow::Borrowed(prompt.body.as_slice());
@@ -154,6 +196,7 @@ pub(super) fn render_confirm_prompt(
     ) && let Some(row) = view
         .footer
         .iter_mut()
+        .rev()
         .find(|line| line.width() + 2 + hint.width() <= usize::from(body.width))
         && (view.body.len() > usize::from(body.height)
             || scroll_text_area(body, &view.body).width < body.width)
@@ -265,49 +308,83 @@ fn edit_preview(request: &str) -> Vec<Line<'static>> {
     lines
 }
 
+/// The command, then a gap and the reason bonsai asks. Every line of the
+/// request stays as it is, so a command that imitates a reason hides nothing.
+fn command_preview(command: &str) -> Vec<Line<'static>> {
+    let mut lines: Vec<_> = command.lines().collect();
+    let reasons = lines
+        .iter()
+        .skip(1)
+        .rev()
+        .take_while(|line| {
+            line.starts_with("Always ask · ") || line.starts_with("Needs approval · ")
+        })
+        .count();
+    let reasons = lines.split_off(lines.len() - reasons);
+    let styled = |line: &str, color| Line::from(Span::styled(line.to_owned(), theme::body(color)));
+    let mut body: Vec<_> = lines
+        .into_iter()
+        .map(|line| styled(line, theme::palette().text))
+        .collect();
+    if !reasons.is_empty() {
+        body.push(Line::default());
+        body.extend(
+            reasons
+                .into_iter()
+                .map(|line| styled(line, theme::palette().todo)),
+        );
+    }
+    body
+}
+
 pub(super) fn permission_prompt(
     command: &str,
     origin: Option<&str>,
     scope: crate::interaction::ApprovalScope,
 ) -> ConfirmPrompt {
     use crate::interaction::ApprovalScope;
+    // What the lasting choices cover belongs beside them, not up here.
+    let note = match scope {
+        ApprovalScope::Files => Some("S, P and N cover only these files and this kind of change."),
+        ApprovalScope::FileRead => Some("S, P and N cover only this file."),
+        ApprovalScope::SuggestedFamily(_)
+        | ApprovalScope::CommandFamily(_)
+        | ApprovalScope::ExactCommand => {
+            Some("S, P and N cover only this exact command in this directory.")
+        }
+        ApprovalScope::SuggestedHttpsRead
+        | ApprovalScope::HttpsRead
+        | ApprovalScope::Once
+        | ApprovalScope::Group(_) => None,
+    };
     let (heading, explanation) = match scope {
-        ApprovalScope::Files => (
-            "Allow this file change?",
-            "S/P/N apply only to these targets and effects.",
-        ),
-        ApprovalScope::FileRead => (
-            "Show this credential file to the model?",
-            "S/P/N apply only to this file.",
-        ),
+        ApprovalScope::Files => ("Allow this file change?", None),
+        ApprovalScope::FileRead => ("Show this credential file to the model?", None),
         ApprovalScope::SuggestedHttpsRead => (
             "Allow an anonymous HTTPS read?",
-            "Enter covers this resource for this session. A runs once.",
+            Some("Enter covers this resource for this session. A runs once."),
         ),
         ApprovalScope::HttpsRead => (
             "Allow an anonymous HTTPS read?",
-            "Bonsai HTTP client · no shell or redirects · S covers this resource only.",
+            Some("Bonsai HTTP client · no shell or redirects · S covers this resource only."),
         ),
         ApprovalScope::Once => (
             "Allow this action once?",
-            "This action requires confirmation on every run.",
+            Some("This action requires confirmation on every run."),
         ),
         ApprovalScope::Group(_) => (
             "Allow all of these commands once?",
-            "Only the commands listed here, in this order.",
+            Some("Only the commands listed here, in this order."),
         ),
         ApprovalScope::SuggestedFamily(_) => (
             "Allow this command and similar variants?",
-            "Enter covers variants here this session. A runs once. S/P/N stay exact.",
+            Some("Enter covers variants here for this session. A runs once."),
         ),
         ApprovalScope::CommandFamily(_) => (
             "Allow this command to run?",
-            "S/P/N stay exact. F covers similar commands here for this session.",
+            Some("F covers similar commands here for this session."),
         ),
-        ApprovalScope::ExactCommand => (
-            "Allow this command to run?",
-            "S/P/N apply to this exact command in this directory.",
-        ),
+        ApprovalScope::ExactCommand => ("Allow this command to run?", None),
     };
     // The policy reason already says "Always ask" below the command.
     let mut subtitle = if scope == ApprovalScope::Once
@@ -317,7 +394,10 @@ pub(super) fn permission_prompt(
     {
         origin_subtitle(origin)
     } else {
-        approval_subtitle(origin, explanation)
+        explanation.map_or_else(
+            || origin_subtitle(origin),
+            |explanation| approval_subtitle(origin, explanation),
+        )
     };
     if let Some(detail) = scope.family() {
         let shortcut = if scope.recommends_reuse() {
@@ -334,18 +414,11 @@ pub(super) fn permission_prompt(
         title: "Permission",
         heading: Line::from(Span::styled(heading, theme::label(theme::palette().tool))),
         subtitle,
+        note,
         body: if scope == ApprovalScope::Files {
             edit_preview(command)
         } else {
-            command
-                .lines()
-                .map(|line| {
-                    Line::from(Span::styled(
-                        line.to_string(),
-                        theme::body(theme::palette().text),
-                    ))
-                })
-                .collect()
+            command_preview(command)
         },
         scopes: super::hints::permission_hints(scope),
     }
@@ -411,6 +484,7 @@ pub(super) fn sandbox_escalation_prompt(
             theme::label(theme::palette().error),
         )),
         subtitle,
+        note: None,
         body: vec![Line::from(Span::styled(
             command.to_string(),
             theme::body(theme::palette().text),
@@ -425,10 +499,7 @@ pub(super) fn web_domain_prompt(
     redirected_from: Option<&str>,
     origin: Option<&str>,
 ) -> ConfirmPrompt {
-    let mut subtitle = approval_subtitle(
-        origin,
-        "A once · S session · P stores a rule for this host.",
-    );
+    let mut subtitle = origin_subtitle(origin);
     if let Some(from) = redirected_from {
         // A cross-domain redirect: make it explicit the user is approving a NEW
         // domain reached via redirect, not the one they originally allowed.
@@ -444,6 +515,7 @@ pub(super) fn web_domain_prompt(
             theme::label(theme::palette().tool),
         )),
         subtitle,
+        note: Some("S, P and N cover this host."),
         body: vec![
             Line::from(Span::styled(
                 host.to_string(),
@@ -489,6 +561,7 @@ pub(super) fn extension_tool_prompt(
             format!("from {server} · results come back as untrusted data"),
             theme::dim(),
         ))],
+        note: None,
         body,
         scopes: approval_hints(true),
     }
@@ -510,6 +583,7 @@ pub(super) fn hook_trust_prompt(
             format!("fires on {event} · {action_kind} · runs with your user permissions"),
             theme::dim(),
         ))],
+        note: None,
         body: vec![
             Line::from(Span::styled(
                 name.to_string(),

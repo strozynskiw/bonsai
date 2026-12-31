@@ -520,8 +520,9 @@ For a file change, `A` or `Enter` allows once and `D` or `Esc` denies.
 `E` denies and opens one line for what the agent should do instead. The
 agent reads it and carries on in the same turn. Your words approve nothing:
 its next action is checked as usual. `Esc` returns to the request.
-Where available, `S` grants session access. `P` and `N` open a second
-decision to save a project allow or deny rule. Press `Y` to save the rule
+Where available, `S` allows it for this session. `P` always allows and `N`
+always denies it in this project. The line above these choices says what
+they cover. `P` and `N` open a second decision to save the rule. Press `Y` to save the rule
 or `Esc` to return undecided. Some command prompts offer a different
 scope for `Enter`. Check the prompt before accepting. When the agent is
 about to run several commands that would each ask, one prompt lists them:

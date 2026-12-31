@@ -121,14 +121,36 @@ pub(super) const REVIEW_SCOPE_HINTS: &[(&str, &str)] =
 pub(super) const DENIAL_HINTS: &[(&str, &str)] = &[("Enter", "deny and send"), ("Esc", "back")];
 pub(super) const APPROVAL_ONCE: &[(&str, &str)] =
     &[("A/Enter", "once"), ("D/Esc", "deny"), ("E", "say why")];
+/// What each choice that outlasts this one request does.
+const ALLOW_SESSION: &str = "allow for this session";
+const ALLOW_EXACT: &str = "allow exactly this for this session";
+const ALLOW_EXACT_ESCAPE: &str = "allow exactly this escape for this session";
+const ALLOW_SIMILAR: &str = "allow similar commands for this session";
+const ALLOW_PROJECT: &str = "always allow in this project";
+const DENY_PROJECT: &str = "always deny in this project";
+
+/// The short form of a lasting choice, for a terminal too small to spell it
+/// out. `None` for an answer that covers this request only.
+pub(super) fn short_lasting_choice(label: &str) -> Option<&'static str> {
+    Some(match label {
+        ALLOW_SESSION => "session",
+        ALLOW_EXACT => "exact",
+        ALLOW_EXACT_ESCAPE => "exact escape",
+        ALLOW_SIMILAR => "similar",
+        ALLOW_PROJECT => "project allow",
+        DENY_PROJECT => "never · project deny",
+        _ => return None,
+    })
+}
+
 pub(super) const APPROVAL_FAMILY: &[(&str, &str)] = &[
     ("A/Enter", "once"),
-    ("S", "exact"),
-    ("F", "similar"),
-    ("P", "project"),
+    ("S", ALLOW_EXACT),
+    ("F", ALLOW_SIMILAR),
+    ("P", ALLOW_PROJECT),
     ("D/Esc", "deny"),
     ("E", "say why"),
-    ("N", "never"),
+    ("N", DENY_PROJECT),
 ];
 pub(super) fn permission_hints(
     scope: crate::interaction::ApprovalScope,
@@ -138,11 +160,11 @@ pub(super) fn permission_hints(
         ApprovalScope::SuggestedFamily(_) => &[
             ("Enter/F", "similar"),
             ("A", "once"),
-            ("S", "exact"),
-            ("P", "project"),
+            ("S", ALLOW_EXACT),
+            ("P", ALLOW_PROJECT),
             ("D/Esc", "deny"),
             ("E", "say why"),
-            ("N", "never"),
+            ("N", DENY_PROJECT),
         ],
         ApprovalScope::SuggestedHttpsRead => &[
             ("Enter/S", "resource this session"),
@@ -173,7 +195,7 @@ pub(super) fn sandbox_hints(
         } => &[
             ("Enter", "network for similar"),
             ("A", "escape once"),
-            ("S", "exact escape"),
+            ("S", ALLOW_EXACT_ESCAPE),
             ("D/Esc", "deny"),
             ("E", "say why"),
         ],
@@ -183,7 +205,7 @@ pub(super) fn sandbox_hints(
         } => &[
             ("Enter", "escape similar"),
             ("A", "once"),
-            ("S", "exact"),
+            ("S", ALLOW_EXACT),
             ("D/Esc", "deny"),
             ("E", "say why"),
         ],
@@ -194,23 +216,23 @@ pub(super) fn sandbox_hints(
 
 const APPROVAL_PROJECT: &[(&str, &str)] = &[
     ("A/Enter", "once"),
-    ("S", "session"),
-    ("P", "project"),
+    ("S", ALLOW_SESSION),
+    ("P", ALLOW_PROJECT),
     ("D/Esc", "deny"),
     ("E", "say why"),
-    ("N", "never"),
+    ("N", DENY_PROJECT),
 ];
 pub(super) const HOOK_TRUST: &[(&str, &str)] = &[
     ("A/Enter", "once"),
-    ("S", "session"),
-    ("P", "project"),
+    ("S", ALLOW_SESSION),
+    ("P", ALLOW_PROJECT),
     ("D/Esc", "deny"),
-    ("N", "never"),
+    ("N", DENY_PROJECT),
 ];
 /// Approvals that cannot be scoped to the project (sandbox escalation).
 const APPROVAL_SESSION: &[(&str, &str)] = &[
     ("A/Enter", "once"),
-    ("S", "session"),
+    ("S", ALLOW_SESSION),
     ("D/Esc", "deny"),
     ("E", "say why"),
 ];

@@ -542,6 +542,19 @@ fn file_write_tier(words: &[&str]) -> Option<RiskTier> {
     redirect.into_iter().chain(write_target).max()
 }
 
+/// The program a segment runs, to name it in an explanation. `None` when the
+/// name is missing or too odd to read as one.
+pub(super) fn program_name(segment: &str) -> Option<&str> {
+    let words: Vec<_> = segment.split_whitespace().collect();
+    let name = executable_basename(words.get(effective_program_index(&words))?);
+    (name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+')))
+    .then_some(name)
+    .filter(|name| !name.is_empty())
+}
+
 /// Explain a segment already classified at the always-ask floor. This is
 /// descriptive only and never changes the verdict.
 pub(super) fn floor_reason(analysis: &CommandAnalysis, segment: &str) -> &'static str {
@@ -552,24 +565,24 @@ pub(super) fn floor_reason(analysis: &CommandAnalysis, segment: &str) -> &'stati
     let words: Vec<_> = lower.split_whitespace().collect();
     let idx = effective_program_index(&words);
     let Some(program) = words.get(idx) else {
-        return "unrecognized command";
+        return "Bonsai does not recognize this command";
     };
     let prog = executable_basename(program);
     if pipes_into_shell(&words) {
-        "pipe into a shell"
+        "pipes text into a shell, which runs it"
     } else if is_destructive_shape(prog, &words[idx..], &lower) {
-        "potentially irreversible operation"
+        "may be impossible to undo"
     } else if program.contains('/') {
-        "executable selected by path"
+        "runs a program chosen by its path"
     } else if matches!(
         prog,
         "python" | "python3" | "node" | "ruby" | "perl" | "sh" | "zsh" | "bash" | "awk"
     ) {
-        "interpreter can execute arbitrary code"
+        "can run any code"
     } else if matches!(prog, "sudo" | "su" | "pkexec") {
-        "elevated privileges"
+        "runs with administrator rights"
     } else {
-        "command effects cannot be verified"
+        "Bonsai cannot tell what it does"
     }
 }
 
