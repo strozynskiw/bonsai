@@ -192,7 +192,7 @@ async fn drive(binary: &Path, server: &MockServer) -> Result<MemorySample> {
     tui.send(b"\x1b[B")?;
     tui.wait_for("> Keep restricted")?;
     tui.send(b"\r")?;
-    tui.wait_for("Describe a task to start")?;
+    tui.wait_for("Describe a task")?;
     tui.wait_for("Coding · performance-model")?;
     tui.command("Complete the deterministic long-session bootstrap.")?;
     tui.wait_for(READY)?;
