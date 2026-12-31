@@ -205,7 +205,8 @@ Open a **Terminal** card in chat or in **Run details → Activity** to see
 the command and its latest output. Expand the earlier lines to read the
 retained log. The card stays open as new output arrives. If Bonsai saved
 a longer log to disk, the card shows the saved path and the recorded
-ending when available. It never opens that file automatically.
+ending when available. Choose **Open full output** to read the whole log
+as plain text, with secrets masked.
 
 ### Approvals and context
 

@@ -809,7 +809,17 @@ export function renderTool(item, inspect, expanded = false, waiting = false) {
     const result = recorded ? item.content : {stdout:text};
     if (result.stdout || result.stderr) appendCommandOutput(details, result, recordedEnding(result));
     else if (recorded || live) details.append(el('div', 'command-empty', waiting ? 'Not started yet' : live ? 'Waiting for output…' : 'No output'));
-    if (recorded) details.append(el('div', 'command-meta mono', commandMeta(item.content)));
+    if (recorded) {
+      const meta = el('div', 'command-meta mono', commandMeta(item.content));
+      const saved = /^\.bonsai\/tool-output\/(bash_[\d_]+\.txt)$/.exec(item.content.truncation?.path)?.[1];
+      if (saved) {
+        const open = el('button', 'link-button', 'Open full output');
+        open.type = 'button';
+        open.dataset.output = saved;
+        meta.append(el('br'), open);
+      }
+      details.append(meta);
+    }
     const changed = editFiles(item.changes);
     if (changed.length) {
       const label = el('span', 'command-changes', 'Changed ' + fileSummary(changed) + ' ');

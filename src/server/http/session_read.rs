@@ -26,6 +26,68 @@ pub(super) async fn inspection(context: SessionRequest) -> Result<Response> {
     Ok(response(json!({"inspection":inspection,"live":false})))
 }
 
+/// All the output of a command whose result in this chat was shortened.
+pub(super) async fn saved_output(context: SessionRequest) -> Result<Response> {
+    use crate::protocol::ToolResultContent;
+    use crate::tool::saved_output;
+
+    const MISSING: Failure = Failure(StatusCode::NOT_FOUND, "not_found");
+    let api = &context.request.api;
+    let sid = context.sid;
+    let name = context.path.output.unwrap_or_default();
+    if !saved_output::is_file_name(&name) {
+        return Err(MISSING);
+    }
+    // Other chats save to the same folder.
+    let path = format!("{}/{name}", saved_output::FOLDER);
+    let owns = |transcript: &[crate::protocol::TranscriptItem]| {
+        transcript
+            .iter()
+            .flat_map(crate::protocol::inspection::activities)
+            .filter_map(|activity| activity.tool_result.as_ref())
+            .any(|result| {
+                matches!(&result.content, ToolResultContent::Command { truncation: Some(saved), .. }
+                    if saved.path == path)
+            })
+    };
+    // A running turn is ahead of what is stored.
+    let live = match api.0.pool.get(sid) {
+        Some(controller) => controller.snapshot().await.ok(),
+        None => None,
+    };
+    if !live.is_some_and(|(_, sink)| owns(&sink.transcript())) {
+        let (_, stored) = api
+            .0
+            .storage
+            .load_session_export(sid)
+            .await
+            .map_err(|_| Failure::internal())?
+            .ok_or(MISSING)?;
+        if !owns(&stored) {
+            return Err(MISSING);
+        }
+    }
+    // The command ran in the worktree while the session had one, and in the
+    // project's own checkout otherwise.
+    let project = std::path::PathBuf::from(&api.0.root);
+    let current =
+        crate::recovery::RecoveryWorkspace::session_execution_root(&api.0.storage, &project, sid)
+            .await
+            .ok();
+    let output = tokio::task::spawn_blocking(move || {
+        current
+            .iter()
+            .chain([&project])
+            .find_map(|folder| saved_output::read(folder, &name))
+    })
+    .await
+    .map_err(|_| Failure::internal())?
+    .ok_or(Failure(StatusCode::NOT_FOUND, "output_gone"))?;
+    Ok(response(
+        json!({"path":path,"text":output.text,"truncated":output.truncated}),
+    ))
+}
+
 pub(super) async fn snapshot(context: SessionRequest, req: Request) -> Result<Response> {
     let api = &context.request.api;
     let sid = context.sid;

@@ -1,7 +1,7 @@
 // Selected session, live events, transcript and composer.
 import { ApiError, requestId } from './api.js';
 import { ApprovalDeck } from './approvals.js';
-import { TranscriptImages, renderImageDrafts } from './attachments.js';
+import { TranscriptImages, openOutput, renderImageDrafts } from './attachments.js';
 import { canRetryRun, canSendMessage, ChatDrafts, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { ContextView } from './context.js';
 import { button, wireOptions } from './dom.js';
@@ -28,6 +28,11 @@ export function createConsole({
   const imageDrafts = new ImageDrafts(() => { drafts.update(); schedule(); });
   const drafts = new ChatDrafts(dom.message, imageDrafts);
   const transcriptImages = new TranscriptImages(() => state.api, dom.conversation);
+  // Command cards also appear in run details and Review.
+  document.addEventListener('click', event => {
+    const name = event.target.closest?.('[data-output]')?.dataset.output;
+    if (name && state.session) openOutput(() => state.api.savedOutput(state.session.id, name));
+  });
 
   // The files link pins a specific turn. The toolbar follows the latest one.
   const tabs = $('run-tabs'), details = $('run-details');

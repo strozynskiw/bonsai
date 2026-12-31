@@ -149,6 +149,11 @@ export class Api {
     return this.#call('GET', `/sessions/${id}?offset=${offset}&limit=${limit}`);
   }
 
+  /** Everything a command printed, when its result in the chat is shortened. */
+  savedOutput(session, name) {
+    return this.#call('GET', `/sessions/${session}/outputs/${encodeURIComponent(name)}`);
+  }
+
   inspection(session, id) {
     return this.#call('GET', `/sessions/${session}/inspections/${encodeURIComponent(id)}`);
   }

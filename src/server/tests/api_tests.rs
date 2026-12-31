@@ -19,6 +19,7 @@ mod join_tests;
 mod library_tests;
 mod mention_tests;
 mod model_alias_tests;
+mod output_tests;
 mod queue_tests;
 mod resume_tests;
 #[cfg(unix)]

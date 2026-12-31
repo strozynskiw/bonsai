@@ -865,6 +865,7 @@ time[data-start] { flex: none; font-variant-numeric: tabular-nums; color: var(--
 .image-dialog { width: min(94vw, 1100px); max-height: 92dvh; overflow: auto; padding: 20px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
 .image-dialog h2 { margin: 0 80px 12px 0; font-size: var(--type-body); overflow-wrap: anywhere; }
 .image-close { position: absolute; top: 8px; right: 12px; min-height: 44px; border: 0; background: none; color: var(--text-2); cursor: pointer; }
+.output-dialog pre { margin: 12px 0 0; max-height: 72dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--type-small); }
 .image-original { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
 input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .button { min-height: 34px; padding: 0 13px; border-radius: 8px; border: 1px solid var(--border); background: none; color: var(--text-2); cursor: pointer; }

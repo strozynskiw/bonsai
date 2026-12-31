@@ -114,6 +114,29 @@ export class TranscriptImages {
   }
 }
 
+/** Show all of a command's output. It stays plain text. */
+export async function openOutput(load) {
+  const dialog = element('dialog', 'image-dialog output-dialog');
+  dialog.setAttribute('aria-label', 'Full output');
+  const close = element('button', 'image-close', 'Close');
+  close.addEventListener('click', () => dialog.close());
+  const status = element('p', 'meta', 'Loading…'); status.setAttribute('role', 'status');
+  const output = element('pre', 'mono'); output.tabIndex = 0; output.hidden = true;
+  dialog.append(element('h2', '', 'Full output'), close, status, output);
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  try {
+    const {text, truncated} = await load();
+    output.textContent = text; output.hidden = false;
+    const lines = text.split('\n').length - text.endsWith('\n');
+    status.textContent = (truncated ? 'First ' : '') + lines.toLocaleString() + (lines === 1 ? ' line' : ' lines')
+      + (truncated ? '. The saved file has the rest.' : '');
+  } catch (error) {
+    status.textContent = error.status === 404 ? 'This output is no longer saved.' : 'Could not load the output. Close and try again.';
+  }
+}
+
 /** Preserve remove-button focus while text streams or other drafts finish. */
 export function renderImageDrafts(container, images, remove) {
   const keep = new Set(images.map(image => image.key));

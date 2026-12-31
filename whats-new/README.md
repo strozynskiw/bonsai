@@ -191,6 +191,12 @@ Ask for an edit and check that the old result now mentions the change.
 In **Review**, use **Finished runs** to select the earlier result, then
 **View in chat** to return to it.
 
+## Read long command output in the browser (next release)
+
+Ask Bonsai to run a command that prints thousands of lines and changes
+nothing. Open its **Terminal** card and choose **Open full output**. The run
+should not report any changed files.
+
 ## Start a chat with a file or screenshot (next release)
 
 In the browser, open **New chat** in a trusted project containing

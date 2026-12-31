@@ -150,6 +150,10 @@ pub(super) fn router() -> Router<Api> {
             "/sessions/{session}/images/{image}",
             get(session_read::image).head(method_not_allowed),
         )
+        .route(
+            "/sessions/{session}/outputs/{output}",
+            get(session_read::saved_output).head(method_not_allowed),
+        )
         .route("/sessions/{session}/messages", post(send_message))
         .route(
             "/sessions/{session}/model",

@@ -40,6 +40,7 @@ pub(super) struct SessionPath {
     pub session: String,
     pub inspection: Option<String>,
     pub image: Option<String>,
+    pub output: Option<String>,
     pub artifact: Option<String>,
     pub interaction: Option<String>,
 }

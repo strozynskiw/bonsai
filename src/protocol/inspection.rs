@@ -127,7 +127,7 @@ pub(crate) fn update_activity(activity: &mut super::ToolActivity, value: &ToolIn
     true
 }
 
-fn activities(item: &super::TranscriptItem) -> &[super::ToolActivity] {
+pub(crate) fn activities(item: &super::TranscriptItem) -> &[super::ToolActivity] {
     match item {
         super::TranscriptItem::ToolActivity(activity) => std::slice::from_ref(activity),
         super::TranscriptItem::ExecutionGroup(group) => &group.tools,
