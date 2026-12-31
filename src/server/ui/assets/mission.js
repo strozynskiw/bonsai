@@ -917,6 +917,7 @@ export class MissionView {
   /** What the latest turn left behind: what needs attention, its answer
    * and its files. Says whether there was anything to show. */
   #result(summary, result) {
+    this.changed = null;
     const section = title => {
       const node = el('section', 'mission-result');
       node.append(el('h2', '', title));
@@ -947,8 +948,10 @@ export class MissionView {
       }
       if (files.length > FILES_SHOWN) list.append(el('li', 'meta', `+${files.length - FILES_SHOWN} more`));
       node.append(list);
-      // Work in a worktree already has this button beside its other actions.
-      if (!landable(summary)) node.append(button('Review changes', () => this.hooks.review(summary.id), 'card-cancel'));
+      // Work in a worktree already has this button. The next update of the
+      // card draws it again without asking for the result.
+      this.changed = summary.id;
+      if (!landable(summary)) this.info.querySelector('.card-actions')?.append(this.#reviewButton(summary));
     }
     return steps.length > 0 || !!result.answer || files.length > 0;
   }
@@ -1016,7 +1019,10 @@ export class MissionView {
     foot.append(el('span', 'card-model mono', modelLabel(summary.model)), el('span', 'mono', formatCost(summary.cost_micros)));
     body.append(foot);
     open.addEventListener('click', () => peer ? this.hooks.openPeer(peer) : this.hooks.open(summary.id));
-    node.append(open);
+    // The detail keeps everything you can do with the chat in one row.
+    const actions = detail ? el('div', 'card-actions') : node;
+    actions.append(open);
+    if (detail) node.append(actions);
     // A peer id only makes sense in the other project's window.
     if (peer) return node;
     if (summary.loaded && !card.queued && card.column !== 'needs') {
@@ -1024,31 +1030,34 @@ export class MissionView {
       if (action) {
         const control = button(({pause:'Pause goal', resume:'Resume goal', stop:'Stop run'})[action], () => this.hooks.control(summary, action), 'card-cancel');
         control.dataset.cardAction = action;
-        node.append(control);
+        actions.append(control);
       }
     }
     if (card.held) {
       node.classList.add('attention');
-      node.append(el('p', 'card-held', holdReason(card.reason)));
+      if (detail) actions.before(el('p', 'card-held', holdReason(card.reason)));
+      else node.append(el('p', 'card-held', holdReason(card.reason)));
       const release = el('button', 'card-cancel strong', `Start at ${card.heldLevel ?? 'unknown level'}`);
       release.disabled = !LEVELS.includes(card.heldLevel) || card.reason === 'session_changed';
       release.dataset.cardAction = 'release';
       release.addEventListener('click', () => this.hooks.release(summary.id));
-      node.append(release);
+      actions.append(release);
     }
-    if (landable(summary) && !card.queued) {
-      const review = el('button', 'card-cancel', 'Review changes');
-      review.dataset.cardAction = 'review';
-      review.addEventListener('click', () => this.hooks.review(summary.id));
-      node.append(review);
-    }
+    const changed = detail && this.changed === summary.id && !summary.working && card.column !== 'needs';
+    if ((landable(summary) || changed) && !card.queued) actions.append(this.#reviewButton(summary));
     if (card.queued) {
       const cancel = el('button', 'card-cancel', 'Remove from queue');
       cancel.dataset.cardAction = 'unqueue';
       cancel.addEventListener('click', () => this.hooks.unqueue(summary.id));
-      node.append(cancel);
+      actions.append(cancel);
     }
     return node;
+  }
+
+  #reviewButton(summary) {
+    const review = button('Review changes', () => this.hooks.review(summary.id), 'card-cancel');
+    review.dataset.cardAction = 'review';
+    return review;
   }
 }
 
