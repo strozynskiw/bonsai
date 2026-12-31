@@ -192,6 +192,8 @@ for one session, and `/pure off` returns to the mode you had before.
   files such as `AGENTS.md`, so put rules that matter in your message. The four
   tools have short descriptions, but they are the same tools: permissions, the
   sandbox and read-before-edit work as in the other modes.
+  Tiny has only been compared with SMOL on DeepSeek Flash so far, not on a very
+  small model.
 - **Pure** sends no project context and no tools.
 
 SMOL and Tiny change the coding agent only. Planning, review and custom agents
