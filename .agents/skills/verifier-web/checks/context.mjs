@@ -52,8 +52,8 @@ console.log('context checks passed');
   const groups = [{provider_id:'other',capabilities:{real:{context:64000}}},
     {provider_id:'one',capabilities:{real:{context:128000,sizes:{window:32000}}}}];
   view.renderMeter(stored, false, model, groups);
-  assert.equal(label.textContent,'32k');
-  assert.match(meter['aria-label'],/32k/);
+  assert.equal(label.textContent,'','a window size must not stand where usage is expected');
+  assert.match(meter['aria-label'],/usage not known yet · 32k token window/);
   assert.equal(stored.context,null);
   applyEvent(stored,{kind:'usage',context_limit:32000,context_tokens:8000});
   view.renderMeter(stored,false,model,groups);
@@ -73,7 +73,7 @@ console.log('context checks passed');
   const groups = [{provider_id:'one',capabilities:{new:{context:64000}}}];
   sizes.set(474, {used:16000,limit:32000});
   view.renderMeter(emptySession(474),false,model,groups);
-  assert.equal(label.textContent,'64k');
+  assert.equal(label.textContent,'');
 }
 
 // A server can list the selected model without supplying its capabilities.
@@ -98,7 +98,7 @@ console.log('context checks passed');
   assert.equal(label.textContent,'', 'another provider can offer the same model name');
   const groups = [{provider_id:'one',capabilities:{canonical:{context:128000,sizes:{window:64000}}}}];
   view.renderMeter(dormant,false,same,groups);
-  assert.equal(label.textContent,'64k', 'a configured window beats a stale cached percentage');
+  assert.equal(label.textContent,'', 'a configured window beats a stale cached percentage');
   view.renderMeter(measured,false,same,groups);
   assert.equal(label.textContent,'25%', 'an actual context measurement takes precedence over catalog metadata');
 }

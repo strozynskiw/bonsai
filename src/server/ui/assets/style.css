@@ -319,6 +319,8 @@ option { background: var(--surface); color: var(--text); }
 .ctx-meter[data-level="high"] i { background: var(--attention); }
 .ctx-meter[data-level="full"] i { background: var(--error); }
 #ctx-share { min-width: 3.4ch; text-align: right; }
+.ctx-meter:has(#ctx-share:empty) :is(#ctx-share, .ctx-bar) { display: none; }
+.ctx-meter:has(#ctx-share:empty) .ctx-word { display: inline; }
 .chat-menu { position: relative; flex: none; }
 .chat-shortcuts { display: none; }
 .menu { position: absolute; z-index: 5; top: 100%; left: 0; width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 48px var(--shadow); }
@@ -1713,7 +1715,6 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .menu { position: fixed; inset: 52px 10px auto auto; max-height: calc(100dvh - 64px); overflow-y: auto; }
   .topbar .ctx-bar { width: 28px; height: 3px; }
   .topbar #ctx-share:empty { display: none; }
-  .topbar #ctx-meter:has(#ctx-share:empty) .ctx-word { display: inline; }
   /* The meter opens the same drawer as the run panel button. */
   .topbar:has(#chat-menu:not([hidden])) #ctx-meter:not([hidden]) ~ #context-open { display: none; }
   .palette-open { font-size: 0; border: 0; padding: 0; }

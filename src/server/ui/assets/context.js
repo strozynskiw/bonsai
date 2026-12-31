@@ -124,8 +124,8 @@ export class ContextView {
     const provider = summary?.provider_id, model = summary?.model_choice || summary?.model;
     this.model = session && provider && model ? JSON.stringify([provider, model]) : null;
     if (!session) return;
-    // A stored session has no runtime usage. Show the configured window
-    // without attaching a runtime just to read the meter.
+    // A stored session has no runtime usage, and reading the meter must not
+    // attach one. The word Context stands in for the unknown share.
     const spec = !session.context && this.model && groups?.find(g => g.provider_id === provider)
       ?.capabilities?.[model];
     const limit = spec?.sizes?.window ?? spec?.context;
@@ -133,13 +133,13 @@ export class ContextView {
     const size = session.context ?? (!limit || cached?.limit === limit ? cached : null);
     if (session.context && this.model) this.sizes.set(session.id, session.context, this.model);
     const percent = size ? share(size) : null;
-    const text = size ? percent + '%' : limit ? tokens(limit) : '';
+    const text = size ? percent + '%' : '';
     if (this.label.textContent !== text) this.label.textContent = text;
     this.meter.querySelector('i').style.width = (percent ?? 0) + '%';
     this.meter.dataset.level = percent >= 90 ? 'full' : percent >= 75 ? 'high' : '';
     this.meter.title = size ? `${tokens(size.used)} of ${tokens(size.limit)} tokens used`
-      : limit ? text + ' token window' : 'Shows after the first message';
-    this.meter.setAttribute('aria-label', `Context, ${size ? text + ' used' : this.meter.title}. Show details`);
+      : 'Usage not known yet' + (limit ? ` · ${tokens(limit)} token window` : '');
+    this.meter.setAttribute('aria-label', `Context, ${size ? text + ' used' : this.meter.title.toLowerCase()}. Show details`);
   }
 
   /** Reads the list again when the tab is on screen and something changed. */
