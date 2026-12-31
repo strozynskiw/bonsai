@@ -142,6 +142,14 @@ impl Normalizer {
                 "@EVAL_OUTPUT@".into(),
             ),
         ];
+        // Prompts show folders with `/`. The first spelling is put back.
+        for (root, marker) in roots.clone() {
+            let shown = crate::util::paths::shown(Path::new(&root));
+            let shown = shown.to_str().context("non-UTF8 folder")?.to_owned();
+            if shown != root {
+                roots.push((shown, marker));
+            }
+        }
         roots.sort_by_key(|(root, _)| std::cmp::Reverse(root.len()));
         Ok(Self {
             roots,

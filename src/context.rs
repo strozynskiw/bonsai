@@ -1606,7 +1606,7 @@ mod tests {
         let context =
             portable_project_context_snapshot(root.path(), "fixture-os (fixture-arch)").render();
         assert!(context.contains("- platform: fixture-os (fixture-arch)"));
-        assert!(context.contains(&format!("- cwd: {}", root.path().display())));
+        assert!(context.contains(&format!("- cwd: {}", shown(root.path()).display())));
         assert!(context.contains("- project: Rust"));
         assert!(!context.contains("- local data:"));
         assert!(!context.contains("bonsai.db"));
