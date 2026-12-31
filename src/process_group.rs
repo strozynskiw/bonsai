@@ -9,9 +9,10 @@ use tokio::process::{Child, Command};
 /// Synchronous cancellation backstop for an asynchronously supervised child.
 ///
 /// Owners should keep this armed from spawn until every child/pipe task has
-/// completed. Dropping the supervising future then kills the Unix process
-/// group even though async cleanup can no longer run. `kill_on_drop` remains
-/// the direct-child fallback on platforms without process groups.
+/// completed. Dropping the supervising future then ends the child and what it
+/// started, even though async cleanup can no longer run. Create the guard after
+/// the child, so that it drops first: Windows finds descendants only through a
+/// child that is still running.
 #[derive(Debug)]
 pub(crate) struct ProcessGroupGuard {
     pid: Option<u32>,
@@ -32,7 +33,7 @@ impl ProcessGroupGuard {
 
 impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(pid) = self.pid {
             force_kill_group(pid);
         }

@@ -577,13 +577,19 @@ async fn run_grader_command(worktree: &Path, command: &str, timeout_secs: u64) -
     command
         .current_dir(worktree)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(std::process::Stdio::piped());
+    crate::process_group::configure(&mut command);
     let child = match command.spawn() {
         Ok(child) => child,
         Err(err) => return GradeOutcome::fail(format!("failed to execute command: {err}")),
     };
+    // The guard ends the shell together with what it started. Killing the shell
+    // alone first would hide the rest on Windows.
+    let mut processes = crate::process_group::ProcessGroupGuard::new(child.id());
     let result = timeout(Duration::from_secs(timeout_secs), child.wait_with_output()).await;
+    if result.is_ok() {
+        processes.disarm();
+    }
     match result {
         Ok(Ok(output)) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -609,20 +615,9 @@ async fn run_grader_command(worktree: &Path, command: &str, timeout_secs: u64) -
 }
 
 fn shell_command(command: &str) -> Command {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", command]);
-        cmd
-    }
-
-    #[cfg(not(windows))]
-    {
-        let shell = crate::util::shell::user_shell();
-        let mut cmd = Command::new(shell);
-        cmd.arg("-c").arg(command);
-        cmd
-    }
+    let mut cmd = Command::new(crate::util::shell::user_shell());
+    cmd.arg("-c").arg(command);
+    cmd
 }
 
 fn grade_file_state(
