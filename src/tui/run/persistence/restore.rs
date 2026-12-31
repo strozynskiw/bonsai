@@ -25,7 +25,7 @@ pub(in crate::tui::run) async fn resume_latest_prior_session(
         .await?
     else {
         app.latest_context_report = Some(deps.agent.lock().await.context_report());
-        push_command_message(app, CommandOutputKind::Status, empty_message);
+        push_transient_notice(app, empty_message);
         return Ok(());
     };
     resume_session_or_reopen(summary.id, app, deps, state, other_checkout).await

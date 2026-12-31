@@ -36,6 +36,7 @@ pub(crate) enum IdleAction {
     ContextSize,
     ContinuePlan,
     Ctx,
+    DescribeBug,
     Episodes,
     ExternalReview,
     Finish,

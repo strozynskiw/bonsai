@@ -224,7 +224,13 @@ pub(in crate::tui::run) async fn apply_autonomy_command(
     let status_now = |app: &mut AppState| {
         let level = app.modes.approval_level;
         let status = crate::commands::autonomy_status_message(level, app.sandbox.as_ref());
-        push_transient_notice(app, &status);
+        // Too long for the bottom line, even on a wide terminal.
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
+            crate::tui::event::DetailModal::PlainText {
+                title: "Autonomy",
+                lines: status.split(" · ").map(str::to_owned).collect(),
+            },
+        ))));
     };
 
     match input.split_whitespace().next() {

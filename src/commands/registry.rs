@@ -354,7 +354,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         usage_hint: Some("<description of the problem>"),
         surface: both(),
         submit: None,
-        idle: &[],
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            action: IdleAction::DescribeBug,
+            work: IdleWork::Local,
+        }],
         busy_read: None,
         busy_immediate: None,
         persistence: None,
@@ -1235,7 +1239,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/changes",
-        description: "Code first · review recorded edits locally",
+        description: "Review recorded edits locally",
         usage_hint: None,
         surface: tui_only_no_args("Use /changes in the bonsai TUI."),
         submit: Some(SubmitRoute {

@@ -53,6 +53,7 @@ pub(in crate::tui::run) async fn apply_persistence_command(
             .inspect_err(|_| app.set_session_toast("Plan save unconfirmed. See chat."))?,
         PersistenceCommand::DiscardPlan => discard_current_plan(app, deps).await?,
         PersistenceCommand::NewPlan => new_plan(app, &deps.plan_store).await,
+        PersistenceCommand::ExportPlan(path) if path.trim().is_empty() => ask_what_to_export(app),
         PersistenceCommand::ExportPlan(path) => {
             let root = command_workspace_root(app, deps.project_root);
             export_current_plan(app, &root, path).await?;
@@ -74,6 +75,23 @@ pub(in crate::tui::run) async fn apply_persistence_command(
         PersistenceCommand::Resume(value) => resume_command(value, app, deps, state).await?,
     }
     Ok(())
+}
+
+/// `/export` needs a target, so leave the likely command ready to complete.
+fn ask_what_to_export(app: &mut AppState) {
+    let (command, hint) = if app.view == View::Plan {
+        (
+            "/export ",
+            "Add a file name for the plan, then press Enter.",
+        )
+    } else {
+        (
+            "/export session",
+            "Press Enter to export this chat, or add a file name.",
+        )
+    };
+    app.composer.offer_text(Some(command.to_owned()));
+    push_transient_notice(app, hint);
 }
 
 fn command_workspace_root(app: &AppState, project_root: &Path) -> PathBuf {

@@ -468,22 +468,22 @@ fn title(state: &Inspection, width: usize) -> String {
     match state.page.view {
         View::Work => "Work · This session".to_owned(),
         View::Find => "Find · This session".to_owned(),
-        View::Files => "Code first · Recorded edits".to_owned(),
+        View::Files => "Changes · Recorded edits".to_owned(),
         View::Ask(_) if let Some(intent) = state.page.intent => match intent {
             super::ReviewIntent::Ask => "Ask Bonsai · Nothing sent".to_owned(),
             super::ReviewIntent::Fix => "Request a fix · Nothing sent".to_owned(),
         },
         View::Ask(_) => "Question preview · Nothing sent".to_owned(),
-        View::Why(_) => "Code first · Why this change?".to_owned(),
+        View::Why(_) => "Changes · Why this change?".to_owned(),
         View::Read(i) => {
             let doc = &state.data.docs[i];
             match doc.kind {
                 Kind::Patch => format!(
-                    "Code first · {}",
+                    "Changes · {}",
                     state
                         .data
                         .labels
-                        .label(&doc.title, width.saturating_sub(13))
+                        .label(&doc.title, width.saturating_sub(10))
                 ),
                 kind if let Some(label) = kind.file_label() => {
                     let room = width.saturating_sub(label.len() + 3);

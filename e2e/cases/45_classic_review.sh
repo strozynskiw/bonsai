@@ -82,14 +82,14 @@ tui_keys Escape
 expect "edit applied" "tab case needs"
 expect "inline reason" "Preserve nonbreaking spaces."
 expect "sidebar counts accepted edit" "Changed · 1"
-expect "sidebar names the review command" "/changes · Code first"
+expect "sidebar names the review command" "/changes · Review edits"
 forbid "tree yields to work" "[ /bonsai ]"
 before="$(wc -l < "$requests")"
 tui_keys "Draft stays here" Left Left Left Left Tab Tab
 tui_keys Down Down
 expect "keyboard can select a sidebar file" "> src/parser.rs"
 tui_keys Enter
-expect "sidebar opens the recorded patch" "Code first · src/parser.rs"
+expect "sidebar opens the recorded patch" "Changes · src/parser.rs"
 tui_keys Escape
 expect "returns to the same sidebar file" "> src/parser.rs"
 tui_keys Escape
@@ -105,7 +105,7 @@ expect "file result" "src/parser.rs"
 tui_keys Escape
 expect "files return to work" "Work · This session"
 tui_keys Enter
-expect "local review" "Code first"
+expect "local review" "Changes · "
 expect "saved edit note" "Preserve nonbreaking spaces."
 tui_keys Down Down
 tui_keys v
@@ -154,7 +154,7 @@ tui_keys Right Enter
 expect "open last match in edit output" "Source · edit"
 expect "navigation hint" "n next  N prev"
 tui_keys N
-expect "move from output to patch" "Code first"
+expect "move from output to patch" "Changes · "
 expect "jump to the added line" "Line 4/5"
 tui_keys N
 expect "previous match is the removed line" "Line 3/5"
@@ -178,7 +178,7 @@ expect "paste filters the foreground list" "Only ASCII spaces"
 tui_keys Escape
 forbid_input "filter paste stays out of the composer" "ASCII spaces"
 tui_keys "/changes" Enter
-expect "changes is local" "Code first"
+expect "changes is local" "Changes · "
 expect "reopen same line" "Line 3/5"
 tui_keys Enter
 expect "enter asks about the selected line" "Ask Bonsai"

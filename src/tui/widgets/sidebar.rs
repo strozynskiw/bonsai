@@ -726,7 +726,7 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
     ));
     if !changed.is_empty() {
         // Budget the file list after the live status and Work link. A short
-        // panel may drop Code first if that fits the entire file list.
+        // panel may drop this shortcut if that fits the entire file list.
         const PREVIEW_FILES: usize = 3;
         let room = limit.saturating_sub(lines.len() + 1);
         let fits_exactly = room == changed.len() && room <= PREVIEW_FILES;
@@ -762,7 +762,7 @@ fn session_fact_lines(app: &AppState, width: usize, limit: usize) -> Vec<Fact> {
         files.append(&mut lines);
         if show_changes {
             files.push((
-                shortcut("/changes".to_string(), " · Code first"),
+                shortcut("/changes".to_string(), " · Review edits"),
                 Open(Start::Changes),
             ));
         }

@@ -36,6 +36,7 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::ContextSize => context_size(context),
         IdleAction::Ctx => ctx(context),
         IdleAction::Episodes => episodes(context),
+        IdleAction::DescribeBug => describe_bug(context),
         IdleAction::ExternalReview => external_review(context),
         IdleAction::Finish => finish(context),
         #[cfg(unix)]
@@ -342,11 +343,7 @@ fn open_checkpoints<'a, 'state>(
                     picker(checkpoints, isolated),
                 ))));
             }
-            Ok(_) => push_command_message(
-                app,
-                CommandOutputKind::Status,
-                "No turn checkpoints are available in this session.",
-            ),
+            Ok(_) => push_transient_notice(app, "No turn checkpoints are available in this chat."),
             Err(error) => push_command_message(
                 app,
                 CommandOutputKind::Error,
@@ -547,6 +544,15 @@ fn episodes<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
         let IdleContext { app, .. } = context;
 
         app.reduce(AppAction::Context(ContextAction::OpenEpisodesModal));
+    })
+}
+
+/// `/bug` needs a description, so leave the command ready to complete.
+fn describe_bug<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+    Box::pin(async move {
+        let app = context.app;
+        app.composer.offer_text(Some("/bug ".to_owned()));
+        push_transient_notice(app, "Describe the problem, then press Enter.");
     })
 }
 

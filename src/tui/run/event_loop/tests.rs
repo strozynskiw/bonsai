@@ -8521,15 +8521,22 @@ async fn export_command_rejects_unsafe_or_existing_targets() {
     app.view = View::Plan;
     app.plan = sample_plan("Export guards");
 
-    let err = apply_persistence_command(
-        PersistenceCommand::ExportPlan(""),
-        &mut app,
-        persistence_deps(&storage, temp_dir.path(), current_session_id),
-        &mut state,
-    )
-    .await
-    .unwrap_err();
-    assert!(err.to_string().contains("Usage: /export <path>"));
+    // Without a target the command waits in the input, outside the chat.
+    let items = app.transcript.len();
+    for (view, command) in [(View::Agent, "/export session"), (View::Plan, "/export ")] {
+        app.view = view;
+        app.composer.set_text(String::new());
+        apply_persistence_command(
+            PersistenceCommand::ExportPlan(""),
+            &mut app,
+            persistence_deps(&storage, temp_dir.path(), current_session_id),
+            &mut state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.input(), command);
+    }
+    assert_eq!(app.transcript.len(), items);
 
     let err = apply_persistence_command(
         PersistenceCommand::ExportPlan("../outside.md"),

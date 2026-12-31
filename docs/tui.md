@@ -57,7 +57,7 @@ new persona — and its [per-mode model](models.md#per-mode-models) — applies
 when the run finishes or is interrupted, and the next message you send runs
 under it.
 
-## Classic Bonsai and Code first
+## Classic Bonsai and Changes
 
 Classic Bonsai is the default conversation layout. The branch takes priority
 on narrow screens. Wider headers include token counts beside the context
@@ -114,14 +114,14 @@ show up to two changed lines in the transcript.
 - `/config`, `/hooks`, `/goal` and `/lsp` show temporary reports. Press Esc to
   return to the conversation. Empty states such as `/questions` with no
   pending questions disappear automatically.
-- `/changes` opens **Code first** on the first file in path order, or resumes
+- `/changes` opens **Changes** on the first file in path order, or resumes
   your last inspected line. For files edited repeatedly, **Overall** compares
   the first recorded version with the final result. Press `e` to see the last
   individual edit and again to return. Press `f` to choose a file or revision.
   If recorded patches are incomplete, review the individual edits instead.
   Switching files preserves each position during the visit. With no patch it
   opens Work.
-  Click `/changes · Code first` in the sidebar or press `d` on a selected
+  Click `/changes · Review edits` in the sidebar or press `d` on a selected
   transcript edit to open a patch. Files that a shell command changed are
   included, except binary, credential and very large ones. Use `[` and `]` to move between changes,
   on into the file's earlier and later edits,

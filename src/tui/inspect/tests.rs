@@ -1308,7 +1308,7 @@ fn failed_mutations_keep_the_requested_file_without_creating_a_patch() {
         "{source}"
     );
     assert!(
-        source.contains("failed") && !source.contains("Code first"),
+        source.contains("failed") && !source.contains("Changes ·"),
         "{source}"
     );
 }
