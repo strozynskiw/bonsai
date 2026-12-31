@@ -177,8 +177,9 @@ export function browseModels({palette, $, groups, current, choose, preferences, 
   }
   /** A labelled row under the facts. Enter means "use this model" on it too. */
   function setting(item, label, ...parts) {
-    const row = el('div', 'effort');
-    row.append(el('span', 'meta', label), ...parts);
+    const row = el('div', 'effort'), controls = el('div', 'effort-controls');
+    controls.append(...parts);
+    row.append(el('span', 'meta', label), controls);
     row.addEventListener('keydown', event => {
       if (event.key !== 'Enter') return;
       event.preventDefault();
@@ -190,7 +191,7 @@ export function browseModels({palette, $, groups, current, choose, preferences, 
   }
   function effortPicker(item) {
     const levels = offered(item);
-    if (!levels.length) return setting(item, 'No effort setting');
+    if (!levels.length) return setting(item, 'Effort', el('span', 'meta', 'No setting for this model'));
     return setting(item, 'Effort', segments('Effort', ['default', ...levels].map(id => [id, effortName(id)]),
       levels.includes(effort) ? effort : 'default', id => { effort = id; }));
   }
