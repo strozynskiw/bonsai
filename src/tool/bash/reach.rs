@@ -557,12 +557,14 @@ fn push_components(pending: &mut Vec<OsString>, resolved: &mut PathBuf, path: &P
     let mut parts = Vec::new();
     for component in path.components() {
         match component {
-            Component::Prefix(_) | Component::RootDir => {
-                if matches!(component, Component::Prefix(_)) || !resolved.has_root() {
-                    resolved.push(component.as_os_str());
-                } else {
-                    *resolved = PathBuf::from(component.as_os_str());
-                }
+            Component::Prefix(drive) => *resolved = PathBuf::from(drive.as_os_str()),
+            Component::RootDir => {
+                // Only Windows has a drive, which a path from the root keeps.
+                let drive = match resolved.components().next() {
+                    Some(Component::Prefix(drive)) => PathBuf::from(drive.as_os_str()),
+                    _ => PathBuf::new(),
+                };
+                *resolved = drive.join(component);
             }
             Component::CurDir => {}
             Component::ParentDir => parts.push(OsString::from("..")),
@@ -634,6 +636,26 @@ fn matching_links(folder: &Path, pattern: &str) -> Vec<PathBuf> {
 /// The top folder of the Git checkout that holds `path`.
 fn repository_of(path: &Path) -> Option<&Path> {
     path.ancestors().find(|folder| folder.join(".git").exists())
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_resolved_path_without_links_stays_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        std::fs::write(folder.join("a.txt"), "").unwrap();
+        for path in ["a.txt", "new/b.txt", "new/../a.txt"] {
+            let expected = without_dots(&folder.join(path));
+            let found = follow_links(&folder.join(path), &[]).unwrap();
+            assert_eq!(found, expected, "{path}");
+            assert!(found.starts_with(&folder), "{path}");
+        }
+        let outside = follow_links(&folder.join("../a.txt"), &[]).unwrap();
+        assert!(!outside.starts_with(&folder));
+    }
 }
 
 #[cfg(all(test, unix))]
