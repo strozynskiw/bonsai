@@ -25,7 +25,21 @@ use crate::release::{self, ReleaseError, ReleaseIdentity};
 
 const STATE_FILE: &str = "update-state.json";
 const LOCK_FILE: &str = "update.lock";
-const BINARY_NAME: &str = "bonsai";
+const BINARY_NAME: &str = if cfg!(windows) {
+    "bonsai.exe"
+} else {
+    "bonsai"
+};
+/// What to run to install again.
+pub(crate) const INSTALLER: &str = if cfg!(windows) {
+    "install.ps1"
+} else {
+    "install.sh"
+};
+/// Start of the name an executable gets when an update replaces it while it
+/// runs. `install.sh` uses the same one.
+#[cfg(windows)]
+const REPLACED_PREFIX: &str = ".bonsai-old-";
 /// Startup checks are rate-limited to one real lookup per this window; forced
 /// (`bonsai update`) runs ignore it.
 const CHECK_INTERVAL_SECS: u64 = 20 * 60 * 60;
@@ -128,7 +142,7 @@ pub(crate) fn startup_notice(outcome: &UpdateOutcome) -> Option<String> {
                 format!("update v{version} available — rerun the installer")
             }
             NotifyReason::SelfHashMismatch => {
-                format!("update v{version} available — reinstall via install.sh")
+                format!("update v{version} available — reinstall via {INSTALLER}")
             }
             NotifyReason::Pinned => format!("update v{version} available — held by update.pin"),
         }),
@@ -176,7 +190,7 @@ pub(crate) fn forced_outcome_message(outcome: &UpdateOutcome) -> (String, bool) 
                     "Newest release is v{version} — the install location is not writable; rerun the installer."
                 ),
                 NotifyReason::SelfHashMismatch => format!(
-                    "Newest release is v{version} — the running binary does not match its signed release; reinstall via install.sh."
+                    "Newest release is v{version} — the running binary does not match its signed release; reinstall via {INSTALLER}."
                 ),
                 NotifyReason::Pinned => format!(
                     "Newest release is v{version} — held back by `update.pin` in config.toml."
@@ -185,7 +199,9 @@ pub(crate) fn forced_outcome_message(outcome: &UpdateOutcome) -> (String, bool) 
             false,
         ),
         UpdateOutcome::AptManaged { package } => (
-            format!("APT manages this installation. Run `sudo apt update && sudo apt install --only-upgrade {package}`."),
+            format!(
+                "APT manages this installation. Run `sudo apt update && sudo apt install --only-upgrade {package}`."
+            ),
             false,
         ),
         UpdateOutcome::DevBuild => (
@@ -202,8 +218,9 @@ pub(crate) fn forced_outcome_message(outcome: &UpdateOutcome) -> (String, bool) 
             true,
         ),
         UpdateOutcome::VerificationFailed => (
-            "Update verification failed — nothing was installed. If this persists, reinstall via install.sh."
-                .to_string(),
+            format!(
+                "Update verification failed — nothing was installed. If this persists, reinstall via {INSTALLER}."
+            ),
             true,
         ),
         // Forced runs ignore the interval and mode; map these defensively so a
@@ -276,6 +293,10 @@ async fn run_update(bonsai_home: &Path, config: &UpdateConfig, kind: RunKind) ->
         ReleaseIdentity::Official { .. } => {}
         ReleaseIdentity::Development => return UpdateOutcome::DevBuild,
         ReleaseIdentity::Invalid => return UpdateOutcome::VerificationFailed,
+    }
+    #[cfg(windows)]
+    if let Some(path) = &exe {
+        remove_replaced(path);
     }
     let forced = kind != RunKind::Startup;
     if !forced && config.mode == UpdateMode::Off {
@@ -783,9 +804,10 @@ fn entry_is_binary(entry: &tar::Entry<'_, impl std::io::Read>) -> bool {
     )
 }
 
-/// Make the staged file executable, flush it, and atomically rename it over
-/// the install path. Renaming over a running binary is safe on Unix — the
-/// running image keeps its unlinked inode.
+/// Make the staged file executable, flush it, and rename it over the install
+/// path. That is atomic on Unix, where the running image keeps its unlinked
+/// inode. Windows only lets a running program be renamed, so it moves aside
+/// first and [`remove_replaced`] deletes it at a later start.
 fn persist_staged(staging: tempfile::NamedTempFile, install_path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -795,8 +817,39 @@ fn persist_staged(staging: tempfile::NamedTempFile, install_path: &Path) -> std:
             .set_permissions(std::fs::Permissions::from_mode(0o755))?;
     }
     staging.as_file().sync_all()?;
+    #[cfg(windows)]
+    {
+        let name = format!("{REPLACED_PREFIX}{}-{}.exe", std::process::id(), now_secs());
+        let replaced = install_path.with_file_name(name);
+        std::fs::rename(install_path, &replaced)?;
+        if let Err(err) = staging.persist(install_path) {
+            std::fs::rename(&replaced, install_path)?;
+            return Err(err.error);
+        }
+    }
+    #[cfg(not(windows))]
     staging.persist(install_path).map_err(|err| err.error)?;
     Ok(())
+}
+
+/// Delete executables that updates moved aside. One that still runs stays.
+#[cfg(windows)]
+fn remove_replaced(install_path: &Path) {
+    let Some(entries) = install_path
+        .parent()
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+    else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(REPLACED_PREFIX) && name.ends_with(".exe"))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1046,7 +1099,7 @@ mod tests {
     #[test]
     fn extraction_streams_the_bonsai_entry_and_hashes_it() {
         let payload = b"#!/bin/true fake binary";
-        let archive = tar_gz(&[("bonsai", payload)]);
+        let archive = tar_gz(&[(BINARY_NAME, payload)]);
         let (_dir, mut dest) = dest_file();
         let sha = extract_binary_entry(&archive, &mut dest).unwrap();
         assert_eq!(sha, sha256_hex(payload));
@@ -1057,7 +1110,10 @@ mod tests {
     #[test]
     fn extraction_tolerates_leading_dot_slash_and_ignores_other_entries() {
         let payload = b"binary";
-        let archive = tar_gz(&[("README.md", b"docs"), ("./bonsai", payload)]);
+        let archive = tar_gz(&[
+            ("README.md", b"docs"),
+            (&format!("./{BINARY_NAME}"), payload),
+        ]);
         let (_dir, mut dest) = dest_file();
         let sha = extract_binary_entry(&archive, &mut dest).unwrap();
         assert_eq!(sha, sha256_hex(payload));
@@ -1096,7 +1152,7 @@ mod tests {
         header.set_entry_type(tar::EntryType::Symlink);
         header.set_size(0);
         builder
-            .append_link(&mut header, "bonsai", "/bin/true")
+            .append_link(&mut header, BINARY_NAME, "/bin/true")
             .unwrap();
         let archive = builder.into_inner().unwrap().finish().unwrap();
         let (_dir, mut dest) = dest_file();
@@ -1108,7 +1164,7 @@ mod tests {
 
     #[test]
     fn extraction_rejects_duplicate_binaries() {
-        let archive = tar_gz(&[("bonsai", b"one"), ("./bonsai", b"two")]);
+        let archive = tar_gz(&[(BINARY_NAME, b"one"), (&format!("./{BINARY_NAME}"), b"two")]);
         let (_dir, mut dest) = dest_file();
         assert!(matches!(
             extract_binary_entry(&archive, &mut dest),
@@ -1131,7 +1187,7 @@ mod tests {
             (NotifyReason::Notify, "bonsai update"),
             (NotifyReason::Homebrew, "brew upgrade"),
             (NotifyReason::NotWritable, "installer"),
-            (NotifyReason::SelfHashMismatch, "install.sh"),
+            (NotifyReason::SelfHashMismatch, INSTALLER),
             (NotifyReason::Pinned, "update.pin"),
         ] {
             let outcome = UpdateOutcome::NotifyOnly {
@@ -1204,5 +1260,34 @@ mod tests {
             );
             assert!(!is_error, "{reason:?}: {message}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_is_replaced_and_cleaned_up_later() {
+        use std::io::Write as _;
+        let folder = tempfile::tempdir().unwrap();
+        let installed = folder.path().join(BINARY_NAME);
+        let cmd = std::env::var_os("ComSpec").unwrap();
+        std::fs::copy(cmd, &installed).unwrap();
+        // It runs until its input closes.
+        let mut running = std::process::Command::new(&installed)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut staging = create_staging_file(&installed).unwrap();
+        staging.write_all(b"new").unwrap();
+        persist_staged(staging, &installed).unwrap();
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new");
+
+        let files = || std::fs::read_dir(folder.path()).unwrap().count();
+        remove_replaced(&installed);
+        assert_eq!(files(), 2, "the old program still runs");
+        drop(running.stdin.take());
+        running.wait().unwrap();
+        remove_replaced(&installed);
+        assert_eq!(files(), 1);
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new");
     }
 }

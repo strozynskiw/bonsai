@@ -402,15 +402,17 @@ fn report_update_outcome(outcome: &update::UpdateOutcome) {
             println!("another bonsai session is updating; try again shortly");
         }
         UpdateOutcome::NotifyOnly { version, reason } => {
+            let mismatch = format!(
+                "the installed binary does not match its signed manifest; reinstall via {}",
+                update::INSTALLER
+            );
             let hint = match reason {
                 NotifyReason::Notify => "run `bonsai update` to install it",
                 NotifyReason::Homebrew => "install it with `brew upgrade bonsai`",
                 NotifyReason::NotWritable => {
                     "the install location is not writable; rerun the documented installer"
                 }
-                NotifyReason::SelfHashMismatch => {
-                    "the installed binary does not match its signed manifest; reinstall via install.sh"
-                }
+                NotifyReason::SelfHashMismatch => &mismatch,
                 NotifyReason::Pinned => "held back by `[update] pin` in config.toml",
             };
             println!("signed release v{version} is available — {hint}");
