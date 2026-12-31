@@ -1,0 +1,29 @@
+name: Windows check
+
+on:
+  push:
+    branches: [ "ci/windows-check" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    name: Compile on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/rust-stable
+    - name: Check the application
+      run: cargo check --locked --bin bonsai --keep-going
+    - name: Check the tests
+      if: always()
+      run: cargo check --locked --all-targets --keep-going
