@@ -85,8 +85,8 @@ fetch() {
   fi
 }
 
-# The release workflow publishes with --prerelease, and GitHub's
-# /releases/latest endpoint skips prereleases entirely — it would 404 here.
+# GitHub's /releases/latest endpoint skips prereleases, which include release
+# candidates and every release before v0.13.0, so list the releases instead.
 # Only published vX.Y.Z tags (including prereleases) carry a CLI manifest.
 # Ignore legacy UI-only tags when selecting a CLI release.
 #

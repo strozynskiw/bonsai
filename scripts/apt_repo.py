@@ -33,7 +33,7 @@ def names(tag):
 
 
 def releases(entries):
-    # Regular vX.Y.Z releases currently carry GitHub's prerelease flag.
+    # Regular releases before v0.13.0 carry GitHub's prerelease flag.
     # An explicit -rc tag never enters the normal APT channel.
     candidates = []
     for entry in entries:

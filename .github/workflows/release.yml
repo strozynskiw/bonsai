@@ -501,7 +501,7 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
           sbom-path: dist/bonsai-${{ github.ref_name }}.spdx.json
-      - name: Publish GitHub prerelease
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AD_HOC_MAC: ${{ secrets.APPLE_CERTIFICATE == '' && secrets.APPLE_SIGNING_IDENTITY == '' }}
@@ -528,6 +528,11 @@ jobs:
           if [[ "$AD_HOC_MAC" == true ]]; then
             notes+=$'\n- **macOS** — The app is ad hoc signed without Apple notarization. Gatekeeper may block it. See the [installation guide](https://docs.bonsaicode.ai/desktop.html#install).'
           fi
+          # A candidate such as v1.2.3-rc.1 must not become the latest release.
+          kind=--latest
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            kind=--prerelease
+          fi
           gh release create "${{ github.ref_name }}" \
             dist/*.tar.gz dist/bonsai-cli-*.deb dist/*.sha256 dist/SHA256SUMS dist/SHA256SUMS.sig \
             dist/release-manifest.json dist/release-manifest.json.sig \
@@ -535,7 +540,7 @@ jobs:
             dist/bonsai.bash dist/_bonsai dist/bonsai.fish \
             "dist/bonsai-${{ github.ref_name }}.spdx.json" \
             "${desktop[@]}" \
-            --verify-tag --prerelease --notes "$notes" --generate-notes
+            --verify-tag "$kind" --notes "$notes" --generate-notes
       - name: Record Homebrew release metadata
         env:
           TAG: ${{ github.ref_name }}

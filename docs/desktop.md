@@ -656,8 +656,9 @@ Homebrew cask after the tap change merges before advertising it.
 1. Check that the release tag matches both Cargo manifests. The signed
    desktop manifest must list both Mac disk images and both Debian packages.
    The website shows direct download links when a published `vX.Y.Z` tag
-   includes all four installers and both manifest files. The shared GitHub
-   release retains the project's pre-1.0 prerelease designation.
+   includes all four installers and both manifest files. GitHub should show
+   it as the latest release, unless the tag is a candidate such as
+   `v1.2.3-rc.1`.
 2. On clean machines, install from the downloaded packages and open a project
    with no `bonsai` command available. Test [workspace trust](#workspace-trust)
    and provider setup, make an edit, review the diff and quit. Check that no project agent remains. Repeat on

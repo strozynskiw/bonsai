@@ -54,6 +54,7 @@ class AptTests(unittest.TestCase):
             return dict(tag_name=tag, draft=False, prerelease=True, assets=[dict(name=f) for f in files])
 
         entries = [release(t) for t in ("v1.2.3", "v1.9.9", "v1.10.0", "v1.11.0-rc.1")]
+        entries[2]["prerelease"] = False
         entries.append(dict(release("v2.0.0"), draft=True))
         self.assertEqual(list(apt_repo.releases(entries)), ["v1.10.0", "v1.9.9"])
         entries[2]["assets"] = [asset for asset in entries[2]["assets"]

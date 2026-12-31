@@ -33,7 +33,8 @@ the tag is missing.
 
 Pushing the tag starts .github/workflows/release.yml. It publishes the CLI
 archives, Desktop disk images and both Debian packages for x86_64 and ARM64
-in one GitHub prerelease with signed manifests and checksums. The Homebrew
+in one GitHub release with signed manifests and checksums. A version such as
+0.2.0-rc.1 is marked as a prerelease. The Homebrew
 tap PR follows. After the one-time setup in docs/development.md the existing
 docs site also serves regular vX.Y.Z releases via APT.
 Linux and macOS users can install the standalone CLI with
