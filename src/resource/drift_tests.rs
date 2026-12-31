@@ -313,7 +313,11 @@ fn target_triples(source: &str) -> BTreeSet<String> {
         // `unknown-linux-gnu` targets that defeat the equality check below.
         // Matching any arch (rather than an allowlist) keeps a newly added
         // architecture visible to the drift check instead of silently ignored.
-        .filter(|token| token.ends_with("-unknown-linux-gnu") || token.ends_with("-apple-darwin"))
+        .filter(|token| {
+            ["-unknown-linux-gnu", "-apple-darwin", "-pc-windows-msvc"]
+                .iter()
+                .any(|system| token.ends_with(system))
+        })
         .map(str::to_string)
         .collect()
 }
@@ -603,7 +607,7 @@ fn release_platform_claims_match_installer_and_workflow() {
     // concrete list lives in a comment there purely for this check. Equality is
     // deliberately bidirectional: an installer target the workflow never builds
     // means `install.sh` downloads a release asset that was never uploaded.
-    assert_eq!(installer_targets.len(), 4);
+    assert_eq!(installer_targets.len(), 5);
     assert_eq!(workflow_targets, installer_targets);
     // The getting-started guide documents supported platforms in prose rather
     // than exposing target triples; the installer and release workflow remain

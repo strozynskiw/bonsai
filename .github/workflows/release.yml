@@ -164,6 +164,12 @@ jobs:
             dist/bonsai.fish
           if-no-files-found: error
 
+  windows:
+    name: Windows
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      tag: ${{ github.ref_name }}
+
   measure:
     name: Measure ${{ matrix.target }}
     # The published binary itself, so these numbers describe what people install.
@@ -437,7 +443,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [verify, build, measure, qualify, sbom, desktop]
+    needs: [verify, build, windows, measure, qualify, sbom, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -551,6 +557,7 @@ jobs:
             dist/bonsai.bash \
             dist/_bonsai \
             dist/bonsai.fish \
+            "dist/bonsai-${GITHUB_REF_NAME}-x86_64-pc-windows-msvc.tar.gz" \
             "dist/bonsai-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.performance.json" \
             "dist/bonsai-${GITHUB_REF_NAME}-aarch64-unknown-linux-gnu.performance.json" \
             "dist/bonsai-${GITHUB_REF_NAME}-aarch64-apple-darwin.performance.json" \

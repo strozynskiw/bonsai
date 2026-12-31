@@ -1,0 +1,65 @@
+name: Windows package
+
+# Called by the release, and by a manual run of "Windows check" to try the
+# release build without a release.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag. Empty for a trial build of the current version.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build x86_64-pc-windows-msvc
+    runs-on: windows-2025
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      # A fresh Windows has no Visual C++ runtime, so the program carries it.
+      RUSTFLAGS: -D warnings -C target-feature=+crt-static
+      BONSAI_RELEASE_PUBLIC_KEY: ${{ vars.BONSAI_RELEASE_PUBLIC_KEY }}
+      TARGET: x86_64-pc-windows-msvc
+      INPUT_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/rust-stable
+      - name: Validate release verification key and tag
+        run: |
+          test "$(printf '%s' "${BONSAI_RELEASE_PUBLIC_KEY}" | openssl base64 -d -A | wc -c | tr -d ' ')" = "32"
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "BONSAI_RELEASE_TAG=${INPUT_TAG:-v$version}" >> "$GITHUB_ENV"
+      - name: Build release binary
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Check that the program needs nothing beyond Windows
+        run: |
+          "target/$TARGET/release/bonsai.exe" --version
+          if grep -aiE 'vcruntime[0-9_]*\.dll|msvcp[0-9_]*\.dll' "target/$TARGET/release/bonsai.exe"; then
+            echo "the Visual C++ runtime is not built in"
+            exit 1
+          fi
+      - name: Pack binary
+        run: |
+          name="bonsai-$BONSAI_RELEASE_TAG-$TARGET.tar.gz"
+          mkdir -p dist
+          tar -czf "dist/$name" -C "target/$TARGET/release" bonsai.exe
+          (cd dist && sha256sum --text "$name" > "$name.sha256")
+          sha256sum "target/$TARGET/release/bonsai.exe" | cut -d ' ' -f 1 > "dist/$name.binary-sha256"
+      - name: Install the packed binary
+        run: python scripts/test_windows_install.py --archive dist/*.tar.gz
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bonsai-x86_64-pc-windows-msvc
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/*.binary-sha256
+          if-no-files-found: error

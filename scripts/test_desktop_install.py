@@ -80,15 +80,10 @@ class DesktopInstallTests(unittest.TestCase):
             tool.write_text("#!/bin/sh\n" + script + "\n")
             tool.chmod(0o755)
         hint = "cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai"
-        windows = "Native Windows is unsupported"
         for system, arch, reason in [
             ("FreeBSD", "x86_64", "unsupported operating system"),
             ("Linux", "riscv64", "unsupported architecture"),
-            ("MINGW64_NT-10.0-22631", "x86_64", windows),
-            ("MSYS_NT-10.0", "x86_64", windows),
-            ("CYGWIN_NT-10.0", "x86_64", windows),
-            ("Windows_NT", "ARM64", windows),
-            ("UCRT64_NT-10.0-22631", "x86_64", windows),
+            ("MINGW32_NT-10.0-19045", "i686", "unsupported architecture"),
         ]:
             with self.subTest(system=system, arch=arch):
                 env = dict(self.env, PATH=str(tools), TMPDIR=str(self.root), TEST_OS=system, TEST_ARCH=arch)
@@ -97,12 +92,37 @@ class DesktopInstallTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(reason, result.stderr)
-                if reason == windows:
-                    self.assertIn("macOS or Linux", result.stderr)
-                    self.assertNotIn("cargo install", result.stderr)
-                else:
-                    self.assertIn(hint, result.stderr)
+                self.assertIn(hint, result.stderr)
                 self.assertFalse((Path(env["HOME"]) / "fetched").exists())
+                self.assertFalse(self.bin.exists())
+
+    def test_windows_shells_ask_for_the_windows_build(self):
+        # scripts/test_windows_install.py runs the installer on real Windows.
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name, script in {
+            "uname": 'case "$1" in -s) echo "$TEST_OS";; -m) echo "$TEST_ARCH";; *) exit 1;; esac',
+            "cygpath": 'echo "$2"',
+            "curl": "exit 1",
+        }.items():
+            tool = tools / name
+            tool.write_text("#!/bin/sh\n" + script + "\n")
+            tool.chmod(0o755)
+        for system, arch in [
+            ("MINGW64_NT-10.0-22631", "x86_64"),
+            ("MSYS_NT-10.0", "x86_64"),
+            ("CYGWIN_NT-10.0", "x86_64"),
+            ("UCRT64_NT-10.0-22631", "x86_64"),
+            ("MINGW64_NT-10.0-26100-ARM64", "aarch64"),
+        ]:
+            with self.subTest(system=system, arch=arch):
+                env = dict(self.env, PATH=f"{tools}:{os.defpath}", TEST_OS=system,
+                           TEST_ARCH=arch, BONSAI_VERSION="v0.9.0")
+                result = subprocess.run(
+                    ["/bin/sh", str(REPO / "install.sh")], env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("installing v0.9.0 (x86_64-pc-windows-msvc)", result.stderr)
                 self.assertFalse(self.bin.exists())
 
     def test_cli_upgrade_never_installs_inside_an_existing_directory(self):

@@ -43,3 +43,12 @@ jobs:
         CARGO_INCREMENTAL: "0"
         RUST_MIN_STACK: "16777216"
       run: cargo test --locked --profile quick --no-fail-fast
+    # Integration tests build the program itself, which is what gets installed.
+    - name: Install and upgrade the program
+      if: ${{ !cancelled() }}
+      run: python scripts/test_windows_install.py --binary target/quick/bonsai.exe
+
+  package:
+    name: Release build
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/windows-package.yml

@@ -3,6 +3,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh
 #
+# On Windows, run install.ps1 instead. It starts this script in the Bash that
+# comes with Git for Windows.
+#
 # Environment:
 #   BONSAI_VERSION      Tag to install (e.g. v0.13.0). Default: newest release.
 #   BONSAI_INSTALL_DIR  Install directory. Default: $HOME/.local/bin
@@ -36,6 +39,8 @@ BONSAI_RELEASE_PUBLIC_KEY="6xBgRQclY7/poBF5yo4xsqqcbEl1IxD8qIV3eaGFInI="
 
 INSTALL_DIR="${BONSAI_INSTALL_DIR:-$HOME/.local/bin}"
 TMPDIR_BONSAI=""
+# ".exe" on Windows.
+EXE=""
 
 log() { printf 'bonsai: %s\n' "$1" >&2; }
 die() { printf 'bonsai: error: %s\n' "$1" >&2; exit 1; }
@@ -50,7 +55,7 @@ need() {
 }
 
 # ---------------------------------------------------------------- platform ---
-# Release targets: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin
+# Release targets: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc
 
 detect_target() {
   source_install="cargo install --git https://github.com/${REPO}.git --locked bonsai"
@@ -60,7 +65,11 @@ detect_target() {
     Linux)  os_part="unknown-linux-gnu" ;;
     Darwin) os_part="apple-darwin" ;;
     # Git Bash, MSYS2 and Cygwin report their own prefix before _NT.
-    Windows|*_NT|*_NT-*) die "Native Windows is unsupported. Run Bonsai on macOS or Linux." ;;
+    Windows|*_NT|*_NT-*)
+      os_part="pc-windows-msvc"
+      # Windows on ARM runs x86-64 programs.
+      case "$arch" in arm64|aarch64|ARM64) arch="x86_64" ;; esac
+      ;;
     *) die "unsupported operating system: $os (build from source: $source_install)" ;;
   esac
   case "$arch" in
@@ -250,11 +259,51 @@ configure_path() {
   log "restart your shell, or run:  . \"$HOME/.bonsai/env\""
 }
 
+# Windows keeps the user's PATH in the registry. Entries such as %JAVA_HOME%\bin
+# must stay unexpanded, which rules out the simpler ways to change it.
+configure_windows_path() {
+  BONSAI_PATH_ENTRY="$(cygpath -w "$INSTALL_DIR")" MSYS_NO_PATHCONV=1 \
+    powershell.exe -NoProfile -NonInteractive -Command '
+      $ErrorActionPreference = "Stop"
+      $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+      $asWritten = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+      $entries = @(([string]$key.GetValue("Path", "", $asWritten)) -split ";" | Where-Object { $_ })
+      if ($entries -notcontains $env:BONSAI_PATH_ENTRY) {
+        $path = (@($env:BONSAI_PATH_ENTRY) + $entries) -join ";"
+        $key.SetValue("Path", $path, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        # Tells running programs, so that new terminals see the change.
+        [Environment]::SetEnvironmentVariable("BONSAI_PATH_CHANGED", $null, "User")
+      }
+    ' </dev/null || die "could not add $INSTALL_DIR to PATH (try BONSAI_NO_MODIFY_PATH=1)"
+  log "added $INSTALL_DIR to PATH. Open a new terminal to use it"
+}
+
+# Windows does not let a running program be overwritten, but it can be renamed.
+# Bonsai removes the renamed file at a later start.
+replace_windows_binary() {
+  # replace_windows_binary <new> <installed>
+  replaced="$INSTALL_DIR/.bonsai-old-$$.exe"
+  if [ -f "$2" ]; then
+    mv -f "$2" "$replaced" || return 1
+  fi
+  if ! mv -f "$1" "$2"; then
+    [ ! -f "$replaced" ] || mv -f "$replaced" "$2"
+    return 1
+  fi
+  rm -f "$replaced" 2>/dev/null || true
+}
+
 # --------------------------------------------------------------- main flow ---
 
 main() {
   need uname
   target="$(detect_target)"
+  case "$target" in
+    *-windows-*)
+      EXE=".exe"
+      INSTALL_DIR="$(cygpath -u "$INSTALL_DIR")"
+      ;;
+  esac
   need tar
   need sed
   need awk
@@ -291,7 +340,7 @@ main() {
 
   tar -xzf "$archive" -C "$TMPDIR_BONSAI" \
     || die "could not extract $archive_name"
-  binary="$TMPDIR_BONSAI/bonsai"
+  binary="$TMPDIR_BONSAI/bonsai$EXE"
   [ -f "$binary" ] || die "archive did not contain a bonsai binary"
 
   got_binary="$(sha256_of "$binary")"
@@ -302,11 +351,15 @@ main() {
   mkdir -p "$INSTALL_DIR" || die "could not create $INSTALL_DIR"
   chmod 0755 "$binary"
   # mv treats directories (including links to them) as containers.
-  [ ! -d "$INSTALL_DIR/bonsai" ] || die "$INSTALL_DIR/bonsai is a directory"
-  mv -f "$binary" "$INSTALL_DIR/bonsai" \
-    || die "could not install into $INSTALL_DIR (try BONSAI_INSTALL_DIR=...)"
+  installed="$INSTALL_DIR/bonsai$EXE"
+  [ ! -d "$installed" ] || die "$installed is a directory"
+  if [ -n "$EXE" ]; then
+    replace_windows_binary "$binary" "$installed"
+  else
+    mv -f "$binary" "$installed"
+  fi || die "could not install into $INSTALL_DIR (try BONSAI_INSTALL_DIR=...)"
 
-  log "installed $tag to $INSTALL_DIR/bonsai"
+  log "installed $tag to $installed"
 
   case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;
@@ -315,6 +368,8 @@ main() {
         log ""
         log "$INSTALL_DIR is not on your PATH. Add it:"
         log "    export PATH=\"$INSTALL_DIR:\$PATH\""
+      elif [ -n "$EXE" ]; then
+        configure_windows_path
       else
         configure_path
       fi
