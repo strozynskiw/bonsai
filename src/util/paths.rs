@@ -48,8 +48,18 @@ pub(crate) fn starts_with_drive(path: &str) -> bool {
     matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
+/// Every way to write `path`, in a fixed order. One, except on Windows.
+pub(crate) fn spellings(path: &Path) -> Vec<String> {
+    let given = path.to_string_lossy().into_owned();
+    if !cfg!(windows) {
+        return vec![given];
+    }
+    let plain = plain(path).to_string_lossy().replace('/', r"\");
+    let shown = shown(path).to_string_lossy().into_owned();
+    vec![format!(r"\\?\{plain}"), plain, shown, in_shell(path)]
+}
+
 /// `path` as `pwd` prints it.
-#[cfg(test)]
 pub(crate) fn in_shell(path: &Path) -> String {
     let path = shown(path).display().to_string();
     match path.split_once(":/") {

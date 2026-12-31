@@ -875,30 +875,44 @@ fn tail(output: &str) -> String {
 
 /// `text` with every mention of a folder in `from` pointing into `to`.
 pub(super) fn relocated(text: &str, from: &[&Path], to: &Path) -> String {
-    let to = to.to_string_lossy();
+    // Windows ignores case in paths. Lowercasing ASCII keeps every position.
+    let folded = |text: &str| {
+        if cfg!(windows) {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_owned()
+        }
+    };
     let mut text = text.to_owned();
     for from in from {
-        let from = from.to_string_lossy();
-        if from.len() < 2 || from == to {
-            continue;
-        }
+        let names: Vec<(String, String)> = crate::util::paths::spellings(from)
+            .into_iter()
+            .zip(crate::util::paths::spellings(to))
+            .filter(|(from, to)| from.len() >= 2 && from != to)
+            .map(|(from, to)| (folded(&from), to))
+            .collect();
+        let searched = folded(&text);
         let mut moved = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find(&*from) {
-            let (before, found) = rest.split_at(at);
-            let after = &found[from.len()..];
-            moved.push_str(before);
+        let mut done = 0;
+        // One pass over all spellings, so that a new path is never moved again.
+        while let Some((at, from, to)) = names
+            .iter()
+            .filter_map(|(from, to)| Some((done + searched[done..].find(from)?, from, to)))
+            .min_by_key(|(at, from, _)| (*at, std::cmp::Reverse(from.len())))
+        {
+            let end = at + from.len();
+            moved.push_str(&text[done..at]);
             // `/work/app-old` and `/work/app.bak` are other folders.
-            let mut next = after.chars();
+            let mut next = text[end..].chars();
             let ends = match next.next() {
                 Some('.') => !next.next().is_some_and(char::is_alphanumeric),
                 Some(ch) => !(ch.is_alphanumeric() || matches!(ch, '-' | '_')),
                 None => true,
             };
-            moved.push_str(if ends { &to } else { &from });
-            rest = after;
+            moved.push_str(if ends { to } else { &text[at..end] });
+            done = end;
         }
-        moved.push_str(rest);
+        moved.push_str(&text[done..]);
         text = moved;
     }
     text
@@ -907,6 +921,23 @@ pub(super) fn relocated(text: &str, from: &[&Path], to: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_task_moves_to_its_worktree_in_every_spelling_of_the_project() {
+        let from = Path::new(r"\\?\C:\work\app");
+        let to = Path::new(r"\\?\C:\work\app\trees\one");
+        for (given, expected) in [
+            ("C:/work/app/a.rs", "C:/work/app/trees/one/a.rs"),
+            ("c:/Work/App/a.rs", "C:/work/app/trees/one/a.rs"),
+            (r"C:\work\app\a.rs", r"C:\work\app\trees\one\a.rs"),
+            (r"\\?\C:\work\app\a.rs", r"\\?\C:\work\app\trees\one\a.rs"),
+            ("/c/work/app/a.rs", "/c/work/app/trees/one/a.rs"),
+            ("C:/work/app-old/a.rs", "C:/work/app-old/a.rs"),
+        ] {
+            assert_eq!(relocated(given, &[from], to), expected, "{given}");
+        }
+    }
 
     #[test]
     fn batch_checks_replay_only_exact_commands_that_still_pass() {

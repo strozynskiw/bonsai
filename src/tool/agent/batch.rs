@@ -852,6 +852,7 @@ your changes are reviewed and applied later"
     // Built-in writers already receive the checkout path in their system
     // context. Explicit paths in assignments still need relocation.
     spec.task = relocated(&spec.task, &from, &root);
+    let shown = crate::util::paths::shown(&root);
     let location = if spec.is_batch_writer() {
         // Only the initial checkout lacks concurrent changes. A repair runs
         // in the combined tree and must address the failing integration check.
@@ -873,7 +874,7 @@ separately selectable for the combined run when possible."
         }
         "the cwd shown in Project context".into()
     } else {
-        root.to_string_lossy()
+        shown.to_string_lossy()
     };
     let _ = write!(spec.task, "\n\nYou work in {location}, {place}.");
     let child = workspace.runner(runner);

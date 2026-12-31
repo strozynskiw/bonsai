@@ -1214,7 +1214,7 @@ async fn batch_writer_uses_its_checkout_cwd_without_repeating_the_path_or_sessio
     job["prompt"] = json!(format!(
         "{}\nInspect {}. Check local cases by name.\nShared plan: test the final project together.",
         job["prompt"].as_str().unwrap(),
-        project.root.join("tracked.txt").display()
+        crate::util::paths::shown(&project.root.join("tracked.txt")).display()
     ));
     let other = task("other", "writer", &[], vec![write("two.txt", "2\n")]);
     let report = project.combine(vec![job, other]).await;
@@ -1242,7 +1242,7 @@ async fn batch_writer_uses_its_checkout_cwd_without_repeating_the_path_or_sessio
         assert!(system.contains("root steering marker"));
         assert!(assignment.contains("leave them uncommitted"));
         if id == "job" {
-            let path = PathBuf::from(cwd).join("tracked.txt");
+            let path = crate::util::paths::shown(&PathBuf::from(cwd).join("tracked.txt"));
             assert!(assignment.contains(&format!("Inspect {}", path.display())));
             assert_eq!(assignment.matches(cwd).count(), 1);
             assert!(!system.contains("- local data:"));
