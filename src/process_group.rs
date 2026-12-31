@@ -75,13 +75,35 @@ pub(crate) fn force_kill_group(pid: u32) {
     let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
 }
 
-/// `SIGKILL` the child's whole process group (unix), or kill just the child as a
-/// fallback when the pid is gone or the platform has no groups.
+/// Windows has no process groups. `taskkill /T` ends the process and everything
+/// it started, as long as the process itself is still running.
+#[cfg(windows)]
+pub(crate) fn force_kill_group(pid: u32) {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let taskkill = std::path::Path::new(&system).join(r"System32\taskkill.exe");
+    let result = std::process::Command::new(taskkill)
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if let Err(error) = result {
+        tracing::warn!(%error, "failed to end the processes a command started");
+    }
+}
+
+/// End the child and everything it started, or only the child as a fallback
+/// when its pid is gone.
 pub(crate) async fn force_kill(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         force_kill_group(pid);
         return;
+    }
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        // Waiting for taskkill must not hold up the other tasks.
+        let _ = tokio::task::spawn_blocking(move || force_kill_group(pid)).await;
     }
 
     let _ = child.kill().await;

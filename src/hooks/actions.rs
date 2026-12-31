@@ -325,8 +325,9 @@ async fn terminate_shell_hook(
     if let Some(pid) = pid {
         crate::process_group::terminate_group(pid);
     }
-    #[cfg(not(unix))]
-    let _ = child.start_kill();
+    // Windows cannot ask a hook to stop, so end it with what it started.
+    #[cfg(windows)]
+    crate::process_group::force_kill(child).await;
 
     let grace_deadline = tokio::time::Instant::now() + HOOK_TERMINATION_GRACE;
     if let Err(err) = tokio::time::timeout_at(grace_deadline, child.wait()).await {
