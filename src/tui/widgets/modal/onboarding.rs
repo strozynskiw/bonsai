@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use super::*;
 use crate::onboarding::FirstRunStep;
 use crate::tui::widgets::bonsai::BonsaiTree;
@@ -330,24 +332,19 @@ fn setup_progress_line(step: FirstRunStep) -> Line<'static> {
     let total = FirstRunStep::TOTAL;
     let mut spans = Vec::with_capacity(total * 2 + 1);
     for index in 1..=total {
-        let complete = index <= step.number();
-        spans.push(Span::styled(
-            if complete { "●" } else { "○" },
-            theme::body(if complete {
-                palette.success
-            } else {
-                palette.dim
-            }),
-        ));
-        if index < total {
-            spans.push(Span::styled("  ", theme::dim()));
-        }
+        let (mark, color) = match index.cmp(&step.number()) {
+            Ordering::Less => ("✓", palette.success),
+            Ordering::Equal => ("●", palette.success),
+            Ordering::Greater => ("○", palette.dim),
+        };
+        spans.push(Span::styled(mark, theme::body(color)));
+        spans.push(Span::styled(" ", theme::dim()));
     }
     spans.push(Span::styled(
-        format!("    step {} of {total}", step.number()),
+        format!(" step {} of {total}", step.number()),
         theme::muted(),
     ));
-    Line::from(spans).centered()
+    Line::from(spans)
 }
 
 fn provider_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {

@@ -294,10 +294,7 @@ pub(super) fn review_scope_layout(
     cursor: usize,
     inner_width: u16,
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
-    let header = vec![
-        modal_subtitle("Choose which changes to review."),
-        modal_heading("Which changes should the review cover?"),
-    ];
+    let header = vec![modal_heading("Which changes should the review cover?")];
     let options = crate::agent::ReviewScope::all()
         .iter()
         .map(|scope| (scope.label().to_string(), scope.description().to_string()))
