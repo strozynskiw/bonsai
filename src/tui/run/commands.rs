@@ -446,160 +446,69 @@ pub(in crate::tui::run) async fn sync_agent_self_review_mode(
     agent.lock().await.set_self_review_mode(mode);
 }
 
-pub(in crate::tui::run) async fn apply_smol_command(
+/// Run `/smol`, `/tiny` or `/pure`.
+///
+/// `sync_agent: false` means a turn is running and holds the agent lock, so
+/// nothing here may wait for it. The choice still applies: it is saved and
+/// shown now, and a background task hands it to the agent the moment the run
+/// releases the lock (the tokio mutex is FIFO, so a later idle command can't be
+/// overtaken).
+pub(in crate::tui::run) async fn apply_work_mode_command(
     input: &str,
     app: &mut AppState,
     agent: Arc<Mutex<Agent>>,
     storage: &crate::storage::Storage,
     sync_agent: bool,
 ) {
-    let request = match crate::commands::parse_smol_command(input) {
-        Ok(request) => request,
+    let command = match crate::commands::parse_work_mode_command(input) {
+        Ok(command) => command,
         Err(message) => {
             push_command_message(app, CommandOutputKind::Error, &message);
             return;
         }
     };
-    if !sync_agent {
-        return apply_busy_smol(request, app, agent, storage).await;
-    }
-    let current = agent.lock().await.smol_profile();
-    match request.target_preference(current) {
-        Some(preference) => {
-            if let Err(error) = storage.set_smol_preference(preference).await {
-                push_command_message(
-                    app,
-                    CommandOutputKind::Error,
-                    &format!("Failed to save SMOL preference: {error:#}"),
-                );
-                return;
-            }
-            let (profile, context_report) = {
+    let modes = command.apply(app.modes.work_modes);
+    if !command.is_status() {
+        if !set_work_modes(app, storage, modes).await {
+            return;
+        }
+        if sync_agent {
+            let context_report = {
                 let mut agent = agent.lock().await;
-                agent.set_smol_preference(preference);
-                (agent.smol_profile(), agent.context_report())
+                agent.set_work_modes(modes);
+                agent.context_report()
             };
             app.latest_context_report = Some(context_report);
-            app.reduce(AppAction::Core(CoreAction::SetSmolMode(profile.enabled)));
-            if profile.enabled {
-                app.reduce(AppAction::Core(CoreAction::SetPureMode(false)));
-            }
-            push_transient_notice(app, &crate::commands::smol_set_message(profile));
-        }
-        None => {
-            let profile = agent.lock().await.smol_profile();
-            push_transient_notice(app, &crate::commands::smol_status_message(profile));
-        }
-    }
-}
-// `sync_agent: false` — the caller is mid-run and the running turn holds
-// the agent lock, so nothing here may `agent.lock().await` inline. The
-// set still applies for real: the preference is persisted and mirrored
-// into app state now, and a background task pushes it onto the agent the
-// moment the run releases the lock (the tokio mutex is FIFO, so a later
-// idle `/smol` can't be overtaken by this deferred sync).
-async fn apply_busy_smol(
-    request: crate::commands::SmolCommandRequest,
-    app: &mut AppState,
-    agent: Arc<Mutex<Agent>>,
-    storage: &crate::storage::Storage,
-) {
-    let mirrored_preference = if app.modes.smol_mode {
-        crate::smol::SmolPreference::On
-    } else {
-        crate::smol::SmolPreference::Off
-    };
-    // Toggle resolution only needs the effective on/off state, which app
-    // state mirrors; the context-window tokens are irrelevant here.
-    let mirror = crate::smol::SmolProfile::resolve(mirrored_preference, 0);
-    match request.target_preference(mirror) {
-        Some(preference) => {
-            if let Err(error) = storage.set_smol_preference(preference).await {
-                push_command_message(
-                    app,
-                    CommandOutputKind::Error,
-                    &format!("Failed to save SMOL preference: {error:#}"),
-                );
-                return;
-            }
-            app.reduce(AppAction::Core(CoreAction::SetSmolMode(
-                preference.is_effective(),
-            )));
-            if preference.is_effective() {
-                app.reduce(AppAction::Core(CoreAction::SetPureMode(false)));
-            }
-
+        } else {
             tokio::spawn(async move {
-                agent.lock().await.set_smol_preference(preference);
+                agent.lock().await.set_work_modes(modes);
             });
-            push_transient_notice(
-                app,
-                &format!(
-                    "SMOL preference set to {}; the running agent picks it up when the current run finishes.",
-                    preference.as_str()
-                ),
-            );
         }
-        None => push_transient_notice(
-            app,
-            if app.modes.smol_mode {
-                "SMOL effective profile: on. Preference details are available while idle."
-            } else {
-                "SMOL effective profile: off. Preference details are available while idle."
-            },
-        ),
     }
+    let mut message = command.message(modes);
+    if !sync_agent && !command.is_status() {
+        message.push_str(" The running turn finishes first.");
+    }
+    push_transient_notice(app, &message);
 }
 
-pub(in crate::tui::run) async fn apply_pure_command(
-    input: &str,
+/// Save and show `modes`. Returns whether saving worked; nothing changes
+/// otherwise.
+pub(in crate::tui) async fn set_work_modes(
     app: &mut AppState,
-    agent: std::sync::Arc<tokio::sync::Mutex<crate::agent::Agent>>,
-    sync_agent: bool,
-) {
-    let request = match crate::commands::parse_pure_command(input) {
-        Ok(request) => request,
-        Err(message) => {
-            push_command_message(app, CommandOutputKind::Error, &message);
-            return;
-        }
-    };
-    let is_pure = app.modes.pure_mode;
-    let target = match request {
-        crate::commands::PureCommandRequest::Toggle => {
-            if is_pure {
-                crate::commands::PureTarget::Off
-            } else {
-                crate::commands::PureTarget::On
-            }
-        }
-        crate::commands::PureCommandRequest::Set(target) => target,
-        crate::commands::PureCommandRequest::Status => {
-            push_transient_notice(app, &crate::commands::pure_status_message(is_pure));
-            return;
-        }
-    };
-    let enabled = matches!(target, crate::commands::PureTarget::On);
-    // Pure mode is intentionally ephemeral — scoped to this session, not
-    // persisted across restarts (unlike smol which is a global preference).
-    app.reduce(AppAction::Core(CoreAction::SetPureMode(enabled)));
-    if enabled {
-        app.reduce(AppAction::Core(CoreAction::SetSmolMode(false)));
+    storage: &crate::storage::Storage,
+    modes: crate::work_mode::WorkModes,
+) -> bool {
+    if let Err(error) = storage.set_work_mode(modes.saved()).await {
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!("Failed to save the work mode: {error:#}"),
+        );
+        return false;
     }
-    if !sync_agent {
-        let agent = agent.clone();
-        tokio::spawn(async move {
-            agent.lock().await.set_pure_mode(enabled);
-        });
-    } else {
-        let context_report = {
-            let mut agent = agent.lock().await;
-            agent.set_pure_mode(enabled);
-            agent.context_report()
-        };
-        app.latest_context_report = Some(context_report);
-    }
-    push_transient_notice(app, &crate::commands::pure_set_message(target));
+    app.reduce(AppAction::Core(CoreAction::SetWorkModes(modes)));
+    true
 }
 
 pub(in crate::tui::run) async fn apply_serenity_command(

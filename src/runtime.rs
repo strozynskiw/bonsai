@@ -156,6 +156,8 @@ pub(crate) struct RuntimeBuildRequest {
     pub(crate) system_prompt_suffix: Option<String>,
     /// Folders outside the project named at launch, open for reading.
     pub(crate) add_dirs: Vec<String>,
+    /// A work mode chosen for this session only. The saved one applies otherwise.
+    pub(crate) work_mode: Option<crate::work_mode::WorkMode>,
     pub(crate) workspace_trust: crate::workspace_trust::WorkspaceTrustGate,
 }
 
@@ -262,6 +264,7 @@ impl RuntimeBuilder {
             current_session_id,
             system_prompt_suffix,
             add_dirs,
+            work_mode,
             workspace_trust,
         } = self.request;
         // One ledger per runtime, shared by the agent (model, tool, and child
@@ -280,13 +283,14 @@ impl RuntimeBuilder {
                 .register_peer_execution_root(id, &project_root)
                 .await?;
         }
-        // BONSAI_SMOL=on|off overrides the saved preference for one process
-        // (headless runs and evals have no TUI toggle).
-        let smol_preference = match std::env::var("BONSAI_SMOL") {
-            Ok(value) => crate::smol::SmolPreference::parse(&value)
-                .ok_or_else(|| anyhow::anyhow!("BONSAI_SMOL must be on or off, got {value:?}"))?,
-            Err(_) => storage.smol_preference().await?,
-        };
+        // Neither a request's own choice nor the environment is saved.
+        let work_modes = crate::work_mode::WorkModes::starting(
+            match work_mode {
+                Some(mode) => Some(mode),
+                None => crate::work_mode::WorkMode::from_env()?,
+            },
+            storage.work_mode().await?,
+        );
 
         let project_id = storage.ensure_project(&session_project_root).await?;
         let mut permissions = PermissionManager::load(storage.clone(), project_id).await?;
@@ -583,7 +587,7 @@ impl RuntimeBuilder {
         .smol_registry(smol_registry)
         .project_context_snapshot(project_context)
         .context_budget_tokens(context_sizes.effective() as usize)
-        .smol_preference(smol_preference)
+        .work_modes(work_modes)
         .active_model_identity(model_identity)
         .project_info_runtime(project_info_runtime)
         .lsp_hub(lsp_hub)

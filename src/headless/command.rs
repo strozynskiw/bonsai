@@ -312,6 +312,7 @@ async fn run(
         current_session_id: None,
         system_prompt_suffix: config.append_system_prompt.clone(),
         add_dirs: config.add_dirs.clone(),
+        work_mode: config.work_mode,
         workspace_trust: trust,
     })
     .build()

@@ -2,8 +2,8 @@
 use super::registry::{self, BusyCommandBehavior};
 use super::serenity::{SerenityCommandRequest, parse_serenity_command};
 use super::{
-    PureCommandRequest, SandboxCommandRequest, SelfReviewCommandRequest, SmolCommandRequest,
-    parse_pure_command, parse_sandbox_command, parse_self_review_command, parse_smol_command,
+    SandboxCommandRequest, SelfReviewCommandRequest, parse_sandbox_command,
+    parse_self_review_command, parse_work_mode_command,
 };
 use crate::model_role::ModelShortcutKey;
 
@@ -102,14 +102,9 @@ pub(super) fn self_review(input: &str) -> BusyCommandBehavior {
         matches!(request, SelfReviewCommandRequest::Status)
     })
 }
-pub(super) fn pure(input: &str) -> BusyCommandBehavior {
-    set_or_status(parse_pure_command(input), |request| {
-        matches!(request, PureCommandRequest::Status)
-    })
-}
-pub(super) fn smol(input: &str) -> BusyCommandBehavior {
-    set_or_status(parse_smol_command(input), |request| {
-        matches!(request, SmolCommandRequest::Status)
+pub(super) fn work_mode(input: &str) -> BusyCommandBehavior {
+    set_or_status(parse_work_mode_command(input), |command| {
+        command.is_status()
     })
 }
 pub(super) fn serenity(input: &str) -> BusyCommandBehavior {

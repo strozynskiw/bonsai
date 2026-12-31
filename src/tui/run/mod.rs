@@ -81,7 +81,7 @@ pub(super) use commands::{
     open_cached_model_picker, open_context_modal_with_preview, open_context_size_picker,
     open_start_plan_choice, open_theme_picker, persist_current_theme, push_command_message,
     push_transient_notice, review_changes, run_build_profile, run_plan_in_parallel,
-    run_test_profile, switch_model_selection, undo_context_edit,
+    run_test_profile, set_work_modes, switch_model_selection, undo_context_edit,
 };
 pub(super) use event_loop::{
     local_model_wizard_state_for_input, open_background_task_list,

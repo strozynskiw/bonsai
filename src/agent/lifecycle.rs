@@ -714,7 +714,6 @@ impl Agent {
     pub fn set_context_budget_tokens(&mut self, context_budget_tokens: usize) {
         self.budget.context_budget_tokens = context_budget_tokens.max(1);
         self.budget.context_sizes = None;
-        self.refresh_effective_smol_profile();
     }
 
     /// Hold requests to the size chosen for the current model.

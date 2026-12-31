@@ -32,15 +32,14 @@ mod persistence_input;
 pub(crate) use persistence_input::PersistenceCommand;
 pub(crate) mod providers;
 mod providers_manage;
-mod pure;
 pub(crate) mod registry;
 pub(crate) mod retry;
 mod sandbox;
 mod self_review;
 pub(crate) mod serenity;
-mod smol;
 #[cfg(test)]
 mod tests;
+mod work_mode;
 mod yolo;
 
 pub(crate) use add_dir::add_dir;
@@ -66,9 +65,6 @@ pub(crate) use providers::{
     RefreshSourceState, RefreshSourceStatus, authorize_provider_choices,
     refresh_all_provider_models,
 };
-pub(crate) use pure::{
-    PureCommandRequest, PureTarget, parse_pure_command, pure_set_message, pure_status_message,
-};
 pub(crate) use sandbox::{
     SandboxCommandRequest, parse_sandbox_command, sandbox_unavailable_message,
 };
@@ -76,9 +72,7 @@ pub(crate) use self_review::{
     SelfReviewCommandRequest, parse_self_review_command, self_review_set_message,
     self_review_status_message,
 };
-pub(crate) use smol::{
-    SmolCommandRequest, parse_smol_command, smol_set_message, smol_status_message,
-};
+pub(crate) use work_mode::parse_work_mode_command;
 pub(crate) use yolo::{YoloCommandRequest, parse_yolo_command};
 
 /// Optional runtime resources used by slash commands that inspect persisted or

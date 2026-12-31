@@ -181,10 +181,8 @@ pub(crate) struct ModalUiState {
 
 /// Session-scoped presentation/policy flags mirrored from the agent or settings.
 pub(crate) struct ModeFlags {
-    /// Session-scoped SMOL profile mirrored from the live agent for status UI.
-    pub(crate) smol_mode: bool,
-    /// Session-scoped pure-mode mirror from the live agent.
-    pub(crate) pure_mode: bool,
+    /// The live agent's work mode, mirrored for the status line and settings.
+    pub(crate) work_modes: crate::work_mode::WorkModes,
     /// TUI-only calm presentation mode: suppress reasoning rows and fold tool
     /// groups by default without changing provider reasoning.
     pub(crate) serenity_mode: bool,
@@ -492,8 +490,7 @@ impl Default for StreamState {
 impl Default for ModeFlags {
     fn default() -> Self {
         Self {
-            smol_mode: false,
-            pure_mode: false,
+            work_modes: Default::default(),
             serenity_mode: false,
             vim_mode_configured: false,
             support_log_enabled: false,

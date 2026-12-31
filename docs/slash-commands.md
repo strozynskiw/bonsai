@@ -128,7 +128,8 @@ their explicit approval requirements.
 | `/sandbox` | `[on\|off\|net on\|net off\|status]` | [command confinement](sandbox.md) | no; set `BONSAI_SANDBOX` |
 | `/self-review` | `auto\|on\|ask\|off\|status` | the [self-review pass](agents.md#self-review) | no; set `BONSAI_SELF_REVIEW` |
 | `/settings` | — | the settings screen | no |
-| `/smol` | `[on\|off\|status]` | compact small-model profile ([Context](context.md#smol-mode)) | no; set `BONSAI_SMOL` |
+| `/smol` | `[on\|off\|status]` | [short prompt and 7 tools](context.md#work-modes) for small models | no; use `--mode smol` |
+| `/tiny` | `[on\|off\|status]` | [a few sentences and 4 tools](context.md#work-modes) for very small models | no; use `--mode tiny` |
 | `/serenity` | `[on\|off\|status]` | calm transcript view ([TUI guide](tui.md#serenity-mode)) | no |
 | `/add-dir` | `[<folder>\|remove <folder>]` | open a [folder outside the project](tools.md#folders-outside-the-project) for reading, or close it again; without a folder, list the open ones | no; use `--add-dir <folder>` |
 | `/permissions` | `[list\|remove <id>]` | list rules, the authorization ledger and what the approval reviewer decided; remove a persisted rule | no |
@@ -150,7 +151,7 @@ their explicit approval requirements.
 | `/test`, `/build` | — | run the [verification profiles](configuration.md#verification) | yes, as an agent run |
 | `/finish`, `/commit` | — | commit finished work, or the combined result of `/batch`: the session's files are ticked and your own edits are not; pick the message and branch, `Enter` commits, `p` also continues to a pull request. When a worktree's change conflicts with your project, `c` [settles it](recovery.md#resolve-conflicts). Runs Git itself with your name, hooks and signing, without a model call | no |
 | `/pr` | — | show where the session's branch would be pushed, then push it and open a draft pull request (or update the open one) only after `y`. When a check failed on the open pull request, `f` asks the agent to [repair it](sessions.md#repair-a-failed-check). A session started with [`bonsai work issue`](sessions.md#work-on-an-issue) adds `Closes #<number>`. Needs the [GitHub CLI](https://cli.github.com) signed in | no |
-| `/pure` | `[on\|off\|status]` | zero-tool conversational persona: the model gets no tools until you turn it off | no |
+| `/pure` | `[on\|off\|status]` | [chat without tools](context.md#work-modes) for this session; turning it off returns to the mode you had | no; use `--mode pure` |
 
 ## Agents, tasks, peers
 

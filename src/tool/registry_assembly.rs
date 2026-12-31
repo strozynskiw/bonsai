@@ -1094,7 +1094,7 @@ pub(crate) struct SessionTitleToolDeps {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use tokio::sync::Mutex;
@@ -1107,9 +1107,7 @@ pub(super) mod tests {
     use crate::tool::profile::{ToolProfile, descriptor_for};
     use crate::tool::{ReadTracker, ToolRegistry};
 
-    pub(in crate::tool) fn fixture(
-        db: &crate::storage::test_utils::TestStorage,
-    ) -> ToolRegistryDeps {
+    pub(crate) fn fixture(db: &crate::storage::test_utils::TestStorage) -> ToolRegistryDeps {
         let project_root = db.project_path().to_path_buf();
         let (interaction, _rx) = crate::interaction::InteractionService::new();
         ToolRegistryDeps {

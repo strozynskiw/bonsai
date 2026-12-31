@@ -62,7 +62,8 @@ hook is serialized defensively.
 
 **Registries.** Five profiles control tool availability and order.
 **Coding** exposes the core editing tools. **Planning** provides reading and
-the plan canvas. **SMOL** keeps a minimal set for side-model turns.
+the plan canvas. **SMOL** keeps a minimal set for small models; the
+tiny [work mode](context.md#work-modes) takes four tools from it.
 **Built-in subagents** get a read-only core. **Custom subagents** can also
 receive explicit grants. Tool ordering stays stable across restarts for
 prompt caching. See [Agents and modes](agents.md).

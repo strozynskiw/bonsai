@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tui::app::AppState;
 use crate::tui::{layout, theme, widgets};
+use crate::work_mode::WorkMode;
 
 pub(crate) const UNAUTHORIZED_MODEL_LABEL: &str = "⚠ not authorized";
 
@@ -579,18 +580,21 @@ pub(crate) fn approval_marker_span(app: &AppState) -> Span<'static> {
     )
 }
 
-pub(crate) fn smol_marker_span() -> Span<'static> {
-    Span::styled(
-        "smol",
-        theme::body(theme::palette().edit).add_modifier(ratatui::style::Modifier::BOLD),
-    )
+fn work_mode_color(mode: WorkMode) -> Option<ratatui::style::Color> {
+    match mode {
+        WorkMode::Full => None,
+        WorkMode::Smol | WorkMode::Tiny => Some(theme::palette().edit),
+        WorkMode::Pure => Some(theme::palette().success),
+    }
 }
 
-pub(crate) fn pure_marker_span() -> Span<'static> {
-    Span::styled(
-        "pure",
-        theme::body(theme::palette().success).add_modifier(ratatui::style::Modifier::BOLD),
-    )
+/// The work mode in the meta line, when it is not Full.
+pub(crate) fn work_mode_marker_span(app: &AppState) -> Option<Span<'static>> {
+    let mode = app.modes.work_modes.active();
+    Some(Span::styled(
+        mode.as_str(),
+        theme::body(work_mode_color(mode)?).add_modifier(ratatui::style::Modifier::BOLD),
+    ))
 }
 
 pub(crate) fn serenity_marker_span() -> Span<'static> {
@@ -609,8 +613,12 @@ pub(crate) fn select_mode_marker_span() -> Span<'static> {
     )
 }
 
-fn smol_status_pill() -> Span<'static> {
-    Span::styled(" smol ", theme::pill(theme::palette().edit))
+fn work_mode_status_pill(app: &AppState) -> Option<Span<'static>> {
+    let mode = app.modes.work_modes.active();
+    Some(Span::styled(
+        format!(" {} ", mode.as_str()),
+        theme::pill(work_mode_color(mode)?),
+    ))
 }
 
 fn serenity_status_pill() -> Span<'static> {
@@ -707,9 +715,9 @@ pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
         spans.push(Span::styled("  ", theme::base()));
         spans.push(approval_status_pill(app));
     }
-    if app.modes.smol_mode {
+    if let Some(pill) = work_mode_status_pill(app) {
         spans.push(Span::styled("  ", theme::base()));
-        spans.push(smol_status_pill());
+        spans.push(pill);
     }
     if app.modes.serenity_mode {
         spans.push(Span::styled("  ", theme::base()));
@@ -2031,7 +2039,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_meta_line_shows_smol_marker() {
+    fn composer_meta_line_shows_the_work_mode() {
         let backend = TestBackend::new(130, 40);
         let mut terminal = Terminal::new(backend).expect("test backend should initialize");
         let mut app = AppState::new(
@@ -2040,12 +2048,12 @@ mod tests {
             "bonsai".to_string(),
             Some("master".to_string()),
         );
-        app.modes.smol_mode = true;
-
-        terminal.draw(|frame| draw(frame, &app)).unwrap();
-        let buffer = terminal.backend().buffer().clone();
-
-        assert!(buffer_text(&buffer).contains("smol"));
+        for mode in [WorkMode::Smol, WorkMode::Tiny, WorkMode::Pure] {
+            app.modes.work_modes.enter(mode);
+            terminal.draw(|frame| draw(frame, &app)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            assert!(buffer_text(&buffer).contains(mode.as_str()));
+        }
     }
 
     #[test]

@@ -69,6 +69,7 @@ src/
   output.rs             SharedSink trait — TUI event channel abstraction
   goal.rs               durable session objectives + lifecycle state machine
   yolo.rs               auto-accept (/yolo) policy
+  work_mode.rs          full/smol/tiny/pure: prompt and tool-set size
   whats_new.rs          release highlights, embedded and shown once per update
   commands/             slash-command dispatch (TUI + headless handlers)
   storage/              SQLite persistence, migrations, snapshots

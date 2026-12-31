@@ -49,7 +49,6 @@ pub(crate) enum IdleAction {
     Persistence,
     Providers,
     PullRequest,
-    Pure,
     Retry,
     Review,
     Rewind,
@@ -59,11 +58,11 @@ pub(crate) enum IdleAction {
     Serenity,
     Settings,
     Skills,
-    Smol,
     Start,
     Test,
     Theme,
     Wizard,
+    WorkMode,
 }
 
 /// Cached, lock-free actions during a running turn.
@@ -79,13 +78,12 @@ pub(crate) enum BusyReadAction {
     Perf,
     Persistence,
     Providers,
-    Pure,
     Sandbox,
     SelfReview,
     Serenity,
     Skills,
-    Smol,
     Tasks,
+    WorkMode,
 }
 
 /// Immediate actions during a running turn. Only autonomy receives the live mode holder.
@@ -97,12 +95,11 @@ pub(crate) enum ImmediateAction {
     MemoryForget,
     Mode,
     Persistence,
-    Pure,
     Remember,
     Review,
     Sandbox,
     SelfReview,
     Serenity,
-    Smol,
     Theme,
+    WorkMode,
 }

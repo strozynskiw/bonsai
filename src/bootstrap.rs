@@ -73,6 +73,7 @@ pub(crate) async fn run_tui(
         current_session_id: None,
         system_prompt_suffix: None,
         add_dirs: run_context.add_dirs().to_vec(),
+        work_mode: None,
         workspace_trust: workspace_trust.clone(),
     })
     .build()

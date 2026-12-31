@@ -31,7 +31,7 @@ bonuses (`main.rs`, `lib.rs`, `index.ts`, `main.go`, `__init__.py`, …), up
 to 12 symbols per file, 5,000-file scan cap. The output is deliberately
 byte-stable (sorted, deterministic) so it lives in the **cacheable** prompt
 prefix. The TUI builds it in the background and injects it before the first
-turn; headless builds it eagerly. Smol mode omits it.
+turn; headless builds it eagerly. SMOL and tiny mode omit it.
 
 ## Language servers
 

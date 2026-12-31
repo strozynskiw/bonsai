@@ -1367,8 +1367,7 @@ async fn smol_mode_uses_minimal_coding_registry_and_restores_normal() {
         ["bash", "read", "edit", "todowrite", "set_session_title"]
     );
 
-    assert!(agent.set_smol_mode(true));
-    assert!(agent.smol_mode());
+    assert!(agent.set_work_mode(crate::work_mode::WorkMode::Smol));
     assert_eq!(
         agent.active_tool_schema().names(),
         ["read", "edit", "bash", "todowrite", "set_session_title"]
@@ -1383,7 +1382,7 @@ async fn smol_mode_uses_minimal_coding_registry_and_restores_normal() {
         ["read", "edit", "bash", "todowrite", "set_session_title"]
     );
 
-    assert!(agent.set_smol_mode(false));
+    assert!(agent.set_work_mode(crate::work_mode::WorkMode::Full));
     assert_eq!(
         agent.active_tool_schema().names(),
         ["bash", "read", "edit", "todowrite", "set_session_title"]
@@ -1534,33 +1533,13 @@ async fn smol_requires_an_explicit_setting_for_every_context_window() {
     .build()
     .unwrap();
 
-    assert_eq!(
-        agent.smol_profile().preference,
-        crate::smol::SmolPreference::Off
-    );
-    assert!(
-        !agent.smol_mode(),
-        "small windows must not auto-enable SMOL"
-    );
-
-    agent.set_context_budget_tokens(128_000);
-    assert!(!agent.smol_mode());
-
-    agent.set_smol_preference(crate::smol::SmolPreference::On);
-    assert!(
-        agent.smol_mode(),
-        "explicit on must override a large window"
-    );
-    agent.set_context_budget_tokens(8_192);
-    assert!(
-        agent.smol_mode(),
-        "context-window changes must not override explicit on"
-    );
-    agent.set_smol_preference(crate::smol::SmolPreference::Off);
-    assert!(
-        !agent.smol_mode(),
-        "explicit off must override a small window"
-    );
+    for tokens in [8_192, 128_000] {
+        agent.set_context_budget_tokens(tokens);
+        assert_eq!(
+            agent.work_modes().active(),
+            crate::work_mode::WorkMode::Full
+        );
+    }
 }
 
 #[tokio::test]
@@ -1771,7 +1750,7 @@ async fn smol_registry_includes_skill_tool_only_with_user_skills() {
         .build()
         .unwrap();
 
-        agent.set_smol_mode(true);
+        agent.set_work_mode(crate::work_mode::WorkMode::Smol);
         assert_eq!(
             agent.active_tool_schema().names(),
             expected,
@@ -1813,7 +1792,7 @@ async fn smol_system_message_uses_compact_prompt_and_lean_project_context() {
     .build()
     .unwrap();
 
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
 
     let system = message_content(&agent.context_messages()[0]);
     assert!(system.contains("SMOL mode"));
@@ -1861,7 +1840,7 @@ async fn smol_outgoing_context_keeps_recent_window_and_summarizes_older_history(
         messages.push(test_user_message(&format!("user message {index}")));
     }
     agent.restore_context_messages(messages).await.unwrap();
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
 
     let outgoing = agent.outgoing_messages_for(agent.context_messages());
 
@@ -1904,7 +1883,7 @@ async fn smol_outgoing_prefix_stays_byte_stable_between_boundary_slides() {
         .restore_context_messages(messages.clone())
         .await
         .unwrap();
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
     let before = agent.outgoing_messages_for(agent.context_messages());
 
     // Appending fewer messages than the boundary step must leave the earlier
@@ -1914,9 +1893,9 @@ async fn smol_outgoing_prefix_stays_byte_stable_between_boundary_slides() {
     for index in 66..76 {
         messages.push(test_user_message(&format!("user message {index}")));
     }
-    agent.set_smol_mode(false);
+    agent.set_work_mode(crate::work_mode::WorkMode::Full);
     agent.restore_context_messages(messages).await.unwrap();
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
     let after = agent.outgoing_messages_for(agent.context_messages());
 
     assert!(after.len() > before.len());
@@ -1962,7 +1941,7 @@ async fn smol_outgoing_tool_cap_preserves_command_summary_footer() {
         ])
         .await
         .unwrap();
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
 
     let outgoing = agent.outgoing_messages_for(agent.context_messages());
     let tool_content = message_content(
@@ -2012,7 +1991,7 @@ async fn smol_outgoing_keeps_in_cap_tool_output_byte_identical() {
         ])
         .await
         .unwrap();
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
 
     let outgoing = agent.outgoing_messages_for(agent.context_messages());
     let tool_content = message_content(

@@ -269,7 +269,7 @@ impl Agent {
             sink.transient_status("Compacting conversation…");
             let mut request =
                 CompactionRequest::automatic(target_tokens, cancellation_token.clone());
-            if self.smol_applies_to_active_persona() {
+            if self.compact_applies_to_active_persona() {
                 request = request.with_summary_policy(CompactionSummaryPolicy::DeterministicOnly);
             }
             let report = self.compact_context(request).await?;
@@ -352,7 +352,7 @@ impl Agent {
     }
 
     pub(in crate::agent) fn automatic_compaction_trigger_tokens(&self) -> usize {
-        let percent = if self.smol_applies_to_active_persona() {
+        let percent = if self.compact_applies_to_active_persona() {
             SMOL_AUTO_COMPACTION_TRIGGER_PERCENT
         } else {
             AUTO_COMPACTION_TRIGGER_PERCENT
@@ -364,13 +364,13 @@ impl Agent {
     /// Below it, history is left byte-stable so the provider prompt cache stays
     /// warm; see [`DEFAULT_CONTEXT_GC_TRIGGER_PERCENT`].
     pub(super) fn context_gc_trigger_tokens(&self) -> usize {
-        let percent = if self.smol_applies_to_active_persona() {
+        let percent = if self.compact_applies_to_active_persona() {
             SMOL_CONTEXT_GC_TRIGGER_PERCENT
         } else {
             self.context_gc_trigger_percent
         };
         let configured = self.usable_window_fraction_tokens(percent);
-        if self.smol_applies_to_active_persona() {
+        if self.compact_applies_to_active_persona() {
             return configured;
         }
 
@@ -803,7 +803,7 @@ impl Agent {
 
     pub(super) fn output_reserve_tokens(&self) -> usize {
         let budget = self.budget.context_budget_tokens;
-        if self.smol_applies_to_active_persona() {
+        if self.compact_applies_to_active_persona() {
             return budget
                 .checked_div(8)
                 .unwrap_or(0)

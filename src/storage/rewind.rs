@@ -309,9 +309,10 @@ impl Storage {
         let mut tx = self.begin_write().await?;
         let child = SessionId::from_raw(sqlx::query_scalar(
             "INSERT INTO sessions (project_id, name, provider_id, model, reasoning_json,
-                summary, conversation_cache_key, status, started_at_ms, updated_at_ms, kind, server_approval_level)
+                summary, conversation_cache_key, status, started_at_ms, updated_at_ms, kind, server_approval_level,
+                server_work_mode)
              SELECT project_id, name, provider_id, model, reasoning_json,
-                '', ?, 'completed', ?, ?, 'task', 'ask'
+                '', ?, 'completed', ?, ?, 'task', 'ask', server_work_mode
              FROM sessions WHERE id = ? RETURNING id")
             .bind(crate::provider::new_conversation_cache_key())
             .bind(now).bind(now).bind(parent.as_i64()).fetch_one(&mut *tx).await?);

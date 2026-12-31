@@ -125,6 +125,7 @@ pub(super) async fn prepare(
         current_session_id: Some(current_session_id),
         system_prompt_suffix: system_prompt_suffix.clone(),
         add_dirs: config.add_dirs.clone(),
+        work_mode: config.work_mode,
         workspace_trust,
     })
     .build()

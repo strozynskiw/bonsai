@@ -83,6 +83,8 @@ pub(crate) struct HeadlessConfig {
     pub append_system_prompt: Option<String>,
     /// `--add-dir`: folders outside the project the run may read.
     pub add_dirs: Vec<String>,
+    /// `--mode`: how much goes out with each request of this run.
+    pub work_mode: Option<crate::work_mode::WorkMode>,
     /// `--harness-profile`; overrides `BONSAI_HARNESS_PROFILE` for this run.
     /// `--prompt-budget`: print the static prompt token breakdown and exit
     /// without reading a prompt or calling the model.
@@ -1593,6 +1595,7 @@ mod tests {
             wait_for_limit: None,
             append_system_prompt: None,
             add_dirs: Vec::new(),
+            work_mode: None,
             prompt_budget: false,
             timeout: None,
             isolation: RecoveryMode::Off,

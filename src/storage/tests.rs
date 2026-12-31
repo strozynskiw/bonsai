@@ -3060,7 +3060,7 @@ async fn fresh_database_uses_one_current_schema_baseline() {
     // 0001 is the frozen 1.0 baseline (sqlx checksums applied migrations —
     // editing it bricks existing databases); every schema change after it is
     // an additive migration. Bump alongside each new migrations/*.sql file.
-    assert_eq!(migration_count, 37);
+    assert_eq!(migration_count, 38);
     let fork_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('session_forks') ORDER BY cid")
             .fetch_all(&fixture.storage.pool)
@@ -7529,42 +7529,31 @@ async fn first_run_progress_tracks_checkpoints() {
 }
 
 #[tokio::test]
-async fn smol_preference_defaults_off_migrates_auto_and_round_trips() {
-    let fixture = TestStorage::new().await;
-
+async fn work_mode_defaults_to_full_and_round_trips() {
+    let TestStorage { storage, .. } = &TestStorage::new().await;
     assert_eq!(
-        fixture.storage.smol_preference().await.unwrap(),
-        crate::smol::SmolPreference::Off
+        storage.work_mode().await.unwrap(),
+        crate::work_mode::WorkMode::Full
     );
 
+    // `auto` was an older choice.
     sqlx::query("INSERT INTO user_preferences (key, value) VALUES ('smol', 'auto')")
-        .execute(&fixture.storage.pool)
+        .execute(&storage.pool)
         .await
         .unwrap();
     assert_eq!(
-        fixture.storage.smol_preference().await.unwrap(),
-        crate::smol::SmolPreference::Off
+        storage.work_mode().await.unwrap(),
+        crate::work_mode::WorkMode::Full
     );
 
-    fixture
-        .storage
-        .set_smol_preference(crate::smol::SmolPreference::On)
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture.storage.smol_preference().await.unwrap(),
-        crate::smol::SmolPreference::On
-    );
-
-    fixture
-        .storage
-        .set_smol_preference(crate::smol::SmolPreference::Off)
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture.storage.smol_preference().await.unwrap(),
-        crate::smol::SmolPreference::Off
-    );
+    for mode in [
+        crate::work_mode::WorkMode::Smol,
+        crate::work_mode::WorkMode::Tiny,
+        crate::work_mode::WorkMode::Full,
+    ] {
+        storage.set_work_mode(mode).await.unwrap();
+        assert_eq!(storage.work_mode().await.unwrap(), mode);
+    }
 }
 
 #[tokio::test]

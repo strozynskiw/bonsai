@@ -115,6 +115,31 @@ impl ExecutionPolicySnapshot {
         }
     }
 
+    /// The same facts in two lines, for models that lose track of long notes.
+    pub(crate) fn brief(
+        yolo_mode: &YoloMode,
+        sandbox: &CommandSandbox,
+        interaction: Option<&InteractionService>,
+    ) -> Self {
+        let autonomy = yolo_mode.level();
+        let asking = match interaction {
+            Some(service) if !service.is_noninteractive() => "the user can approve actions",
+            _ => "nobody can approve actions",
+        };
+        let commands = match (sandbox.is_active(), sandbox.process_network_denied()) {
+            (false, _) => "Commands run without a sandbox.",
+            (true, true) => "Commands run in a sandbox without network access.",
+            (true, false) => "Commands run in a sandbox.",
+        };
+        Self {
+            content: format!(
+                "[Execution policy; replaces older ones]\n\
+                 Autonomy: {}, {asking}. {commands}",
+                autonomy.label(),
+            ),
+        }
+    }
+
     pub(crate) fn content(&self) -> &str {
         &self.content
     }

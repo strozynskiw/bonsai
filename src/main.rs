@@ -62,7 +62,6 @@ mod server;
 mod session;
 mod session_activity;
 mod session_export;
-mod smol;
 mod startup;
 mod storage;
 mod subagent;
@@ -78,6 +77,7 @@ mod util;
 mod verification;
 mod verification_scheduler;
 mod whats_new;
+mod work_mode;
 mod workspace_trust;
 mod yolo;
 

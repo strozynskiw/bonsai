@@ -219,6 +219,37 @@ pub(super) async fn set_mode(context: SessionRequest, req: Request) -> Result<Re
     Ok(response(result))
 }
 
+pub(super) async fn set_work_mode(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: WorkModeChange = body(req).await?;
+    request_id(&input.request_id)?;
+    let mode = work_mode(&input.work_mode)?;
+    let op = "work_mode";
+    if let Some(result) = prior(api, op, session, &input.request_id, mode.as_str()).await? {
+        return Ok(response(result));
+    }
+    admit(api, id, op, session, &input.request_id, mode.as_str()).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    let changed = match api.0.pool.get(sid) {
+        Some(controller) => controller.set_work_mode(sid, mode).await,
+        None => api.0.storage.set_session_work_mode(sid, mode).await,
+    };
+    changed.map_err(|error| {
+        if error.is::<crate::server::controller::SessionBusy>() {
+            Failure(StatusCode::CONFLICT, "session_busy")
+        } else {
+            Failure::internal()
+        }
+    })?;
+    let result = json!({"session_id": session, "work_mode": mode.as_str()});
+    finish(api, op, session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
 pub(super) async fn set_task_status(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Control).await?;
     let api = &context.request.api;

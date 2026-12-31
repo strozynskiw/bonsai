@@ -957,7 +957,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/settings",
-        description: "Settings: model, autonomy, self-review, SMOL, sandbox, theme",
+        description: "Settings: model, work mode, autonomy, self-review, sandbox, theme",
         usage_hint: None,
         surface: tui_only(
             "/settings is a TUI screen — type /settings inside the bonsai TUI to change settings.",
@@ -980,25 +980,44 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/smol",
-        description: "Configure the small-model compact profile",
+        description: "Short prompt and 7 tools, for small models",
         usage_hint: Some("on|off|status"),
-        surface: tui_only(
-            "/smol changes a running session. For `bonsai -p`, set BONSAI_SMOL=on or BONSAI_SMOL=off.",
-        ),
+        surface: tui_only("/smol changes a running session. For `bonsai -p`, use --mode smol."),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            action: IdleAction::Smol,
+            action: IdleAction::WorkMode,
             work: IdleWork::Local,
         }],
-        busy_read: Some(BusyReadAction::Smol),
-        busy_immediate: Some(ImmediateAction::Smol),
+        busy_read: Some(BusyReadAction::WorkMode),
+        busy_immediate: Some(ImmediateAction::WorkMode),
         persistence: None,
         menu: CommandMenu::PartOf("/settings"),
         aliases: &[],
         execution: CommandExecution::Handler {
-            handler: common::posture::smol,
-            busy: BusyPolicy::Dynamic(super::busy::smol),
+            handler: common::posture::work_mode,
+            busy: BusyPolicy::Dynamic(super::busy::work_mode),
+        },
+    },
+    CommandSpec {
+        name: "/tiny",
+        description: "A few sentences and 4 tools, for very small models",
+        usage_hint: Some("on|off|status"),
+        surface: tui_only("/tiny changes a running session. For `bonsai -p`, use --mode tiny."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            action: IdleAction::WorkMode,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(BusyReadAction::WorkMode),
+        busy_immediate: Some(ImmediateAction::WorkMode),
+        persistence: None,
+        menu: CommandMenu::PartOf("/settings"),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::posture::work_mode,
+            busy: BusyPolicy::Dynamic(super::busy::work_mode),
         },
     },
     CommandSpec {
@@ -1423,23 +1442,23 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/pure",
-        description: "Switch to zero-tool conversational persona",
+        description: "Chat without tools, for this session",
         usage_hint: Some("on|off|status"),
-        surface: tui_only("/pure changes a running session. Use it inside the bonsai TUI."),
+        surface: tui_only("/pure changes a running session. For `bonsai -p`, use --mode pure."),
         submit: None,
         idle: &[IdleRoute {
             grammar: IdleGrammar::Token,
-            action: IdleAction::Pure,
+            action: IdleAction::WorkMode,
             work: IdleWork::Local,
         }],
-        busy_read: Some(BusyReadAction::Pure),
-        busy_immediate: Some(ImmediateAction::Pure),
+        busy_read: Some(BusyReadAction::WorkMode),
+        busy_immediate: Some(ImmediateAction::WorkMode),
         persistence: None,
-        menu: CommandMenu::Search,
+        menu: CommandMenu::PartOf("/settings"),
         aliases: &[],
         execution: CommandExecution::Handler {
-            handler: common::posture::pure,
-            busy: BusyPolicy::Dynamic(super::busy::pure),
+            handler: common::posture::work_mode,
+            busy: BusyPolicy::Dynamic(super::busy::work_mode),
         },
     },
     CommandSpec {
@@ -2000,7 +2019,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 75 + usize::from(cfg!(unix)));
+        assert_eq!(COMMANDS.len(), 76 + usize::from(cfg!(unix)));
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

@@ -218,3 +218,4 @@ mod run_loop;
 mod stall_guard;
 mod tool_execution;
 mod web_injection;
+mod work_modes;

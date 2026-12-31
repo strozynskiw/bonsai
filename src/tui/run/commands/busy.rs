@@ -35,12 +35,11 @@ pub(super) fn execute_read<'a, 'state>(
         BusyReadAction::Perf => perf(context),
         BusyReadAction::Persistence => persistence(context),
         BusyReadAction::Providers => providers(context),
-        BusyReadAction::Pure => pure(context),
+        BusyReadAction::WorkMode => work_mode(context),
         BusyReadAction::Sandbox => sandbox(context),
         BusyReadAction::SelfReview => self_review(context),
         BusyReadAction::Serenity => serenity(context),
         BusyReadAction::Skills => skills(context),
-        BusyReadAction::Smol => smol(context),
         BusyReadAction::Tasks => tasks(context),
     }
 }
@@ -57,13 +56,12 @@ pub(super) fn execute_immediate<'a, 'state>(
         ImmediateAction::MemoryForget => memory_forget(context),
         ImmediateAction::Mode => mode(context),
         ImmediateAction::Persistence => persistence(context),
-        ImmediateAction::Pure => pure(context),
+        ImmediateAction::WorkMode => work_mode(context),
         ImmediateAction::Remember => remember(context),
         ImmediateAction::Review => review(context),
         ImmediateAction::Sandbox => sandbox(context),
         ImmediateAction::SelfReview => self_review(context),
         ImmediateAction::Serenity => serenity(context),
-        ImmediateAction::Smol => smol(context),
         ImmediateAction::Theme => theme(context),
     }
 }
@@ -213,25 +211,14 @@ fn self_review<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a
     })
 }
 
-/// Execute the registered smol command.
-fn smol<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
+/// Execute the registered work mode commands.
+fn work_mode<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let BusyContext {
             input, app, deps, ..
         } = context;
 
-        apply_smol_command(input, app, deps.agent.clone(), deps.storage, false).await;
-    })
-}
-
-/// Execute the registered pure command.
-fn pure<'a, 'state>(context: BusyContext<'a, 'state>) -> CommandFuture<'a> {
-    Box::pin(async move {
-        let BusyContext {
-            input, app, deps, ..
-        } = context;
-
-        apply_pure_command(input, app, deps.agent.clone(), false).await;
+        apply_work_mode_command(input, app, deps.agent.clone(), deps.storage, false).await;
     })
 }
 

@@ -190,6 +190,22 @@ impl SessionFactory for SessionRuntime {
                 crate::yolo::YoloMode::with_level(level)
             }
         };
+        // A browser chat keeps the mode it started with, whatever is chosen in
+        // the terminal or for other chats later.
+        let work_mode = match self.autonomy_scope {
+            AutonomyScope::Shared => None,
+            AutonomyScope::PerSession => {
+                let mode = match self.storage.session_work_mode(id).await? {
+                    Some(mode) => mode,
+                    None => {
+                        let mode = self.storage.starting_work_mode().await?;
+                        self.storage.set_session_work_mode(id, mode).await?;
+                        mode
+                    }
+                };
+                Some(mode)
+            }
+        };
         RuntimeBuilder::new(RuntimeBuildRequest {
             surface: SurfaceKind::Server,
             storage: self.storage.clone(),
@@ -205,6 +221,7 @@ impl SessionFactory for SessionRuntime {
             current_session_id: Some(id),
             system_prompt_suffix: None,
             add_dirs: Vec::new(),
+            work_mode,
             workspace_trust: self.trust.clone(),
         })
         .build()
@@ -1530,6 +1547,30 @@ impl Controller {
         loaded.control.lock().await.supports_images = supports_images;
         loaded.sink.context_updated(core.agent.context_report());
         Ok(ModelInstall::Installed)
+    }
+
+    /// Change how much goes out with each request of this chat, only while
+    /// idle. A chat that is not loaded uses it from its next load.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `SessionBusy` while work runs, or when it cannot be saved.
+    pub(crate) async fn set_work_mode(
+        &self,
+        id: SessionId,
+        mode: crate::work_mode::WorkMode,
+    ) -> Result<()> {
+        let state = self.state.lock().await;
+        let Some(loaded) = state.loaded.as_ref() else {
+            return self.storage.set_session_work_mode(id, mode).await;
+        };
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        Self::ensure_idle(&state).await.map_err(|_| SessionBusy)?;
+        self.storage.set_session_work_mode(id, mode).await?;
+        let mut core = loaded.core.lock().await;
+        core.agent.set_work_mode(mode);
+        loaded.sink.context_updated(core.agent.context_report());
+        Ok(())
     }
 
     /// Hand the session's plan to the coding agent and run it, as the TUI's

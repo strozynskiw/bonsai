@@ -184,6 +184,7 @@ const PRINT: Options = &[
     ("--yolo", "Shortcut for --autonomy yolo"),
     ("--model <id>", "Override the model for this run"),
     ("--effort <level>", EFFORT),
+    ("--mode <mode>", "Prompt size: full, smol, tiny, pure"),
     (
         "--append-system-prompt <text>",
         "Append instructions to the system prompt",

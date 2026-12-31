@@ -136,7 +136,7 @@ impl Agent {
         cancellation_token: CancellationToken,
         pass: EpisodeEvictionPass,
     ) -> Result<usize> {
-        if self.episode_store.is_none() || self.smol_applies_to_active_persona() {
+        if self.episode_store.is_none() || self.compact_applies_to_active_persona() {
             return Ok(0);
         }
         let candidates = self.evictable_closed_episodes();

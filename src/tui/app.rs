@@ -977,8 +977,7 @@ impl AppState {
         self.resources.mcp_hub = agent.mcp_hub().cloned();
         self.resources.extensions = Some(agent.extensions().clone());
         self.resources.mcp_loading = agent.extensions().loading_mcp_count();
-        self.modes.smol_mode = agent.smol_mode();
-        self.modes.pure_mode = agent.pure_mode();
+        self.modes.work_modes = agent.work_modes();
         self.modes.self_review_mode = agent.self_review_mode();
         self.resources.loaded_skills = agent.loaded_skills().clone();
     }

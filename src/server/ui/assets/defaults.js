@@ -1,11 +1,13 @@
 // Device preferences are separate from server policy and session state.
 import { effortLabel, isOffered, pickerLabel } from './models.js';
 import { ISOLATIONS, MODES, LEVEL_LABELS } from './mission.js';
+import { WORK_MODES } from './work-mode.js';
 
 export const AGENT_FIELDS = [
   ['model', 'Model'], ['mode', 'Agent', MODES], ['autonomy', 'Approvals'],
   // The field heading already identifies the workspace in both columns.
   ['isolation', 'Workspace', ISOLATIONS.map(([id, label, help]) => [id, id === 'auto' ? 'Automatic' : label, help])],
+  ['work_mode', 'Work mode', [[null, 'Same as terminal', 'The mode last chosen in the terminal'], ...WORK_MODES]],
   ['goal', 'Keep working', [[false, 'Off'], [true, 'Until done']]],
 ];
 
@@ -21,7 +23,7 @@ export function agentDefaults(saved, info) {
     ? {provider_id: pick.provider_id, model: pick.model, ...(typeof pick.reasoning === 'string' ? {reasoning: pick.reasoning} : {})} : null };
   for (const [key, , list] of AGENT_FIELDS.slice(1)) {
     const choices = list ?? approvalChoices(info);
-    settings[key] = choices.find(([id]) => id === values[key])?.[0] ?? (list?.[0][0] ?? 'ask');
+    settings[key] = choices.find(([id]) => id === values[key])?.[0] ?? (list ? list[0][0] : 'ask');
   }
   return settings;
 }

@@ -48,7 +48,6 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::Persistence => persistence(context),
         IdleAction::Providers => providers(context),
         IdleAction::PullRequest => pull_request(context),
-        IdleAction::Pure => pure(context),
         IdleAction::Retry => retry(context),
         IdleAction::Review => review(context),
         IdleAction::Rewind => rewind(context),
@@ -58,11 +57,11 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::Serenity => serenity(context),
         IdleAction::Settings => settings(context),
         IdleAction::Skills => skills(context),
-        IdleAction::Smol => smol(context),
         IdleAction::Start => start(context),
         IdleAction::Test => test(context),
         IdleAction::Theme => theme(context),
         IdleAction::Wizard => wizard(context),
+        IdleAction::WorkMode => work_mode(context),
     }
 }
 
@@ -398,12 +397,9 @@ fn mode<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
 /// Execute the registered settings command.
 fn settings<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
-        let IdleContext { app, deps, .. } = context;
+        let IdleContext { app, .. } = context;
 
-        // SMOL lives on the agent, so seed here (with the lock) rather than in
-        // the reducer.
-        let smol_profile = { deps.agent.lock().await.smol_profile() };
-        let rows = crate::tui::settings::seed_settings_rows(app, smol_profile);
+        let rows = crate::tui::settings::seed_settings_rows(app);
         let cursor = crate::tui::settings::first_selectable(&rows);
         app.reduce(AppAction::Modal(ModalAction::OpenModal(
             ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }),
@@ -589,25 +585,14 @@ fn self_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a
     })
 }
 
-/// Execute the registered pure command.
-fn pure<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
+/// Execute the registered work mode commands.
+fn work_mode<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     Box::pin(async move {
         let IdleContext {
             input, app, deps, ..
         } = context;
 
-        apply_pure_command(input, app, deps.agent.clone(), true).await;
-    })
-}
-
-/// Execute the registered smol command.
-fn smol<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
-    Box::pin(async move {
-        let IdleContext {
-            input, app, deps, ..
-        } = context;
-
-        apply_smol_command(input, app, deps.agent.clone(), &deps.storage, true).await;
+        apply_work_mode_command(input, app, deps.agent.clone(), &deps.storage, true).await;
     })
 }
 

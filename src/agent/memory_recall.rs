@@ -1,7 +1,7 @@
 //! Per-turn memory recall: after a human turn is accepted, ask the memory
 //! service for entries relevant to the fresh user input and inject them as a
 //! user-context note — background data the model can use, never instructions.
-//! No-op without a memory service or in smol mode.
+//! No-op without a memory service or in a reduced mode.
 
 use super::*;
 use serde_json::Value;
@@ -15,9 +15,9 @@ impl Agent {
         let Some(memory) = self.memory.clone() else {
             return;
         };
-        // Smol sessions carry no memory surface at all (no index, no
+        // The reduced modes carry no memory surface at all (no index, no
         // memory_write tool), so recall stays consistent with that.
-        if self.smol_mode {
+        if self.work_modes.active() != crate::work_mode::WorkMode::Full {
             return;
         }
 

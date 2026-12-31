@@ -66,11 +66,8 @@ pub(super) fn handle(app: &mut AppState, action: CoreAction) {
         CoreAction::SetApprovalLevel(level) => {
             app.modes.approval_level = level;
         }
-        CoreAction::SetSmolMode(on) => {
-            app.modes.smol_mode = on;
-        }
-        CoreAction::SetPureMode(on) => {
-            app.modes.pure_mode = on;
+        CoreAction::SetWorkModes(modes) => {
+            app.modes.work_modes = modes;
         }
         CoreAction::SetSerenityMode(on) => set_serenity_mode(app, on),
         CoreAction::CycleApprovalLevel => {

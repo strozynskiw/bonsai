@@ -193,22 +193,22 @@ impl Agent {
         let mut rows = self.project_control_rows(messages, message_ids, controls);
 
         let mut estimate = self.estimate_control_rows(&mut rows, tool_schema, messages.len());
-        let (mut wire_messages, mut wire_source_indices) = if self.smol_applies_to_active_persona()
-        {
-            self.smol_outgoing_messages_with_sources(rows.control_messages.clone())
-        } else {
-            (
-                rows.control_messages.clone(),
-                (0..rows.control_messages.len()).map(Some).collect(),
-            )
-        };
+        let (mut wire_messages, mut wire_source_indices) =
+            if self.compact_applies_to_active_persona() {
+                self.smol_outgoing_messages_with_sources(rows.control_messages.clone())
+            } else {
+                (
+                    rows.control_messages.clone(),
+                    (0..rows.control_messages.len()).map(Some).collect(),
+                )
+            };
         // Record reductions before reassembling protocol calls. Combining
         // the results of grouped reads leaves their contents intact.
-        if self.smol_applies_to_active_persona() {
+        if self.compact_applies_to_active_persona() {
             mark_smol_transforms(&mut rows.items, &rows.control_messages, &wire_messages);
         } else if self.execution_lane.kind == ExecutionLaneKind::Subagent
             || (self.execution_lane.kind == ExecutionLaneKind::Parent
-                && !self.pure_mode
+                && !self.is_pure()
                 && self.active_persona.builtin() == Some(AgentMode::Coding))
         {
             use async_openai::types::chat::ChatCompletionRequestToolMessageContent as Content;

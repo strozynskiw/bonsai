@@ -1375,7 +1375,7 @@ async fn failed_command_tail_keeps_the_real_diagnostics_and_history() {
     assert_eq!(tool_message_text(&agent, "failed"), rendered);
     assert_eq!(agent.tool_context_details["failed"].result, detail.result);
 
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
     let smol = agent.context_projection_for_controls(
         &agent.messages,
         &agent.message_ids,
@@ -1386,7 +1386,7 @@ async fn failed_command_tail_keeps_the_real_diagnostics_and_history() {
             .iter()
             .all(|row| row.transform != ContextProjectionTransform::DuplicateCommandTail)
     );
-    agent.set_smol_mode(false);
+    agent.set_work_mode(crate::work_mode::WorkMode::Full);
     agent.tool_context_details.clear();
     assert_eq!(wire(&agent), rendered);
 }

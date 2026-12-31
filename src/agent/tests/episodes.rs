@@ -1471,7 +1471,7 @@ async fn smol_mode_never_evicts_closed_episodes() {
         "## Episode card\n- Goal: A\n- Outcome: done\n- Decisions: -\n- Files touched: -\n- Gotchas: -",
     )]);
     close_bulky_episode(&mut agent, 20_000);
-    assert!(agent.set_smol_mode(true));
+    assert!(agent.set_work_mode(crate::work_mode::WorkMode::Smol));
 
     let evicted = agent
         .apply_episode_evictions(

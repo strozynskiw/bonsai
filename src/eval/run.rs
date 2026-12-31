@@ -1120,9 +1120,15 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
     if let Some(max_turns) = config.max_logical_turns {
         agent_builder = agent_builder.max_iterations(max_turns);
     }
-    if config.profile == EvalAgentProfile::Smol {
-        agent_builder = agent_builder.smol_preference(crate::smol::SmolPreference::On);
-    }
+    let work_mode = match config.profile {
+        EvalAgentProfile::Full => crate::work_mode::WorkMode::Full,
+        EvalAgentProfile::Smol => crate::work_mode::WorkMode::Smol,
+        EvalAgentProfile::Tiny => crate::work_mode::WorkMode::Tiny,
+    };
+    agent_builder = agent_builder.work_modes(crate::work_mode::WorkModes::starting(
+        Some(work_mode),
+        Default::default(),
+    ));
     if let Some(episode_store) = &episode_store {
         agent_builder = agent_builder.episode_store(episode_store.clone());
     }
@@ -1772,6 +1778,7 @@ pub(crate) enum EvalAgentProfile {
     #[default]
     Full,
     Smol,
+    Tiny,
 }
 
 /// Per-task server policy; explicit conditions ignore host command overrides.

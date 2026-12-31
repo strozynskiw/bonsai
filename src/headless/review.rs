@@ -365,6 +365,7 @@ fn session_config(prompt: String, model: Option<String>) -> HeadlessConfig {
         wait_for_limit: None,
         append_system_prompt: None,
         add_dirs: Vec::new(),
+        work_mode: None,
         prompt_budget: false,
         timeout: None,
         isolation: RecoveryMode::Off,

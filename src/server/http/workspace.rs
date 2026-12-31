@@ -139,6 +139,8 @@ pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<R
         .collect();
     let (worktrees, landed) = worktrees(api, &listed).await?;
     let models = api.models().await;
+    let work_mode = api.0.storage.starting_work_mode().await;
+    let work_mode = work_mode.map_err(|_| Failure::internal())?;
     let items: Vec<_> = listed
         .iter()
         .map(|session| {
@@ -182,6 +184,7 @@ pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<R
                 "last_finished": loaded.get(session).and_then(|agent| agent.last_finished.as_ref()),
                 "autonomy": loaded.get(session).map(|agent| agent.autonomy)
                     .or(s.approval_level).unwrap_or(api.0.autonomy.level()).min(ceiling).label(),
+                "work_mode": s.work_mode.unwrap_or(work_mode).as_str(),
                 "worktree": worktrees.get(session),
                 // Its latest landed worktree, while none is unlanded.
                 "landed": if worktrees.contains_key(session) { None } else { landed.get(session) },
@@ -247,6 +250,10 @@ pub(super) async fn create_session(
     if let Some(size) = input.context_size {
         content.push_str(&format!("\nsize:{size}"));
     }
+    let mode = input.work_mode.as_deref().map(work_mode).transpose()?;
+    if let Some(mode) = mode {
+        content.push_str(&format!("\nwork_mode:{}", mode.as_str()));
+    }
     let _lock = api.0.mutations.lock().await;
     authorize(api, id, "control", None).await?;
     let level = match input.autonomy.as_deref() {
@@ -283,6 +290,10 @@ pub(super) async fn create_session(
         None => api.0.pool.create(&selection).await,
     }
     .map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
+    if let Some(mode) = mode {
+        let saved = api.0.storage.set_session_work_mode(session, mode).await;
+        saved.map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
+    }
     let result = json!({"session_id":session.as_i64()});
     finish(api, "create", 0, &input.request_id, &result).await?;
     Ok((StatusCode::CREATED, axum::Json(result)).into_response())

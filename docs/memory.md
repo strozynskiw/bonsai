@@ -88,7 +88,7 @@ prompt for the same reason.
 - **`/memory forget <name>`** — prune one.
 - **`/remember [project] <fact>`** — pin a fact.
 
-Smol mode disables memory recall entirely.
+Only the full [work mode](context.md#work-modes) recalls memories.
 
 ## Where this lives in the code
 

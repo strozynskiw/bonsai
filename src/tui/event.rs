@@ -693,7 +693,7 @@ impl ModeRow {
 pub enum SettingId {
     Autonomy,
     SelfReview,
-    Smol,
+    WorkMode,
     Serenity,
     /// Vim editing in the composer.
     VimMode,
@@ -1426,10 +1426,8 @@ pub enum CoreAction {
     /// Set the approval level directly. The enforcement holder is driven
     /// separately by the dispatcher; this only mirrors it into view state.
     SetApprovalLevel(crate::tool::ApprovalLevel),
-    /// Mirror the live agent's effective SMOL profile into view state.
-    SetSmolMode(bool),
-    /// Mirror the live agent's pure-mode into view state.
-    SetPureMode(bool),
+    /// Mirror the live agent's work mode into view state.
+    SetWorkModes(crate::work_mode::WorkModes),
     /// Toggle the TUI-only calm transcript presentation.
     SetSerenityMode(bool),
     ImplementPlan,

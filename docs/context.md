@@ -59,10 +59,10 @@ uses high-confidence estimates. See
 
 GC and automatic compaction use the **input window** left after reserving
 space for the response. The default profile reserves 25% of the full window,
-up to 16,000 tokens. SMOL reserves one eighth of the window, bounded to
+up to 16,000 tokens. SMOL and Tiny reserve one eighth of the window, bounded to
 512–2,000 tokens and capped at the window size.
 
-| Setting | Default | SMOL |
+| Setting | Default | SMOL and Tiny |
 | --- | --- | --- |
 | Continuous GC trigger (% of input window) | 75% | 70% |
 | Automatic compaction trigger (% of input window) | 95% | 85% |
@@ -169,20 +169,39 @@ after resume. Inspect current files again before editing them.
 Episodes are enabled by default. Set `BONSAI_EPISODES=0` to disable tracking,
 the recall tool and episode persistence.
 
-## Smol mode
+## Work modes
 
-`/smol` (or the Context row in `/settings`) switches to a compact profile
-for small models. SMOL uses lower trigger percentages for GC and automatic
-compaction while keeping the same [compaction target](#token-accounting).
-Automatic summaries are deterministic and memory recall is off.
+The work mode sets how much bonsai sends along with each request. Pick it in
+`/settings`, or switch with `/smol`, `/tiny` and `/pure`. Typing the command
+again, or adding `off`, goes back.
 
-The base tool set includes `read`, `write`, `edit`, `bash`, `terminal`,
-`todowrite` and `set_session_title`. The shorter system prompt keeps up to
-2,048 characters from each steering file and lists user skills when available.
-It omits the repo map and the built-in skill, subagent and memory indices.
+| Mode | Tools | First request without project rules | For |
+| --- | --- | --- | --- |
+| Full | all | about 3,000 tokens | most models |
+| SMOL | `read`, `write`, `edit`, `bash`, `todowrite`, `set_session_title`, and `discover_tools` to load others such as `terminal` | about 1,800 tokens | small models |
+| Tiny | `read`, `write`, `edit`, `bash` | under 800 tokens | very small models |
+| Pure | none | about 150 tokens | conversation |
 
-`BONSAI_SMOL=on|off` overrides the saved choice for one process, which is
-how headless runs and evals select it.
+New sessions start in the mode you used last. Pure is the exception: it lasts
+for one session, and `/pure off` returns to the mode you had before.
+
+- **SMOL** keeps up to 2,048 characters from each steering file and lists user
+  skills when available. It leaves out the repo map and the built-in skill,
+  subagent and memory indices.
+- **Tiny** sends a few sentences and the environment. It does not read steering
+  files such as `AGENTS.md`, so put rules that matter in your message. The four
+  tools have short descriptions, but they are the same tools: permissions, the
+  sandbox and read-before-edit work as in the other modes.
+- **Pure** sends no project context and no tools.
+
+SMOL and Tiny change the coding agent only. Planning, review and custom agents
+keep their own prompt and tools. Both use lower trigger percentages for GC and
+automatic compaction while keeping the same
+[compaction target](#token-accounting). Automatic summaries are deterministic,
+and memory recall is off.
+
+For one run, use `bonsai -p --mode tiny` or set `BONSAI_MODE`. Neither changes
+the saved choice.
 
 ## `/ctx`
 
@@ -246,7 +265,7 @@ smallest size is 32k.
 | Project context block | `src/context.rs` |
 | Estimators | `src/provider/token.rs` |
 | Prepared request and native cost evidence | `src/provider/prepared.rs`, `src/provider/native_replay.rs` |
-| Smol profile | `src/smol.rs`, `src/agent/controls/smol.rs` |
+| Work modes | `src/work_mode.rs`, `src/tool/tiny.rs` |
 | `/ctx` categories (terminal and web) | `src/context_view/overview.rs` |
 | `/ctx` in the terminal | `src/tui/widgets/modal/context_overview.rs`; technical views in `context.rs` |
 | Context size choices | `src/context_size.rs` |

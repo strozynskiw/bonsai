@@ -249,6 +249,7 @@ export function createWorkspace({ state, dom, $ }) {
   const { landWorktree, commitWorktree, settleConflicts } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
   const { spawn, queueAction } = createSpawn({
     state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn, refreshModels,
+    workMode: () => agentDefaults(saved, state.autonomy).work_mode,
   });
   const views = createSessionViews({
     state, dom, schedule, setConn, refreshSessions, goHome: backToWork, chat, spawn, landWorktree, commitWorktree, settleConflicts, openWaiting,

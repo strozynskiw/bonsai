@@ -304,7 +304,9 @@ fn arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
             literal_arg_completion(cmd, &lower, "mode", ["auto", "on", "ask", "off", "status"])
         }
         "/serenity" => literal_arg_completion(cmd, &lower, "mode", ["on", "off", "status"]),
-        "/smol" => literal_arg_completion(cmd, &lower, "mode", ["on", "off", "status"]),
+        "/smol" | "/tiny" | "/pure" => {
+            literal_arg_completion(cmd, &lower, "mode", ["on", "off", "status"])
+        }
         "/permissions" => literal_arg_completion(cmd, &lower, "action", ["list", "remove"]),
         "/providers" => argument_completion(
             [
@@ -1248,6 +1250,7 @@ mod tests {
             "/self-review",
             "/serenity",
             "/smol",
+            "/tiny",
             "/tasks",
             "/theme",
             "/unauthorize",

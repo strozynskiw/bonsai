@@ -132,6 +132,7 @@ impl driver::TuiLoop {
                 current_session_id: None,
                 system_prompt_suffix: None,
                 add_dirs: self.add_dirs.clone(),
+                work_mode: Some(self.app.modes.work_modes.active()),
                 workspace_trust: gate,
             })
             .rebuild_after_trust()

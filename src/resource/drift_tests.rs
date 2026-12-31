@@ -426,8 +426,7 @@ fn settings_labels_match_the_settings_source() {
         .collect();
 
     let app = crate::tui::test_utils::app();
-    let profile = crate::smol::SmolProfile::resolve(crate::smol::SmolPreference::Off, 128_000);
-    let rows = crate::tui::settings::seed_settings_rows(&app, profile);
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let actual: BTreeSet<String> = rows
         .iter()
         .filter_map(|row| match row {
@@ -747,8 +746,7 @@ fn website_feature_counts_follow_builtin_registries() {
     let theme_count = crate::tui::theme::builtin_names().len();
 
     let app = crate::tui::test_utils::app();
-    let profile = crate::smol::SmolProfile::resolve(crate::smol::SmolPreference::Off, 128_000);
-    let autonomy_count = crate::tui::settings::seed_settings_rows(&app, profile)
+    let autonomy_count = crate::tui::settings::seed_settings_rows(&app)
         .into_iter()
         .find_map(|row| match row {
             crate::tui::event::SettingsRow::Choice {

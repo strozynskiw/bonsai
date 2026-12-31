@@ -412,7 +412,7 @@ impl Agent {
         if input.completion == CompletionSource::Workflow(TaskCompletionContract::issue_work())
             && self.execution_lane.kind == ExecutionLaneKind::Parent
             && self.active_persona.builtin() == Some(AgentMode::Coding)
-            && !self.pure_mode
+            && !self.is_pure()
             && self.tool_registry_for_current_task().get("agent").is_some()
         {
             self.push_harness_note(

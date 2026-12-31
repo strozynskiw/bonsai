@@ -503,12 +503,13 @@ async fn smol_command_sets_reports_and_rejects_bad_args() {
     )
     .await
     .unwrap();
-    assert!(agent.smol_mode());
+    assert_eq!(
+        agent.work_modes().active(),
+        crate::work_mode::WorkMode::Smol
+    );
     assert!(enabled.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Status
-            && message
-                .text
-                .starts_with("SMOL preference set to on; effective profile: on")
+            && message.text.starts_with("SMOL mode on. This session: SMOL")
     }));
 
     let status = handle_command(
@@ -524,7 +525,7 @@ async fn smol_command_sets_reports_and_rejects_bad_args() {
         message.kind == CommandMessageKind::Status
             && message
                 .text
-                .starts_with("SMOL preference: on; effective profile: on")
+                .starts_with("SMOL mode is on. This session: SMOL")
     }));
 
     let bad = handle_command(
@@ -539,17 +540,23 @@ async fn smol_command_sets_reports_and_rejects_bad_args() {
     assert!(bad.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Error && message.text == "Usage: /smol [on|off|status]"
     }));
-    assert!(agent.smol_mode());
+    assert_eq!(
+        agent.work_modes().active(),
+        crate::work_mode::WorkMode::Smol
+    );
 
     let disabled = handle_command("/smol off", &mut agent, &mut store, dir.path(), registry)
         .await
         .unwrap();
-    assert!(!agent.smol_mode());
+    assert_eq!(
+        agent.work_modes().active(),
+        crate::work_mode::WorkMode::Full
+    );
     assert!(disabled.messages.iter().any(|message| {
         message.kind == CommandMessageKind::Status
             && message
                 .text
-                .starts_with("SMOL preference set to off; effective profile: off")
+                .starts_with("SMOL mode off. This session: Full")
     }));
 }
 
@@ -583,7 +590,7 @@ fn subagents_command_registered_with_subtasks_as_legacy_alias() {
 fn smol_command_metadata_and_completion_are_registered() {
     assert_eq!(
         command_completion_preview("/smol").as_deref(),
-        Some("Configure the small-model compact profile [on|off|status]")
+        Some("Short prompt and 7 tools, for small models [on|off|status]")
     );
     assert_eq!(complete_command("/smo").as_deref(), Some("/smol"));
     // Bare `/smol` toggles (a state change): setting toggles apply mid-run
@@ -1960,6 +1967,7 @@ fn every_registered_command_declares_its_busy_behavior() {
         // (a set, which applies mid-run).
         ("/self-review", ReadOnlyNow),
         ("/pure", RunNow),
+        ("/tiny", RunNow),
         ("/smol", RunNow),
         ("/serenity", RunNow),
         ("/sandbox", ReadOnlyNow),

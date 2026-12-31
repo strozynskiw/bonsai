@@ -1565,7 +1565,7 @@ Updated the greeting in main.rs and listed the files.
       </div>
       <div class="context-map reveal">
         <article class="context-cell"><div class="glyph">▓▒░</div><h3>Cache-aware compaction</h3><p>Stable prefixes stay stable. Superseded reads and bulky tool output are reclaimed before a larger context rewrite is needed.</p></article>
-        <article class="context-cell"><div class="glyph">smol</div><h3>SMOL profile</h3><p>A deliberately compact prompt and tool surface for smaller or local models. Toggle it with <code>/smol</code>.</p></article>
+        <article class="context-cell"><div class="glyph">smol</div><h3>SMOL profile</h3><p>A deliberately compact prompt and tool surface for smaller or local models. Turn it on with <code>/smol</code>, or use <code>/tiny</code> for very small models.</p></article>
         <article class="context-cell"><div class="glyph">#01</div><h3>Task episodes</h3><p>Finished task spans archive as whole units — one compact card replaces the span when that actually saves context — instead of splitting message groups.</p></article>
         <article class="context-cell"><div class="glyph">↶?</div><h3>Recall on demand</h3><p>The model can search or page archived bytes back in through an untrusted frame. Repeated live recalls collapse to pointers.</p></article>
       </div>
@@ -1678,7 +1678,7 @@ test = ["npm test"]</pre>
         </li>
         <li>
           <h3>Use the compact profile for small models</h3>
-          <p><code>/smol</code> sends a shorter prompt and fewer tools, which leaves local models more room for your code. It also turns off recalled memories.</p>
+          <p><code>/smol</code> sends a shorter prompt and fewer tools, which leaves local models more room for your code. It also turns off recalled memories. <code>/tiny</code> goes further, with four tools and a request under 800 tokens.</p>
         </li>
         <li>
           <h3>Give long jobs a worktree and a limit</h3>

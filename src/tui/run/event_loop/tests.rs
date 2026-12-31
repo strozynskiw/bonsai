@@ -193,10 +193,6 @@ async fn queued_follow_up_warns_before_starting_after_current_run() {
 mod plan_execution;
 use plan_execution::{drain_tasks, two_phase_plan};
 
-fn smol_off() -> crate::smol::SmolProfile {
-    crate::smol::SmolProfile::resolve(crate::smol::SmolPreference::Off, 128_000)
-}
-
 #[test]
 fn budget_warning_keeps_custom_expansion_even_if_the_file_changes() {
     let root = tempfile::tempdir().unwrap();
@@ -4552,7 +4548,6 @@ async fn running_smol_on_applies_preference_mid_run() {
     };
     let mut app = app();
     app.task_state = TaskState::Running;
-    app.modes.smol_mode = false;
     let yolo_mode = crate::yolo::YoloMode::new();
 
     let handled = handle_running_slash_command(
@@ -4576,13 +4571,14 @@ async fn running_smol_on_applies_preference_mid_run() {
     .await;
 
     assert!(handled);
-    assert!(
-        app.modes.smol_mode,
+    assert_eq!(
+        app.modes.work_modes.active(),
+        crate::work_mode::WorkMode::Smol,
         "mid-run /smol on must flip the app mirror immediately"
     );
     assert_eq!(
-        storage.smol_preference().await.unwrap(),
-        crate::smol::SmolPreference::On,
+        storage.work_mode().await.unwrap(),
+        crate::work_mode::WorkMode::Smol,
         "mid-run /smol on must persist the preference"
     );
     assert!(
@@ -4599,7 +4595,7 @@ async fn running_smol_on_applies_preference_mid_run() {
         app.notices
             .session_toast
             .as_ref()
-            .is_some_and(|toast| toast.text.starts_with("SMOL preference set to on"))
+            .is_some_and(|toast| toast.text.starts_with("SMOL mode on."))
     );
 }
 
@@ -5473,7 +5469,7 @@ async fn settings_cycle_persists_serenity_and_vim_mode() {
     let mut app = app();
     use crate::tui::event::SettingId;
     for setting in [SettingId::Serenity, SettingId::VimMode] {
-        let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+        let rows = crate::tui::settings::seed_settings_rows(&app);
         let cursor = rows
             .iter()
             .position(|row| row.id() == Some(setting))
@@ -5509,7 +5505,7 @@ async fn settings_cycle_persists_serenity_and_vim_mode() {
 }
 
 #[tokio::test]
-async fn settings_cycle_persists_explicit_smol_preference() {
+async fn settings_cycle_saves_the_work_mode() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let (storage, session_id) = storage_with_active_session(temp_dir.path()).await;
     let session_store = Arc::new(Mutex::new(SessionStore::default()));
@@ -5522,11 +5518,11 @@ async fn settings_cycle_persists_explicit_smol_preference() {
         signatures: &mut signatures,
     };
     let mut app = app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let cursor = rows
         .iter()
-        .position(|row| row.id() == Some(crate::tui::event::SettingId::Smol))
-        .expect("settings should include the SMOL row");
+        .position(|row| row.id() == Some(crate::tui::event::SettingId::WorkMode))
+        .expect("settings should include the work mode");
     app.reduce(AppAction::Modal(ModalAction::OpenModal(
         ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }),
     )));
@@ -5547,10 +5543,13 @@ async fn settings_cycle_persists_explicit_smol_preference() {
     .await;
 
     assert!(matches!(result, RuntimeActionResult::Handled));
-    assert!(app.modes.smol_mode);
     assert_eq!(
-        storage.smol_preference().await.unwrap(),
-        crate::smol::SmolPreference::On
+        app.modes.work_modes.active(),
+        crate::work_mode::WorkMode::Smol
+    );
+    assert_eq!(
+        storage.work_mode().await.unwrap(),
+        crate::work_mode::WorkMode::Smol
     );
 }
 
@@ -5569,7 +5568,7 @@ async fn settings_cycle_opts_into_and_persists_a_run_budget() {
     };
     let mut app = app();
     use crate::tui::event::{ManagerModal, SettingId, SettingsRow};
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let budgets = rows
         .iter()
         .position(|row| {
@@ -5651,7 +5650,7 @@ async fn settings_cycle_opts_into_and_persists_a_session_alert() {
         signatures: &mut signatures,
     };
     let mut app = app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let cursor = rows
         .iter()
         .position(|row| row.id() == Some(crate::tui::event::SettingId::AlertSessionBilledTokens))

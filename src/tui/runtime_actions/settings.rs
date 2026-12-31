@@ -208,7 +208,7 @@ pub(super) async fn cycle_setting(
         return;
     };
     apply_setting(app, deps, tasks, id, &label).await;
-    reseed_settings(app, deps, cursor).await;
+    reseed_settings(app, cursor);
 }
 
 /// Advance the selected `Choice` row in place, returning its id + new label +
@@ -234,7 +234,7 @@ pub(super) fn advance_selected_choice(
 }
 
 /// Apply a resolved setting label through its live holder (posture axes via the
-/// shared mode-axis path, SMOL via the agent, serenity via TUI state).
+/// shared mode-axis path, the work mode via the agent, serenity via TUI state).
 pub(super) async fn apply_setting(
     app: &mut AppState,
     deps: &RuntimeActionDeps,
@@ -255,7 +255,7 @@ pub(super) async fn apply_setting(
         return;
     }
     match id {
-        SettingId::Smol => apply_smol(app, deps, label).await,
+        SettingId::WorkMode => apply_work_mode(app, deps, label).await,
         SettingId::Serenity => apply_serenity(app, deps, label).await,
         SettingId::VimMode => apply_vim_mode(app, deps, label).await,
         SettingId::SupportLog => apply_support_log(app, deps, label).await,
@@ -277,7 +277,7 @@ fn setting_axis(id: crate::tui::event::SettingId) -> Option<crate::tui::event::M
         SettingId::SelfReview => Some(ModeAxisId::SelfReview),
         SettingId::SandboxConfinement => Some(ModeAxisId::SandboxConfinement),
         SettingId::SandboxNetwork => Some(ModeAxisId::SandboxNetwork),
-        SettingId::Smol
+        SettingId::WorkMode
         | SettingId::Serenity
         | SettingId::VimMode
         | SettingId::SupportLog
@@ -303,24 +303,15 @@ fn setting_axis(id: crate::tui::event::SettingId) -> Option<crate::tui::event::M
     }
 }
 
-async fn apply_smol(app: &mut AppState, deps: &RuntimeActionDeps, label: &str) {
-    let Some(preference) = crate::smol::SmolPreference::parse(label) else {
+async fn apply_work_mode(app: &mut AppState, deps: &RuntimeActionDeps, label: &str) {
+    let Some(mode) = crate::work_mode::WorkMode::parse(label) else {
         return;
     };
-    if let Err(error) = deps.storage.set_smol_preference(preference).await {
-        push_command_message(
-            app,
-            CommandOutputKind::Error,
-            &format!("Failed to save SMOL preference: {error:#}"),
-        );
-        return;
+    let mut modes = app.modes.work_modes;
+    modes.enter(mode);
+    if crate::tui::run::set_work_modes(app, &deps.storage, modes).await {
+        deps.agent.lock().await.set_work_modes(modes);
     }
-    let profile = {
-        let mut agent = deps.agent.lock().await;
-        agent.set_smol_preference(preference);
-        agent.smol_profile()
-    };
-    app.reduce(AppAction::Core(CoreAction::SetSmolMode(profile.enabled)));
 }
 
 async fn apply_serenity(app: &mut AppState, deps: &RuntimeActionDeps, label: &str) {
@@ -423,11 +414,10 @@ async fn apply_credential_storage(app: &mut AppState, deps: &RuntimeActionDeps, 
     }
 }
 
-/// Rebuild the settings rows from the now-current holders (+ SMOL from the
-/// agent) and reopen at the same cursor.
-pub(super) async fn reseed_settings(app: &mut AppState, deps: &RuntimeActionDeps, cursor: usize) {
-    let smol_profile = deps.agent.lock().await.smol_profile();
-    let mut rows = crate::tui::settings::seed_settings_rows(app, smol_profile);
+/// Rebuild the settings rows from the now-current holders and reopen at the
+/// same cursor.
+pub(super) fn reseed_settings(app: &mut AppState, cursor: usize) {
+    let mut rows = crate::tui::settings::seed_settings_rows(app);
     if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::Settings {
         rows: previous,
         ..

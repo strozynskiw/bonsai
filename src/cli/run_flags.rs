@@ -28,6 +28,7 @@ struct RunFlags<'a> {
     wait_for_limit: Option<Duration>,
     append_system_prompt: Option<String>,
     add_dirs: Vec<String>,
+    work_mode: Option<crate::work_mode::WorkMode>,
     prompt_budget: bool,
     timeout: Option<Duration>,
     isolation: Option<RecoveryMode>,
@@ -154,6 +155,10 @@ impl<'a> RunFlags<'a> {
                 value("one of: ask, conservative, balanced, auto-accept, yolo.")?,
             )?,
             "--model" => set_optional_string(&mut self.model, flag, value("a model id.")?)?,
+            "--mode" => set_work_mode(
+                &mut self.work_mode,
+                value("one of: full, smol, tiny, pure.")?,
+            )?,
             "--effort" => set_reasoning(&mut self.reasoning, value("a reasoning level.")?)?,
             "--max-turns" => set_max_turns(&mut self.max_turns, value("a positive integer.")?)?,
             "--max-generation-seconds" => set_positive_duration(
@@ -275,6 +280,7 @@ impl<'a> RunFlags<'a> {
                 wait_for_limit: self.wait_for_limit,
                 append_system_prompt: self.append_system_prompt,
                 add_dirs: self.add_dirs,
+                work_mode: self.work_mode,
                 prompt_budget: self.prompt_budget,
                 timeout: self.timeout,
                 isolation: self.isolation.unwrap_or_default(),
@@ -302,6 +308,16 @@ fn from_here(folder: &str) -> anyhow::Result<String> {
         .into_os_string()
         .into_string()
         .map_err(|_| anyhow::anyhow!("The path of {folder} is not valid text."))
+}
+
+fn set_work_mode(slot: &mut Option<crate::work_mode::WorkMode>, value: &str) -> anyhow::Result<()> {
+    let mode = crate::work_mode::WorkMode::parse(value).ok_or_else(|| {
+        anyhow::anyhow!("Invalid --mode '{value}'. Expected one of: full, smol, tiny, pure.")
+    })?;
+    if slot.replace(mode).is_some() {
+        anyhow::bail!("--mode can only be provided once.");
+    }
+    Ok(())
 }
 
 fn set_reasoning(

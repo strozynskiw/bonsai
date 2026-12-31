@@ -76,6 +76,7 @@ use crate::tool::{
     SubagentRunner, ToolOutput, ToolRegistry, ToolRegistryCacheKey,
 };
 use crate::util::tool_args::normalize_chat_message_tool_call_arguments;
+use crate::work_mode::{WorkMode, WorkModes};
 use crate::yolo::YoloMode;
 
 pub use crate::review::ReviewScope;
@@ -370,12 +371,14 @@ enum CheckFailurePolicy {
 /// [`Agent::tool_registry`](Agent) (the active registry) is selected or scoped
 /// per mode/persona. Grouped since these five are read-only after
 /// construction — unlike `tool_registry`, which is reassigned on every mode/
-/// persona/smol-mode switch and so stays a top-level `Agent` field.
+/// persona/work-mode switch and so stays a top-level `Agent` field.
 struct ToolRegistrySet {
     coding: Arc<ToolRegistry>,
     planning: Arc<ToolRegistry>,
     smol: Arc<ToolRegistry>,
     review: Arc<ToolRegistry>,
+    /// The four tools of the tiny mode, with short descriptions.
+    tiny: Arc<ToolRegistry>,
     /// Empty registry for pure mode.
     pure: Arc<ToolRegistry>,
     /// Read-only registry a custom switcher persona scopes its `tools:` from (no
@@ -539,15 +542,9 @@ pub struct Agent {
     /// For a custom persona this stays at a neutral built-in; `active_persona` is
     /// the source of truth for the label, gates, and color.
     mode: AgentMode,
-    /// User choice controlling whether the small-model profile is automatic or
-    /// explicitly forced on/off.
-    smol_preference: crate::smol::SmolPreference,
-    /// Effective small-model profile for the current context window. In v1 it
-    /// only changes the built-in coding persona: compact prompt/context,
-    /// minimal tools, and earlier context pressure handling.
-    smol_mode: bool,
-    /// Ultra-minimal mode: empty tools, slim prompt, environment-only context.
-    pure_mode: bool,
+    /// How much goes out with each request. SMOL and Tiny only change the
+    /// built-in coding persona. Pure applies to every persona.
+    work_modes: WorkModes,
     /// The active persona: a built-in mode or a custom agent.
     active_persona: ActivePersona,
     read_tracker: ReadTracker,
@@ -1008,14 +1005,20 @@ impl Agent {
         self.tool_schema_cache().clear();
     }
 
-    fn smol_applies_to_mode(&self, mode: AgentMode) -> bool {
-        self.smol_mode && matches!(mode, AgentMode::Coding)
+    /// The mode that shapes requests of `persona`.
+    fn work_mode_for(&self, persona: AgentMode) -> WorkMode {
+        let mode = self.work_modes.active();
+        if mode.is_compact() && persona != AgentMode::Coding {
+            WorkMode::Full
+        } else {
+            mode
+        }
     }
 
-    fn smol_applies_to_active_persona(&self) -> bool {
+    fn compact_applies_to_active_persona(&self) -> bool {
         self.active_persona
             .builtin()
-            .is_some_and(|mode| self.smol_applies_to_mode(mode))
+            .is_some_and(|mode| self.work_mode_for(mode).is_compact())
     }
 
     fn appends_project_state_history(&self) -> bool {
@@ -1024,7 +1027,13 @@ impl Agent {
     }
 
     fn system_context_for_mode(&self, mode: AgentMode) -> String {
-        if self.smol_applies_to_mode(mode)
+        let work_mode = self.work_mode_for(mode);
+        if work_mode == WorkMode::Tiny
+            && let Some(context) = self.project_context.as_ref()
+        {
+            return context.environment.clone();
+        }
+        if work_mode == WorkMode::Smol
             && let Some(context) = self.project_context.as_ref()
         {
             if self.appends_project_state_history() {
@@ -1038,7 +1047,7 @@ impl Agent {
                 ],
             );
         }
-        if self.pure_mode {
+        if self.is_pure() {
             return String::new();
         }
         if self.is_delegated_lane() {
@@ -1084,13 +1093,15 @@ impl Agent {
     }
 
     fn system_prompt_for_mode(&self, mode: AgentMode) -> Cow<'static, str> {
-        let prompt = if self.pure_mode {
+        let prompt = if self.is_pure() {
             pure_coding_system_prompt()
         } else if self.is_delegated_lane() {
             return Cow::Owned(
                 self.with_tool_inventory(delegated_system_prompt(), &self.tool_registry),
             );
-        } else if self.smol_applies_to_mode(mode) {
+        } else if self.work_mode_for(mode) == WorkMode::Tiny {
+            tiny_coding_system_prompt()
+        } else if self.work_mode_for(mode) == WorkMode::Smol {
             smol_coding_system_prompt()
         } else {
             let prompt = if mode == AgentMode::Planning
@@ -1138,77 +1149,25 @@ impl Agent {
         system_message_from_prompt_with_transition(&prompt, &context, from_name, to_name)
     }
 
-    fn refresh_effective_smol_profile(&mut self) -> bool {
-        // Pure mode is active: never let an internal path (model switch,
-        // budget change) re-enable smol behind pure's back. Explicit
-        // set_smol_preference calls still go through set_pure_mode(false)
-        // before reaching here.
-        if self.pure_mode {
-            return false;
-        }
-        let enabled = self.smol_preference.is_effective();
-        if self.smol_mode == enabled {
-            return false;
-        }
-        self.smol_mode = enabled;
-        // Pure and SMOL are mutually exclusive: turning smol on disables pure.
-        if enabled {
-            self.pure_mode = false;
-        }
-        if self.active_persona.builtin().is_some() {
-            self.tool_registry = self.registry_for_mode(self.mode);
-            self.set_system_context_message(self.system_message_for_mode(self.mode));
-            self.refresh_project_info_runtime();
-        }
-        self.clear_tool_schema_cache();
-        self.caches.last_prompt_estimate = None;
-        self.caches.last_sent_prompt_estimate = None;
-        true
-    }
-
-    pub(crate) fn set_smol_preference(&mut self, preference: crate::smol::SmolPreference) -> bool {
-        let preference_changed = self.smol_preference != preference;
-        self.smol_preference = preference;
-        // Explicit smol activation overrides pure: disable pure so that
-        // refresh_effective_smol_profile can activate smol below.
-        if self.pure_mode && self.smol_preference.is_effective() {
-            self.pure_mode = false;
-        }
-        self.refresh_effective_smol_profile() || preference_changed
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_smol_mode(&mut self, enabled: bool) -> bool {
-        self.set_smol_preference(if enabled {
-            crate::smol::SmolPreference::On
-        } else {
-            crate::smol::SmolPreference::Off
-        })
-    }
-
-    pub(crate) const fn smol_mode(&self) -> bool {
-        self.smol_mode
-    }
-
     pub(crate) const fn episode_eviction_count(&self) -> usize {
         self.episode_eviction_count
     }
 
-    pub(crate) const fn pure_mode(&self) -> bool {
-        self.pure_mode
+    pub(crate) const fn work_modes(&self) -> WorkModes {
+        self.work_modes
     }
 
-    pub(crate) fn set_pure_mode(&mut self, enabled: bool) -> bool {
-        if self.pure_mode == enabled {
+    fn is_pure(&self) -> bool {
+        self.work_modes.active() == WorkMode::Pure
+    }
+
+    /// Use `modes` from the next request on. Returns whether the active mode
+    /// changed.
+    pub(crate) fn set_work_modes(&mut self, modes: WorkModes) -> bool {
+        let changed = self.work_modes.active() != modes.active();
+        self.work_modes = modes;
+        if !changed {
             return false;
-        }
-        self.pure_mode = enabled;
-        // Pure and SMOL are mutually exclusive: turning pure on disables smol
-        // and overrides the smol preference so implicit reactivation paths
-        // (model switch, budget change) don't silently re-enable smol.
-        if enabled {
-            self.smol_mode = false;
-            self.smol_preference = crate::smol::SmolPreference::Off;
         }
         if self.active_persona.builtin().is_some() {
             self.tool_registry = self.registry_for_mode(self.mode);
@@ -1221,8 +1180,11 @@ impl Agent {
         true
     }
 
-    pub(crate) const fn smol_profile(&self) -> crate::smol::SmolProfile {
-        crate::smol::SmolProfile::resolve(self.smol_preference, self.budget.context_budget_tokens)
+    /// Switch this session, and what it returns to unless `mode` is Pure.
+    pub(crate) fn set_work_mode(&mut self, mode: WorkMode) -> bool {
+        let mut modes = self.work_modes;
+        modes.enter(mode);
+        self.set_work_modes(modes)
     }
 
     fn active_tool_schema(&self) -> ToolSchemaPayload {
@@ -1241,8 +1203,7 @@ impl Agent {
             && self.execution_lane.kind == ExecutionLaneKind::Parent
             // A cross-mode context preview uses the destination's built-in persona.
             && (mode != self.mode || self.active_persona.builtin() == Some(mode))
-            && !self.smol_mode
-            && !self.pure_mode
+            && self.work_modes.active() == WorkMode::Full
             && self.provider_fallback.is_none()
             && !crate::tool::repair_scope::active()
             && !self.hooks.has_configured_hooks()
@@ -1429,12 +1390,15 @@ impl Agent {
             .retain(|id, _| self.summary_sources.contains_key(id));
     }
 
-    fn refresh_execution_policy_snapshot(&mut self) -> bool {
-        let snapshot = policy_snapshot::ExecutionPolicySnapshot::from_runtime(
+    fn full_policy_snapshot(
+        &self,
+        interaction: Option<&crate::interaction::InteractionService>,
+    ) -> policy_snapshot::ExecutionPolicySnapshot {
+        policy_snapshot::ExecutionPolicySnapshot::from_runtime(
             &self.yolo_mode,
             &self.sandbox,
             self.workspace_trust,
-            self.interaction.as_deref().or(self.tool_prompts.as_deref()),
+            interaction,
             policy_snapshot::OpenFolders {
                 folders: &self.read_folders.list(),
                 changes: if self.mode == AgentMode::Coding
@@ -1445,7 +1409,24 @@ impl Agent {
                     policy_snapshot::FolderChanges::None
                 },
             },
-        );
+        )
+    }
+
+    fn refresh_execution_policy_snapshot(&mut self) -> bool {
+        // Without tools there is nothing the policy could apply to.
+        if self.is_pure() {
+            return false;
+        }
+        let interaction = self.interaction.as_deref().or(self.tool_prompts.as_deref());
+        let snapshot = if self.work_mode_for(self.mode) == WorkMode::Tiny {
+            policy_snapshot::ExecutionPolicySnapshot::brief(
+                &self.yolo_mode,
+                &self.sandbox,
+                interaction,
+            )
+        } else {
+            self.full_policy_snapshot(interaction)
+        };
         if self.advisories.last_execution_policy_snapshot.as_deref() == Some(snapshot.content()) {
             return false;
         }
@@ -1961,7 +1942,7 @@ impl Agent {
         let Some(context) = self.project_context.as_ref() else {
             return;
         };
-        let system_context = if self.pure_mode {
+        let system_context = if self.is_pure() {
             String::new()
         } else if self.appends_project_state_history() {
             context.cacheable_prefix()
@@ -2008,8 +1989,11 @@ impl Agent {
         if !self.appends_project_state_history() {
             return false;
         }
-        // Pure mode: no context, no advisories — nothing to append.
-        if self.pure_mode {
+        // Pure and Tiny carry no project state, so there is nothing to append.
+        if matches!(
+            self.work_mode_for(self.mode),
+            WorkMode::Pure | WorkMode::Tiny
+        ) {
             return false;
         }
         let Some(context) = self.project_context.as_ref() else {
@@ -2133,11 +2117,13 @@ impl Agent {
     }
 
     fn registry_for_mode(&self, mode: AgentMode) -> Arc<ToolRegistry> {
-        if self.pure_mode {
-            return self.registries.pure.clone();
+        match (mode, self.work_mode_for(mode)) {
+            (_, WorkMode::Pure) => return self.registries.pure.clone(),
+            (_, WorkMode::Tiny) => return self.registries.tiny.clone(),
+            (_, WorkMode::Smol) => return self.registries.smol.clone(),
+            (_, WorkMode::Full) => {}
         }
         match mode {
-            AgentMode::Coding if self.smol_mode => self.registries.smol.clone(),
             AgentMode::Coding => self.registries.coding.clone(),
             AgentMode::Planning => self.registries.planning.clone(),
             AgentMode::Review => self.registries.review.clone(),

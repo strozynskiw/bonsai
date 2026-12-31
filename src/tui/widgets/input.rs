@@ -786,13 +786,9 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
     }
 }
 fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState, policy_width: Option<usize>) {
-    if app.modes.smol_mode {
+    if let Some(marker) = view::work_mode_marker_span(app) {
         push_sep(left, " · ");
-        left.push(view::smol_marker_span());
-    }
-    if app.modes.pure_mode {
-        push_sep(left, " · ");
-        left.push(view::pure_marker_span());
+        left.push(marker);
     }
     if app.modes.serenity_mode {
         push_sep(left, " · ");

@@ -189,8 +189,8 @@ export class Api {
   }
 
   /** @param {{provider_id: string, model: string}|null} [selection] the server's default when omitted */
-  createSession(selection = null, autonomy = null) {
-    return this.#submit('/sessions', { ...(selection ?? {}), ...(autonomy == null ? {} : { autonomy }) });
+  createSession(selection = null, autonomy = null, work_mode = null) {
+    return this.#submit('/sessions', { ...(selection ?? {}), ...(autonomy == null ? {} : { autonomy }), ...(work_mode == null ? {} : { work_mode }) });
   }
 
   deleteHistory(sessions, project) {
@@ -426,6 +426,11 @@ export class Api {
   /** Reads how long completed chats are kept, or saves a new choice. */
   historyCleanup(delete_after = null) {
     return this.#call(delete_after ? 'POST' : 'GET', '/history/cleanup', delete_after ? { request_id: requestId(), delete_after } : undefined);
+  }
+
+  /** @param {number} id @param {string} work_mode */
+  setWorkMode(id, work_mode) {
+    return this.#call('POST', `/sessions/${id}/work-mode`, { request_id: requestId(), work_mode });
   }
 
   /** @param {string} level */

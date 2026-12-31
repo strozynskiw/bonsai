@@ -460,7 +460,7 @@ async fn read_files_stays_one_exchange_when_switching_to_smol_and_dropping_conte
     )
     .await;
     agent.set_mode(AgentMode::Coding);
-    assert!(agent.set_smol_mode(true));
+    assert!(agent.set_work_mode(crate::work_mode::WorkMode::Smol));
     let projection = agent.context_projection_for_controls(
         &agent.messages,
         &agent.message_ids,

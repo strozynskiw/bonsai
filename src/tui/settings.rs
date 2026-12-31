@@ -11,10 +11,10 @@
 
 use crate::tui::app::AppState;
 use crate::tui::event::{SettingId, SettingsRow};
+use crate::work_mode::WorkMode;
 
 const AUTONOMY_VALUES: &[&str] = &["ask", "conservative", "balanced", "auto-accept", "yolo"];
 const SELF_REVIEW_VALUES: &[&str] = &["auto", "off", "ask", "on"];
-const SMOL_VALUES: &[&str] = &["off", "on"];
 const TOGGLE_VALUES: &[&str] = &["off", "on"];
 const NETWORK_VALUES: &[&str] = crate::sandbox::NetworkMode::LABELS;
 const CREDENTIAL_VALUES: &[&str] = &["file", "keyring", "session"];
@@ -30,15 +30,12 @@ const BUDGET_SESSION_OUTPUT_VALUES: &[&str] = &["off", "256k", "512k", "1M", "2M
 const BUDGET_SESSION_TIME_VALUES: &[&str] = &["off", "30m", "60m", "120m", "240m"];
 const BUDGET_SESSION_COST_VALUES: &[&str] = &["off", "$1", "$5", "$10", "$25", "$50"];
 
-/// Build grouped settings rows from the app state and the live SMOL profile.
+/// Build grouped settings rows from the app state.
 /// Every name makes sense without its heading, because a long list scrolls.
-pub(crate) fn seed_settings_rows(
-    app: &AppState,
-    smol_profile: crate::smol::SmolProfile,
-) -> Vec<SettingsRow> {
+pub(crate) fn seed_settings_rows(app: &AppState) -> Vec<SettingsRow> {
     let mut rows = Vec::new();
 
-    append_model_settings(&mut rows, app, smol_profile);
+    append_model_settings(&mut rows, app);
     append_safety_settings(&mut rows, app);
     append_display_settings(&mut rows, app);
     append_run_limits(&mut rows, app);
@@ -47,11 +44,7 @@ pub(crate) fn seed_settings_rows(
     rows
 }
 
-fn append_model_settings(
-    rows: &mut Vec<SettingsRow>,
-    app: &AppState,
-    smol_profile: crate::smol::SmolProfile,
-) {
+fn append_model_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
     rows.push(SettingsRow::Header("Model"));
     rows.push(SettingsRow::Action {
         id: SettingId::Model,
@@ -59,16 +52,17 @@ fn append_model_settings(
         value: crate::tui::pickers::short_model_label(&app.model).to_string(),
     });
 
+    let mode = app.modes.work_modes.active();
     rows.push(SettingsRow::Choice {
-        id: SettingId::Smol,
-        key: "smol mode",
-        values: SMOL_VALUES,
-        current: index_of(SMOL_VALUES, smol_profile.preference.as_str()),
-        note: Some(format!(
-            "effective: {} · {} context",
-            smol_profile.effective_label(),
-            crate::util::format::format_tokens_k(smol_profile.context_window_tokens)
-        )),
+        id: SettingId::WorkMode,
+        key: "work mode",
+        values: WorkMode::NAMES,
+        current: index_of(WorkMode::NAMES, mode.as_str()),
+        note: Some(if mode.is_saved() {
+            mode.summary().to_string()
+        } else {
+            format!("{}, this session", mode.summary())
+        }),
     });
 
     rows.push(SettingsRow::Choice {
@@ -525,10 +519,6 @@ mod tests {
     use crate::tui::event::SettingId;
     use crate::tui::test_utils::app;
 
-    fn smol_profile(preference: crate::smol::SmolPreference) -> crate::smol::SmolProfile {
-        crate::smol::SmolProfile::resolve(preference, 128_000)
-    }
-
     fn choice_current(rows: &[SettingsRow], id: SettingId) -> Option<usize> {
         rows.iter().find_map(|row| match row {
             SettingsRow::Choice {
@@ -541,7 +531,7 @@ mod tests {
     #[test]
     fn seeds_all_sections_and_first_selectable_skips_header() {
         let app = app();
-        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        let rows = seed_settings_rows(&app);
         // The section headers group related rows.
         assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 6);
         // First selectable is the Model action, not the "Model" header.
@@ -551,9 +541,9 @@ mod tests {
 
     #[test]
     fn settings_sit_under_the_group_they_belong_to() {
-        let rows = seed_settings_rows(&app(), smol_profile(crate::smol::SmolPreference::Off));
+        let rows = seed_settings_rows(&app());
         for (setting, expected_group) in [
-            (SettingId::Smol, "Model"),
+            (SettingId::WorkMode, "Model"),
             (SettingId::SandboxNetwork, "Safety"),
             (SettingId::Theme, "Appearance"),
             (SettingId::SupportLog, "Chats"),
@@ -571,39 +561,45 @@ mod tests {
     }
 
     #[test]
-    fn autonomy_smol_and_serenity_track_state() {
+    fn autonomy_work_mode_and_serenity_track_state() {
         let mut app = app();
         app.modes.approval_level = crate::tool::ApprovalLevel::Yolo;
         app.modes.serenity_mode = true;
-        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::On));
+        app.modes.work_modes.enter(WorkMode::Smol);
+        let rows = seed_settings_rows(&app);
         assert_eq!(
             choice_current(&rows, SettingId::Autonomy),
             Some(AUTONOMY_VALUES.iter().position(|v| *v == "yolo").unwrap())
         );
-        assert_eq!(choice_current(&rows, SettingId::Smol), Some(1));
+        assert_eq!(choice_current(&rows, SettingId::WorkMode), Some(1));
         assert_eq!(choice_current(&rows, SettingId::Serenity), Some(1));
 
         app.modes.serenity_mode = false;
-        let rows_off = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
-        assert_eq!(choice_current(&rows_off, SettingId::Smol), Some(0));
+        app.modes.work_modes.leave(WorkMode::Smol);
+        let rows_off = seed_settings_rows(&app);
+        assert_eq!(choice_current(&rows_off, SettingId::WorkMode), Some(0));
         assert_eq!(choice_current(&rows_off, SettingId::Serenity), Some(0));
     }
 
     #[test]
-    fn smol_setting_shows_explicit_preference_and_effective_profile() {
-        let app = app();
-        let profile = crate::smol::SmolProfile::resolve(crate::smol::SmolPreference::Off, 8_192);
-        let rows = seed_settings_rows(&app, profile);
-        let row = rows
-            .iter()
-            .find(|row| row.id() == Some(SettingId::Smol))
-            .expect("SMOL setting");
-        assert_eq!(choice_current(&rows, SettingId::Smol), Some(0));
-        assert!(matches!(
-            row,
-            SettingsRow::Choice { note: Some(note), .. }
-                if note == "effective: off · 8.2k context"
-        ));
+    fn work_mode_row_says_what_a_mode_includes() {
+        let mut app = app();
+        for (mode, expected) in [
+            (WorkMode::Tiny, "4 tools and a few sentences"),
+            (WorkMode::Pure, "no tools, chat only, this session"),
+        ] {
+            app.modes.work_modes.enter(mode);
+            let rows = seed_settings_rows(&app);
+            let note = rows.iter().find_map(|row| match row {
+                SettingsRow::Choice {
+                    id: SettingId::WorkMode,
+                    note,
+                    ..
+                } => note.as_deref(),
+                _ => None,
+            });
+            assert_eq!(note, Some(expected));
+        }
     }
 
     #[test]
@@ -612,7 +608,7 @@ mod tests {
         // /settings while silently active — keep the two lists in lockstep.
         let mut app = app();
         app.run_budget = crate::run_budget::RunBudget::soft_alert_defaults();
-        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        let rows = seed_settings_rows(&app);
 
         assert_eq!(
             choice_current(&rows, SettingId::AlertSessionBilledTokens),
@@ -626,7 +622,7 @@ mod tests {
     #[test]
     fn budgets_are_off_by_default_and_track_selected_presets() {
         let mut app = app();
-        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        let rows = seed_settings_rows(&app);
         assert_eq!(choice_current(&rows, SettingId::BudgetTurns), Some(0));
         assert_eq!(choice_current(&rows, SettingId::BudgetRunTime), Some(0));
         assert_eq!(
@@ -652,7 +648,7 @@ mod tests {
             max_session_cost_micros: Some(10_000_000),
             ..crate::run_budget::RunBudget::default()
         };
-        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        let rows = seed_settings_rows(&app);
         assert_eq!(choice_current(&rows, SettingId::BudgetTurns), Some(2));
         assert_eq!(choice_current(&rows, SettingId::BudgetRunTime), Some(2));
         assert_eq!(
@@ -677,14 +673,14 @@ mod tests {
     fn parallel_agents_default_to_the_runner_ceiling_and_reject_invalid_widths() {
         let mut app = app();
         let id = SettingId::BudgetParallelSubagents;
-        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        let rows = seed_settings_rows(&app);
         assert_eq!(choice_current(&rows, id), Some(4));
         for label in ["0", "6", "off"] {
             assert!(update_run_budget(app.run_budget, id, label).is_none());
         }
         app.run_budget = update_run_budget(app.run_budget, id, "2").unwrap();
         assert_eq!(app.run_budget.max_parallel_subagents, Some(2));
-        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        let rows = seed_settings_rows(&app);
         assert_eq!(choice_current(&rows, id), Some(1));
     }
 

@@ -30,6 +30,8 @@
     "review_fixes": {"request_id":"review-2","comments":[{"intent":"fix","path":"calc.py","range":"2","text":"Simplify return","code":"    result = a + b"},{"intent":"ask","path":"test.py","range":"","text":"What is covered?","code":""}]},
     "image_message": {"request_id":"image-request","text":"Inspect this","images":[{"name":"screen.png","mime_type":"image/png","data_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQcDT6DwACywGb1LvSSQAAAABJRU5ErkJggg=="}]},
     "retry_message": {"request_id":"retry-request","text":"Continue the previous request from completed work.","retry":{"after_run_id":"run-1"}},
+    "create_with_work_mode": {"request_id":"create-tiny","work_mode":"tiny"},
+    "work_mode": {"request_id":"mode-1","work_mode":"smol"},
     "create_with_autonomy": {"request_id":"create-agent","autonomy":"ask"},
     "bounded_message": {"request_id":"start-agent","text":"Work on the task","max_autonomy":"ask"},
     "queue_start": {"request_id":"queue-agent","text":"Draft the parser plan","goal":true,"mode":"planning","isolation":"worktree","max_autonomy":"ask"},

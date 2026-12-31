@@ -682,6 +682,8 @@ struct CreateSession {
     #[serde(default)]
     context_size: Option<u32>,
     autonomy: Option<String>,
+    /// `full`, `smol`, `tiny` or `pure`; omitted, the saved work mode.
+    work_mode: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -697,6 +699,18 @@ struct ModelMutation {
     /// Remembered for this model: tokens, or 0 for automatic.
     #[serde(default)]
     context_size: Option<u32>,
+}
+/// `POST /sessions/{id}/work-mode`: how much goes out with each request.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkModeChange {
+    request_id: String,
+    work_mode: String,
+}
+fn work_mode(value: &str) -> Result<crate::work_mode::WorkMode> {
+    crate::work_mode::WorkMode::parse(value)
+        .filter(|mode| mode.as_str() == value)
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_work_mode"))
 }
 /// `POST /sessions/{id}/mode`: the coding agent or the read-only plan agent.
 #[derive(Deserialize)]
@@ -2074,6 +2088,15 @@ mod contract_tests {
         let create: CreateSession =
             serde_json::from_value(fixture["requests"]["create_with_autonomy"].clone()).unwrap();
         assert_eq!(create.autonomy.as_deref(), Some("ask"));
+        let create: CreateSession =
+            serde_json::from_value(fixture["requests"]["create_with_work_mode"].clone()).unwrap();
+        assert_eq!(create.work_mode.as_deref(), Some("tiny"));
+        let change: WorkModeChange =
+            serde_json::from_value(fixture["requests"]["work_mode"].clone()).unwrap();
+        assert_eq!(
+            work_mode(&change.work_mode).ok(),
+            Some(crate::work_mode::WorkMode::Smol)
+        );
         let bound: Message =
             serde_json::from_value(fixture["requests"]["bounded_message"].clone()).unwrap();
         assert_eq!(bound.max_autonomy.as_deref(), Some("ask"));

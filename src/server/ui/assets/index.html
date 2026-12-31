@@ -21,6 +21,7 @@
         <button id="fork-open" type="button" aria-haspopup="dialog">Fork…</button>
         <button id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
         <button id="fork-parent" type="button" hidden></button>
+        <div id="work-mode-row" role="group" aria-label="Work mode" hidden></div>
         <div class="chat-shortcuts">
           <button type="button" id="chat-search">Find in chat</button>
           <button type="button" id="chat-commands">Command palette</button>
@@ -33,6 +34,7 @@
         <button id="chat-delete" type="button" aria-haspopup="dialog">Delete…</button>
       </div>
     </div>
+    <button class="work-mode" id="work-mode" type="button" hidden></button>
     <span class="meta mono" id="session-detail"></span>
     <a class="meta mono" id="pull-request" target="_blank" rel="noopener" hidden></a>
     <div class="run-summary" id="run-summary" hidden><span id="run-state"></span><span id="run-progress"></span></div>

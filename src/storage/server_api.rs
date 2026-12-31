@@ -42,6 +42,7 @@ pub(crate) struct ApiSessionSummary {
     /// The latest attempt failed to save a result, superseding any saved report.
     pub unsaved_result: bool,
     pub approval_level: Option<crate::tool::ApprovalLevel>,
+    pub work_mode: Option<crate::work_mode::WorkMode>,
 }
 
 /// Counts only; listing sessions never loads todo contents or transcripts.
@@ -128,6 +129,40 @@ impl Storage {
             .execute(&self.pool)
             .await
             .with_context(|| format!("Failed to save autonomy for session #{id}"))?;
+        anyhow::ensure!(result.rows_affected() == 1, "Missing session #{id}");
+        Ok(())
+    }
+
+    /// The work mode chosen for a browser chat, or `None` to follow the saved one.
+    ///
+    /// # Errors
+    /// Fails for a missing session or storage failure.
+    pub(crate) async fn session_work_mode(
+        &self,
+        id: SessionId,
+    ) -> Result<Option<crate::work_mode::WorkMode>> {
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT server_work_mode FROM sessions WHERE id = ?")
+                .bind(id.as_i64())
+                .fetch_one(&self.pool)
+                .await
+                .with_context(|| format!("Failed to read the work mode of session #{id}"))?;
+        Ok(value.as_deref().and_then(crate::work_mode::WorkMode::parse))
+    }
+
+    /// # Errors
+    /// Fails for a missing session or storage failure.
+    pub(crate) async fn set_session_work_mode(
+        &self,
+        id: SessionId,
+        mode: crate::work_mode::WorkMode,
+    ) -> Result<()> {
+        let result = sqlx::query("UPDATE sessions SET server_work_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id.as_i64())
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("Failed to save the work mode of session #{id}"))?;
         anyhow::ensure!(result.rows_affected() == 1, "Missing session #{id}");
         Ok(())
     }
@@ -305,6 +340,7 @@ impl Storage {
              )
              SELECT sessions.id, sessions.summary, forks.parent_id AS forked_from, sessions.updated_at_ms, sessions.cost_micros,
                     sessions.provider_id, sessions.model, sessions.reasoning_json, sessions.server_approval_level,
+                    sessions.server_work_mode,
                     sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
                     sessions.busy,
                     -- Each heartbeat moves the open timer forward, so the run's
@@ -408,6 +444,10 @@ impl Storage {
                         .with_context(|| format!("Invalid stored session autonomy: {value}"))
                 })
                 .transpose()?,
+            work_mode: row
+                .try_get::<Option<String>, _>("server_work_mode")?
+                .as_deref()
+                .and_then(crate::work_mode::WorkMode::parse),
         };
         Ok((row.try_get("id")?, summary))
     }

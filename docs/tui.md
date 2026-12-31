@@ -41,7 +41,7 @@ charging — `⏱ 12m 4s · compute 9m 12s · wait 2m 51s`; see
 
 The **status line** (under the composer) shows: a state dot (spinner while
 busy), active agent, model — then only deviations from defaults: reasoning,
-`smol`, `serenity`, the autonomy marker (amber rising to red at `yolo`), and
+`smol`, `tiny` or `pure`, `serenity`, the autonomy marker (amber rising to red at `yolo`), and
 the sandbox posture. Attachment chips, queued-message hints, and waiting
 peers appear on the same line. The terminal title mirrors state:
 `[!] bonsai · <title>` when a modal needs attention, a spinner while busy and

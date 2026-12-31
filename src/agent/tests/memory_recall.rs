@@ -198,7 +198,7 @@ async fn smol_mode_and_missing_service_skip_recall() {
     let (_home, _project, _db, memory) = memory_with_fact().await;
 
     let mut smol_agent = agent_with_memory(memory);
-    smol_agent.set_smol_mode(true);
+    smol_agent.set_work_mode(crate::work_mode::WorkMode::Smol);
     let before = smol_agent.context_messages().len();
     smol_agent.inject_recalled_memory("partial commits").await;
     assert_eq!(smol_agent.context_messages().len(), before);

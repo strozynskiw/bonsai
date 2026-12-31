@@ -62,6 +62,7 @@ impl Change {
             }
             "motion" => !self.project && self.value.is_boolean(),
             "mode" => reset || matches!(v, "code" | "plan"),
+            "work_mode" => reset || matches!(v, "full" | "smol" | "tiny" | "pure"),
             "isolation" => reset || matches!(v, "auto" | "worktree" | "checkout"),
             "autonomy" => reset || matches!(v, "ask" | "conservative" | "balanced" | "auto-accept"),
             "goal" => reset || self.value.is_boolean(),
@@ -195,6 +196,11 @@ mod tests {
         assert_eq!(other.app["mode"], "plan");
         assert!(other.project.is_empty());
         assert!(set(true, "autonomy", json!("yolo")).is_err());
+        assert_eq!(
+            set(false, "work_mode", json!("tiny"))?.app["work_mode"],
+            "tiny"
+        );
+        assert!(set(false, "work_mode", json!("huge")).is_err());
         assert!(set(true, "theme", json!("dark")).is_err());
         assert!(set(false, "model", json!({"api_key":"bad"})).is_err());
         let model = json!({"provider_id":"p","model":"m","reasoning":"high"});

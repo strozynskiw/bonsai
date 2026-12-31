@@ -3306,6 +3306,91 @@ async fn export_downloads_the_transcript_for_a_reader() {
 }
 
 #[tokio::test]
+async fn a_chat_has_its_own_work_mode_and_says_which() {
+    let h = HttpFixture::new().await;
+    let storage = &h.f.db.storage;
+    storage
+        .set_work_mode(crate::work_mode::WorkMode::Smol)
+        .await
+        .unwrap();
+    async fn shown(h: &HttpFixture, id: i64) -> Value {
+        let list: Value = h
+            .get("/sessions")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()["work_mode"]
+            .clone()
+    }
+    let id = h.f.id.as_i64();
+    // The saved mode applies until the chat has one of its own.
+    assert_eq!(shown(&h, id).await, "smol");
+    h.resume().await;
+    storage
+        .set_work_mode(crate::work_mode::WorkMode::Full)
+        .await
+        .unwrap();
+    assert_eq!(shown(&h, id).await, "smol", "a loaded chat keeps its mode");
+
+    let path = format!("/sessions/{id}/work-mode");
+    let changed: Value = h
+        .post(&path, json!({"request_id":"w-1","work_mode":"tiny"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(changed, json!({"session_id":id,"work_mode":"tiny"}));
+    assert_eq!(shown(&h, id).await, "tiny");
+    assert_eq!(
+        storage.work_mode().await.unwrap(),
+        crate::work_mode::WorkMode::Full,
+        "the saved mode belongs to the terminal"
+    );
+    for wrong in ["Tiny", "auto", ""] {
+        let refused = h
+            .post(&path, json!({"request_id":"w-2","work_mode":wrong}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{wrong}");
+    }
+    let reader = h.token(&["read"], vec![id], 3600).await;
+    let denied = h
+        .client
+        .post(format!("{}{path}", h.url))
+        .bearer_auth(reader)
+        .json(&json!({"request_id":"w-3","work_mode":"pure"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    let created: Value = h
+        .post("/sessions", json!({"request_id":"w-4","work_mode":"pure"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&h, created["session_id"].as_i64().unwrap()).await,
+        "pure"
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
     let h = HttpFixture::new().await;
     let mode = format!("/sessions/{}/mode", h.f.id);

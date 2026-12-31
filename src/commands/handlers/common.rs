@@ -26,7 +26,7 @@ use crate::commands::self_review::{
     SelfReviewCommandRequest, parse_self_review_command, self_review_set_message,
     self_review_status_message,
 };
-use crate::commands::smol::{parse_smol_command, smol_set_message, smol_status_message};
+use crate::commands::work_mode::parse_work_mode_command;
 use crate::commands::yolo::{YoloCommandRequest, parse_yolo_command};
 use crate::memory::entry::{MemoryEntryType, MemoryTier};
 use crate::model_catalog::ModelCatalog;

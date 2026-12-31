@@ -165,7 +165,7 @@ impl Agent {
 
     fn build(mut builder: AgentBuilder) -> Result<Self> {
         let budget = Self::session_budget_from(&builder);
-        let smol_preference = builder.smol_preference;
+        let work_modes = builder.work_modes;
         let review_registry = Self::review_registry_from(&builder.planning_registry);
         let read_only_registry = Self::read_only_registry_from(&builder.coding_registry);
         let smol_registry = builder.smol_registry.take().unwrap_or_else(|| {
@@ -206,7 +206,7 @@ impl Agent {
         );
         agent.messages.push(agent.active_system_message());
         agent.rebuild_project_system_context();
-        agent.set_smol_preference(smol_preference);
+        agent.set_work_modes(work_modes);
         agent.refresh_project_info_runtime();
         Ok(agent)
     }
@@ -264,6 +264,7 @@ impl Agent {
             registries: ToolRegistrySet {
                 coding: builder.coding_registry,
                 planning: builder.planning_registry,
+                tiny: Arc::new(smol_registry.tiny()),
                 smol: smol_registry,
                 review: review_registry,
                 pure: Arc::new(ToolRegistry::new()),
@@ -276,9 +277,7 @@ impl Agent {
             peer_bus: None,
             pending_peer_delivery_receipts: BTreeMap::new(),
             mode,
-            smol_preference: crate::smol::SmolPreference::Off,
-            smol_mode: false,
-            pure_mode: false,
+            work_modes: Default::default(),
             active_persona: ActivePersona::Builtin(mode),
             read_tracker: builder.read_tracker,
             lsp_hub: builder.lsp_hub,
@@ -378,7 +377,7 @@ pub(crate) struct AgentBuilder {
     pub(super) execution_lane: ExecutionLane,
     pub(super) context_budget_tokens: usize,
     pub(super) context_gc_trigger_percent: usize,
-    pub(super) smol_preference: crate::smol::SmolPreference,
+    pub(super) work_modes: crate::work_mode::WorkModes,
     /// Off in eval harnesses so scripted mock bash calls stay foreground and
     /// deterministic (a mock cannot wait on a dynamically-assigned task id).
     pub(super) auto_background_verification: bool,
@@ -446,7 +445,7 @@ impl AgentBuilder {
             execution_lane: ExecutionLane::default(),
             context_budget_tokens: DEFAULT_CONTEXT_WINDOW_TOKENS as usize,
             context_gc_trigger_percent: configured_context_gc_trigger_percent(),
-            smol_preference: crate::smol::SmolPreference::Off,
+            work_modes: Default::default(),
             auto_background_verification: true,
             max_generation_duration: None,
             max_streamed_chars: None,
@@ -534,8 +533,8 @@ impl AgentBuilder {
         self
     }
 
-    pub(crate) fn smol_preference(mut self, smol_preference: crate::smol::SmolPreference) -> Self {
-        self.smol_preference = smol_preference;
+    pub(crate) fn work_modes(mut self, work_modes: crate::work_mode::WorkModes) -> Self {
+        self.work_modes = work_modes;
         self
     }
 

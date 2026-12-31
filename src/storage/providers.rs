@@ -150,22 +150,28 @@ impl Storage {
             .await
     }
 
-    /// Global SMOL preference. Missing, invalid, and legacy `auto` values are
-    /// off so the reduced profile is entered only after an explicit user choice.
-    pub(crate) async fn smol_preference(&self) -> Result<crate::smol::SmolPreference> {
+    /// The mode new sessions start in. A missing or unknown value means Full,
+    /// so a reduced mode is only entered after an explicit choice.
+    pub(crate) async fn work_mode(&self) -> Result<crate::work_mode::WorkMode> {
         Ok(self
             .preference("smol")
             .await?
             .as_deref()
-            .and_then(crate::smol::SmolPreference::parse)
+            .and_then(crate::work_mode::WorkMode::from_stored)
             .unwrap_or_default())
     }
 
-    pub(crate) async fn set_smol_preference(
-        &self,
-        preference: crate::smol::SmolPreference,
-    ) -> Result<()> {
-        self.set_preference("smol", preference.as_str()).await
+    /// The mode a new session starts in: the environment's choice for this
+    /// process, or the saved one.
+    pub(crate) async fn starting_work_mode(&self) -> Result<crate::work_mode::WorkMode> {
+        match crate::work_mode::WorkMode::from_env()? {
+            Some(mode) => Ok(mode),
+            None => self.work_mode().await,
+        }
+    }
+
+    pub(crate) async fn set_work_mode(&self, mode: crate::work_mode::WorkMode) -> Result<()> {
+        self.set_preference("smol", mode.stored()).await
     }
 
     /// Record `current` as the newest release whose notes were shown and return

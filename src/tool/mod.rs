@@ -54,6 +54,7 @@ pub(crate) mod start_new_plan;
 pub(crate) mod symbol_search;
 pub(crate) mod tasks;
 pub(crate) mod terminal;
+pub(crate) mod tiny;
 pub(crate) mod todo_write;
 mod verification_scheduler;
 pub(crate) mod waits;
@@ -1513,6 +1514,8 @@ pub struct ToolRegistry {
     /// `register` invalidates it.
     openai_tools: OnceLock<Vec<ChatCompletionTool>>,
     batch_help: discovery::DiscoveryMode,
+    /// Advertise the short definitions of the tiny mode.
+    short_help: bool,
     id: u64,
     version: u64,
     authorization_ledger: AuthorizationLedger,
@@ -1542,6 +1545,7 @@ impl ToolRegistry {
             order: Vec::new(),
             openai_tools: OnceLock::new(),
             batch_help: discovery::DiscoveryMode::Standard,
+            short_help: false,
             id: NEXT_TOOL_REGISTRY_ID.fetch_add(1, Ordering::Relaxed),
             version: 0,
             authorization_ledger: AuthorizationLedger::disabled(),
@@ -1578,6 +1582,16 @@ impl ToolRegistry {
         {
             registry.batch_help = self.batch_help;
         }
+        registry.short_help = self.short_help;
+        registry
+    }
+
+    /// The tiny mode's view of this registry: the same four tools, described
+    /// in a few words, and nothing to discover.
+    pub(crate) fn tiny(&self) -> Self {
+        let mut registry = self.filtered(|name| tiny::TOOLS.contains(&name));
+        registry.deferred = None;
+        registry.short_help = true;
         registry
     }
 
@@ -1649,6 +1663,7 @@ impl ToolRegistry {
             tool.name()
         );
         let mut projected = Self::new();
+        projected.short_help = self.short_help;
         projected.set_authorization_ledger(self.authorization_ledger.clone());
         for name in &self.order {
             if let Some(existing) = self.tools.get(name) {
@@ -1668,6 +1683,7 @@ impl ToolRegistry {
         }
 
         let mut projected = Self::new();
+        projected.short_help = self.short_help;
         projected.set_authorization_ledger(self.authorization_ledger.clone());
         for name in &self.order {
             if name == excluded_name {
@@ -1704,6 +1720,7 @@ impl ToolRegistry {
             return self.clone();
         }
         let mut projected = Self::new();
+        projected.short_help = self.short_help;
         projected.set_authorization_ledger(self.authorization_ledger.clone());
         for name in &self.order {
             if let Some(tool) = replacements.get(name).or_else(|| self.tools.get(name)) {
@@ -1769,13 +1786,19 @@ impl ToolRegistry {
         self.names()
             .filter_map(|name| self.get(&name))
             .map(|tool| {
-                let mut parameters = tool.parameters_schema();
-                let description = if let Some(summary) = self.batch_help.file_help(tool.as_ref())
-                {
-                    discovery::apply_writer_help(tool.as_ref(), &mut parameters);
-                    summary
+                let short = self
+                    .short_help
+                    .then(|| tiny::shorten(tool.as_ref()))
+                    .flatten();
+                let (description, parameters) = if let Some(short) = short {
+                    short
                 } else {
-                    tool.description()
+                    let mut parameters = tool.parameters_schema();
+                    let summary = self.batch_help.file_help(tool.as_ref());
+                    if summary.is_some() {
+                        discovery::apply_writer_help(tool.as_ref(), &mut parameters);
+                    }
+                    (summary.unwrap_or(tool.description()), parameters)
                 };
                 let function = FunctionObjectArgs::default()
                     .name(tool.name())

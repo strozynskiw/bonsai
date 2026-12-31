@@ -301,7 +301,7 @@ async fn pure_12k_window_keeps_pressure_thresholds_above_half() {
     .context_budget_tokens(12_000)
     .build()
     .unwrap();
-    agent.set_pure_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Pure);
 
     assert_eq!(agent.output_reserve_tokens(), 3_000);
     assert_eq!(agent.default_compaction_target_tokens(), 6_000);
@@ -2275,7 +2275,7 @@ async fn pure_12k_window_does_not_compact_before_half() {
     .context_budget_tokens(12_000)
     .build()
     .unwrap();
-    agent.set_pure_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Pure);
     agent.set_prompt_estimator(PromptEstimator::for_tests(
         "test",
         TokenCounterKind::Heuristic,

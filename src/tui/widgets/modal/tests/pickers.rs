@@ -2,10 +2,6 @@ use super::*;
 use crate::tui::event::{ModeAxisId, ModeRow, SettingId, SettingsRow};
 use crate::tui::widgets::modal::picker_common::{visible_picker_rows, visible_weighted_rows};
 
-fn smol_off() -> crate::smol::SmolProfile {
-    crate::smol::SmolProfile::resolve(crate::smol::SmolPreference::Off, 128_000)
-}
-
 #[test]
 fn model_picker_visible_rows_keep_cursor_in_view() {
     // The cursor is centred in the viewport, so early rows keep it near the
@@ -1451,7 +1447,7 @@ fn settings_medium_table_collapses_options_but_keeps_notes() {
 #[test]
 fn settings_narrow_table_prioritizes_key_and_selected_value() {
     let app = crate::tui::test_utils::app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let area = Rect::new(0, 0, 38, 30);
     let buffer = render_settings_to_buffer(area, &rows, 1);
     let text = buffer_text(&buffer);
@@ -1499,7 +1495,7 @@ fn settings_two_pane_breakpoint_is_measured_and_monotonic() {
 
 fn expanded_settings_rows() -> Vec<SettingsRow> {
     let app = crate::tui::test_utils::app();
-    let mut rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let mut rows = crate::tui::settings::seed_settings_rows(&app);
     for row in &mut rows {
         if let SettingsRow::Section { expanded, .. } = row {
             *expanded = true;
@@ -1511,7 +1507,7 @@ fn expanded_settings_rows() -> Vec<SettingsRow> {
 #[test]
 fn settings_hides_budget_and_alert_controls_under_closed_headers() {
     let app = crate::tui::test_utils::app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let text = buffer_text(&render_settings_to_buffer(
         Rect::new(0, 0, 90, 30),
         &rows,
@@ -1570,7 +1566,7 @@ fn network_display_is_legible_in_narrow_settings_mode_and_sandbox() {
     app.sandbox = Some(sandbox);
     app.modes.self_review_mode = crate::self_review::SelfReviewMode::Auto;
     let area = Rect::new(0, 0, 40, 14);
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let review = rows
         .iter()
         .position(|row| {
@@ -1620,7 +1616,7 @@ fn network_display_is_legible_in_narrow_settings_mode_and_sandbox() {
 #[test]
 fn settings_keep_every_heading_and_name_at_80x24() {
     let app = crate::tui::test_utils::app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = crate::tui::settings::seed_settings_rows(&app);
     let review = rows
         .iter()
         .position(|row| {

@@ -538,7 +538,8 @@ variables are listed in [Providers](providers.md#built-in-connections).
 | `BONSAI_PROVIDER` | Provider for a new headless run |
 | `BONSAI_AUTONOMY` | Startup autonomy level |
 | `BONSAI_SELF_REVIEW` | `auto\|on\|ask\|off` startup self-review mode |
-| `BONSAI_SMOL` | `on\|off` overrides the saved `/smol` preference for this process |
+| `BONSAI_MODE` | `full\|smol\|tiny\|pure` sets the [work mode](context.md#work-modes) for this process |
+| `BONSAI_SMOL` | `on\|off`, the older form of `BONSAI_MODE`, which wins when both are set |
 | `BONSAI_EPISODES` | `0/false/off/no/disabled` disables task episodes |
 | `BONSAI_SANDBOX`, `BONSAI_SANDBOX_NETWORK`, `BONSAI_SANDBOX_WRITABLE_ROOTS` | [Sandbox](sandbox.md) posture |
 | `BONSAI_MAX_GENERATION_SECONDS`, `BONSAI_MAX_STREAMED_CHARS` | Per-attempt generation caps |
@@ -557,7 +558,7 @@ variables are listed in [Providers](providers.md#built-in-connections).
 ## `/settings`
 
 `/settings` covers the main runtime preferences without file editing: model
-(model, smol mode, where keys are stored), safety (autonomy, self-review,
+(model, work mode, where keys are stored), safety (autonomy, self-review,
 command sandbox, sandbox network), appearance (serenity, theme), chats (vim
 mode, deleting old chats, support log), per-run budgets (max turns, run time, generation, output,
 tool time, parallel agents), session budgets (tokens, turns, output, compute,

@@ -54,56 +54,16 @@ pub(in crate::commands) fn self_review<'a>(context: SharedCommandContext<'a>) ->
     })
 }
 
-pub(in crate::commands) fn pure<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
+pub(in crate::commands) fn work_mode<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
     Box::pin(async move {
         let SharedCommandContext { input, agent, .. } = context;
         let mut outcome = CommandOutcome::default();
-        match parse_pure_command(input) {
-            Ok(request) => {
-                let target = match request {
-                    PureCommandRequest::Toggle => {
-                        if agent.pure_mode() {
-                            PureTarget::Off
-                        } else {
-                            PureTarget::On
-                        }
-                    }
-                    PureCommandRequest::Set(target) => target,
-                    PureCommandRequest::Status => {
-                        outcome
-                            .messages
-                            .push(status(pure_status_message(agent.pure_mode())));
-                        return Ok(outcome);
-                    }
-                };
-                if agent.set_pure_mode(matches!(target, PureTarget::On)) {
-                    outcome.messages.push(status(pure_set_message(target)));
-                }
+        match parse_work_mode_command(input) {
+            Ok(command) => {
+                let modes = command.apply(agent.work_modes());
+                agent.set_work_modes(modes);
+                outcome.messages.push(status(command.message(modes)));
             }
-            Err(message) => outcome.messages.push(error(message)),
-        }
-        Ok(outcome)
-    })
-}
-
-pub(in crate::commands) fn smol<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
-    Box::pin(async move {
-        let SharedCommandContext { input, agent, .. } = context;
-        let mut outcome = CommandOutcome::default();
-        match parse_smol_command(input) {
-            Ok(request) => match request.target_preference(agent.smol_profile()) {
-                Some(preference) => {
-                    agent.set_smol_preference(preference);
-                    outcome
-                        .messages
-                        .push(status(smol_set_message(agent.smol_profile())));
-                }
-                None => {
-                    outcome
-                        .messages
-                        .push(status(smol_status_message(agent.smol_profile())));
-                }
-            },
             Err(message) => outcome.messages.push(error(message)),
         }
         Ok(outcome)

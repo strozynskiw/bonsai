@@ -282,7 +282,7 @@ async fn smol_drops_the_mcp_surface_the_other_personas_keep() {
     // ...SMOL does not. Its schema budget is the whole point: a host with a few
     // MCP servers configured would otherwise spend more tokens on MCP tool
     // definitions than on the seven tools the profile actually keeps.
-    agent.set_smol_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Smol);
     let schema = agent.active_tool_schema();
     let names = schema.names();
     assert!(names.iter().any(|name| name == "bash"), "{names:?}");
@@ -405,7 +405,7 @@ async fn pure_builtin_persona_has_empty_tool_registry() {
     agent.set_persona(ActivePersona::Builtin(super::AgentMode::Planning));
     // Use the setter so mutual exclusion with smol and registry/system
     // message rebuild are exercised.
-    agent.set_pure_mode(true);
+    agent.set_work_mode(crate::work_mode::WorkMode::Pure);
     agent.set_persona(ActivePersona::Builtin(super::AgentMode::Coding));
 
     // Pure persona should have zero tools.
@@ -426,83 +426,25 @@ async fn pure_builtin_persona_has_empty_tool_registry() {
 }
 
 #[tokio::test]
-async fn pure_mode_survives_context_budget_change() {
+async fn a_context_size_change_keeps_the_chosen_mode() {
     let fixture = TestFixture::new();
-    let coding_registry = registry_with(&["read", "write", "bash"]);
-    let planning_registry = registry_with(&["plan_add_task", "read"]);
-
     let mut agent = Agent::builder(
         MockProvider::empty(),
-        coding_registry,
-        planning_registry,
+        registry_with(&["read", "write", "bash"]),
+        registry_with(&["plan_add_task", "read"]),
         fixture.read_tracker.clone(),
         fixture.project_root.clone(),
     )
     .build()
     .unwrap();
 
-    // Give smol a reason to activate.
-    agent.set_smol_mode(true);
-    assert!(agent.smol_mode(), "smol should be on before pure");
-
-    // Enable pure — should disable smol.
-    agent.set_pure_mode(true);
-    assert!(agent.pure_mode(), "pure should be on");
-    assert!(!agent.smol_mode(), "pure should disable smol");
-
-    // Simulate a model switch: set_context_budget_tokens calls
-    // refresh_effective_smol_profile internally. set_pure_mode(true)
-    // overrides smol_preference to Off, so the budget change must not
-    // re-enable smol.
-    agent.set_context_budget_tokens(100_000);
-    assert!(
-        agent.pure_mode(),
-        "pure mode should survive a budget change"
-    );
-    assert!(
-        !agent.smol_mode(),
-        "smol must not re-enable behind pure's back"
-    );
-
-    // Explicit smol activation should still override pure.
-    agent.set_smol_mode(true);
-    assert!(agent.smol_mode(), "explicit smol activation should work");
-    assert!(!agent.pure_mode(), "explicit smol should disable pure");
-}
-
-#[tokio::test]
-async fn pure_mode_blocks_internal_smol_reactivation() {
-    let fixture = TestFixture::new();
-    let coding_registry = registry_with(&["read", "write", "bash"]);
-    let planning_registry = registry_with(&["plan_add_task", "read"]);
-
-    let mut agent = Agent::builder(
-        MockProvider::empty(),
-        coding_registry,
-        planning_registry,
-        fixture.read_tracker.clone(),
-        fixture.project_root.clone(),
-    )
-    .build()
-    .unwrap();
-
-    // Enable smol first.
-    agent.set_smol_mode(true);
-    assert!(agent.smol_mode());
-
-    // Enable pure — must disable smol and set smol_preference to Off.
-    agent.set_pure_mode(true);
-    assert!(agent.pure_mode());
-    assert!(!agent.smol_mode());
-
-    // Internal budget change must NOT re-enable smol behind pure's back.
-    // refresh_effective_smol_profile sees pure_mode==true and returns false.
-    agent.set_context_budget_tokens(10_000);
-    assert!(agent.pure_mode(), "pure must survive budget change");
-    assert!(!agent.smol_mode(), "smol must stay off");
-
-    // Explicit smol activation overrides pure.
-    agent.set_smol_mode(true);
-    assert!(agent.smol_mode(), "explicit smol must activate");
-    assert!(!agent.pure_mode(), "explicit smol must disable pure");
+    for mode in crate::work_mode::WorkMode::ALL {
+        agent.set_work_mode(mode);
+        for tokens in [8_192, 100_000] {
+            agent.set_context_budget_tokens(tokens);
+            assert_eq!(agent.work_modes().active(), mode);
+        }
+    }
+    // Pure came last and lasts for this session only.
+    assert_eq!(agent.work_modes().saved(), crate::work_mode::WorkMode::Tiny);
 }

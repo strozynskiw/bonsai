@@ -1608,7 +1608,7 @@ async fn goal_context_preserves_the_full_objective_in_smol() {
     for i in 0..80 {
         agent.push_user_message_raw(&format!("Observation {i}"));
     }
-    assert!(agent.set_smol_mode(true));
+    assert!(agent.set_work_mode(crate::work_mode::WorkMode::Smol));
     let notes = goal_instructions(&agent.outgoing_messages_for(&agent.messages));
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains(&objective));

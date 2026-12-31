@@ -36,6 +36,7 @@ Flags (both `--flag value` and `--flag=value` forms):
 | `-c`, `--continue [id]` | resume the latest (or a specific) session |
 | `--output-format text\|json\|stream-json` | default `text` |
 | `--model <id>`, `--effort <level>` | one-run model/effort override, saved defaults untouched |
+| `--mode full\|smol\|tiny\|pure` | one-run [work mode](context.md#work-modes): how much prompt and how many tools go out with each request |
 | `--autonomy <level>` / `--yolo` | raise autonomy (default `ask`; `BONSAI_AUTONOMY` also works) |
 | `--max-turns <n>` | cap agent tool-call iterations |
 | `--unlimited-turns` | disable the per-run iteration ceiling; conflicts with `--max-turns` |

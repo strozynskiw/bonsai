@@ -1,4 +1,5 @@
 // Selected session, live events, transcript and composer.
+import { createWorkMode } from './work-mode.js';
 import { ApiError, requestId } from './api.js';
 import { ApprovalDeck } from './approvals.js';
 import { TranscriptImages, openOutput, renderImageDrafts } from './attachments.js';
@@ -198,6 +199,9 @@ export function createConsole({
     confirm: confirmInPage, refresh: () => refreshSessions().catch(() => {}), hint: flashHint,
   });
 
+  const workMode = createWorkMode({
+    $, state, refresh: refreshSessions, hint: flashHint, blocked: id => rewind.flow.blocked(id),
+  });
   let lastSubmission = null;
   function renderConsole(s, summary, queued, requests) {
     find.sync();
@@ -215,6 +219,7 @@ export function createConsole({
     dom.forkParent.hidden = !parent;
     if (parent) dom.forkParent.textContent = `Open parent · ${parent}`;
     showSessionAutonomy();
+    workMode.render();
     if (state.resetTranscript) {
       dom.transcript.replaceChildren();
       state.cache.clear();
