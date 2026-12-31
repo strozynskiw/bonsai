@@ -46,6 +46,7 @@ pub(super) fn render_refresh(
             let columns = refresh_columns();
             let widths = table_widths(table_area.width as usize, sources, &columns);
             let mut table_lines = vec![table_header(&columns, &widths)];
+            let mut table = ListView::default();
             if sources.is_empty() {
                 table_lines.push(Line::from(Span::styled(
                     "No sources to refresh",
@@ -54,18 +55,15 @@ pub(super) fn render_refresh(
             } else {
                 let cursor = cursor.min(sources.len().saturating_sub(1));
                 let visible_count = table_area.height.saturating_sub(1).max(1) as usize;
-                table_lines.extend(table_body_lines(
+                table = table_body_lines(
                     &sources.iter().collect::<Vec<_>>(),
                     &columns,
                     &widths,
                     cursor,
                     visible_count,
-                ));
+                );
             }
-            frame.render_widget(
-                Paragraph::new(table_lines).style(theme::panel()),
-                table_area,
-            );
+            render_list(frame, table_area, table.under(table_lines));
             sources
                 .get(cursor.min(sources.len().saturating_sub(1)))
                 .map(refresh_detail_lines)

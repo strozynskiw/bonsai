@@ -55,7 +55,7 @@ pub(super) fn render_permissions_manager(
             } else {
                 "No matching rules"
             };
-            return vec![Line::from(Span::styled(empty, theme::dim()))];
+            return vec![Line::from(Span::styled(empty, theme::dim()))].into();
         }
         let cursor = cursor.min(filtered.len().saturating_sub(1));
         let width = body_area.width.max(1) as usize;
@@ -70,9 +70,8 @@ pub(super) fn render_permissions_manager(
             .iter()
             .map(|block| block.len().max(1))
             .collect::<Vec<_>>();
-        visible_rows(body_area, &heights, cursor)
-            .flat_map(|idx| blocks[idx].clone())
-            .collect()
+        let shown = visible_rows(body_area, &heights, cursor);
+        ListView::new(blocks[shown.clone()].concat(), shown, blocks.len())
     });
 }
 

@@ -315,7 +315,13 @@ impl CommandJob {
             CommandModalRequest::SandboxStatus => {
                 ModalKind::Manager(ManagerModal::SandboxStatus { cursor: 0 })
             }
-            CommandModalRequest::Doctor(report) => {
+            CommandModalRequest::Doctor(mut report) => {
+                // Problems first: on a small screen the end of the list is hidden.
+                report.checks.sort_by_key(|check| match check.status {
+                    crate::doctor::DoctorStatus::Fail => 0,
+                    crate::doctor::DoctorStatus::Warning => 1,
+                    crate::doctor::DoctorStatus::Pass => 2,
+                });
                 ModalKind::Manager(ManagerModal::Doctor { report, cursor: 0 })
             }
         }

@@ -220,7 +220,7 @@ pub(super) fn render_authorize_provider_picker(
                 } else {
                     "No matching providers"
                 };
-                return vec![Line::from(Span::styled(empty, theme::dim()))];
+                return vec![Line::from(Span::styled(empty, theme::dim()))].into();
             }
             let cursor = cursor.min(filtered.len().saturating_sub(1));
             let columns = authorize_provider_columns_filtered(body_area.width as usize, &filtered);
@@ -237,7 +237,7 @@ pub(super) fn render_authorize_provider_picker(
                 .collect::<Vec<_>>();
             let window = sticky_rows(&heights, cursor, offset.get(), body_area.height as usize);
             offset.set(window.start);
-            lines[window].to_vec()
+            ListView::new(lines[window.clone()].to_vec(), window, lines.len())
         },
     );
 }
@@ -266,7 +266,7 @@ pub(super) fn render_unauthorize_provider_picker(
                 } else {
                     "No matching providers"
                 };
-                return vec![Line::from(Span::styled(empty, theme::dim()))];
+                return vec![Line::from(Span::styled(empty, theme::dim()))].into();
             }
             let cursor = cursor.min(filtered.len().saturating_sub(1));
             let columns = authorize_provider_columns_filtered(body_area.width as usize, &filtered);
@@ -284,7 +284,7 @@ pub(super) fn render_unauthorize_provider_picker(
             // authorize picker's viewport offset cell.
             let window = sticky_rows(&heights, cursor, offset.get(), body_area.height as usize);
             offset.set(window.start);
-            lines[window].to_vec()
+            ListView::new(lines[window.clone()].to_vec(), window, lines.len())
         },
     );
 }

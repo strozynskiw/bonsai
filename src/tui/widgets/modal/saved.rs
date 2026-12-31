@@ -22,15 +22,19 @@ pub(super) fn render_prompt_history(
                 "No prompts in this project"
             } else {
                 "No matching prompts"
-            })];
+            })]
+            .into();
         }
         let width = usize::from(body.width.saturating_sub(2));
-        visible_picker_rows(rows.len(), cursor, usize::from(body.height))
+        let shown = visible_picker_rows(rows.len(), cursor, usize::from(body.height));
+        let lines = shown
+            .clone()
             .map(|i| {
                 let text = rows[i].1.replace('\u{fffc}', "…");
                 row_line(i == cursor, truncate_ascii(&text, width), None, true)
             })
-            .collect()
+            .collect();
+        ListView::new(lines, shown, rows.len())
     });
 }
 
@@ -119,16 +123,9 @@ pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionP
                     _ => "No matching sessions",
                 };
                 lines.push(Line::from(Span::styled(empty, theme::dim())));
-            } else {
-                lines.extend(table_body_lines(
-                    &rows,
-                    &columns,
-                    &widths,
-                    picker.cursor,
-                    visible_count,
-                ));
+                return lines.into();
             }
-            lines
+            table_body_lines(&rows, &columns, &widths, picker.cursor, visible_count).under(lines)
         },
     );
 }
@@ -169,7 +166,8 @@ pub(super) fn render_plan_picker(
             return vec![Line::from(Span::styled(
                 super::common::NO_PLANS,
                 theme::dim(),
-            ))];
+            ))]
+            .into();
         }
         let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
         let columns = plan_columns(title_rows(visible_count, filtered.len()));
@@ -180,17 +178,10 @@ pub(super) fn render_plan_picker(
         }
         if filtered.is_empty() {
             lines.push(Line::from(Span::styled("No matching plans", theme::dim())));
-        } else {
-            let cursor = cursor.min(filtered.len().saturating_sub(1));
-            lines.extend(table_body_lines(
-                &filtered,
-                &columns,
-                &widths,
-                cursor,
-                visible_count,
-            ));
+            return lines.into();
         }
-        lines
+        let cursor = cursor.min(filtered.len().saturating_sub(1));
+        table_body_lines(&filtered, &columns, &widths, cursor, visible_count).under(lines)
     });
 }
 
@@ -615,11 +606,12 @@ pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::even
     let footer = history_footer(state, width);
     render_list_picker(f, area, &title, &[], &footer, |body| {
         if count == 0 {
-            return vec![Line::from("No saved projects")];
+            return vec![Line::from("No saved projects")].into();
         }
         let width = usize::from(body.width);
         let visible = visible_picker_rows(count, state.cursor, usize::from(body.height));
-        visible
+        let lines = visible
+            .clone()
             .map(|i| {
                 let selected = i == state.cursor;
                 if let Some(rows) = sessions {
@@ -662,6 +654,7 @@ pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::even
                     row_line(selected, label, Some(detail), true)
                 }
             })
-            .collect()
+            .collect();
+        ListView::new(lines, visible, count)
     });
 }

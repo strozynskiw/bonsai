@@ -44,6 +44,7 @@ pub(super) fn render_task_list(
             }
             let widths = table_widths(table_area.width as usize, tasks, &columns);
             let mut table_lines = vec![table_header(&columns, &widths)];
+            let mut table = ListView::default();
             if tasks.is_empty() {
                 table_lines.push(Line::from(Span::styled(
                     "No background tasks",
@@ -52,20 +53,15 @@ pub(super) fn render_task_list(
             } else {
                 let cursor = cursor.min(tasks.len().saturating_sub(1));
                 let visible_count = table_area.height.saturating_sub(1).max(1) as usize;
-                table_lines.extend(table_body_lines(
+                table = table_body_lines(
                     &tasks.iter().collect::<Vec<_>>(),
                     &columns,
                     &widths,
                     cursor,
                     visible_count,
-                ));
+                );
             }
-            frame.render_widget(
-                Paragraph::new(table_lines)
-                    .style(theme::panel())
-                    .wrap(Wrap { trim: false }),
-                table_area,
-            );
+            render_list(frame, table_area, table.under(table_lines));
             tasks
                 .get(cursor.min(tasks.len().saturating_sub(1)))
                 .map(task_detail_lines)

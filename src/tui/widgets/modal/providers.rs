@@ -48,7 +48,7 @@ pub(super) fn render_provider_manager(
             } else {
                 "No matching providers"
             };
-            return vec![Line::from(Span::styled(empty, theme::dim()))];
+            return vec![Line::from(Span::styled(empty, theme::dim()))].into();
         }
         let cursor = cursor.min(filtered.len().saturating_sub(1));
         // Model-picker viewport semantics: the cursor moves within the visible window
@@ -89,7 +89,7 @@ pub(super) fn render_provider_manager(
             .collect::<Vec<_>>();
         let window = sticky_rows(&heights, cursor, offset.get(), body_area.height as usize);
         offset.set(window.start);
-        lines[window].to_vec()
+        ListView::new(lines[window.clone()].to_vec(), window, lines.len())
     });
 }
 

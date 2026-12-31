@@ -29,14 +29,14 @@ pub(super) fn render_skill_manager(
         ListDetailModal {
             title: PANEL_TITLE,
             detail_title: DETAIL_TITLE,
-            split: ListDetailSplit::Horizontal,
+            split: list_split(area),
             detail_focused: true,
             footer_lines,
             modal_scroll: app.modal_ui.modal_scroll,
         },
         |frame, list_area, _detail_area| {
-            let list_lines: Vec<Line<'static>> = if rows.is_empty() {
-                vec![Line::from(Span::styled("No skills", theme::dim()))]
+            let list = if rows.is_empty() {
+                vec![Line::from(Span::styled("No skills", theme::dim()))].into()
             } else {
                 let width = column_width(
                     rows,
@@ -60,14 +60,23 @@ pub(super) fn render_skill_manager(
                     .iter()
                     .map(|line| row_line_height(line, list_area.width, 0))
                     .collect::<Vec<_>>();
-                visible_rows(list_area, &heights, cursor)
-                    .map(|index| lines[index].clone())
-                    .collect()
+                let shown = visible_rows(list_area, &heights, cursor);
+                ListView::new(lines[shown.clone()].to_vec(), shown, lines.len())
             };
-            frame.render_widget(Paragraph::new(list_lines).style(theme::panel()), list_area);
+            render_list(frame, list_area, list);
             rows.get(cursor).map(skill_detail_lines).unwrap_or_default()
         },
     );
+}
+
+/// The instructions always have the focus, which would hide the list when both
+/// do not fit side by side. Stack them instead.
+fn list_split(area: Rect) -> ListDetailSplit {
+    if list_detail_shell_regions(area).body.width < 88 {
+        ListDetailSplit::Vertical
+    } else {
+        ListDetailSplit::Horizontal
+    }
 }
 
 /// The compact tag shown after a skill's name in the list: its status word, plus
@@ -168,6 +177,6 @@ pub(super) fn skill_detail_max_scroll(area: Rect, rows: &[SkillRow], cursor: usi
     let Some(row) = rows.get(cursor.min(rows.len().saturating_sub(1))) else {
         return 0;
     };
-    let (_, detail_area, _) = list_detail_regions(area, ListDetailSplit::Horizontal);
+    let (_, detail_area, _) = list_detail_regions(area, list_split(area));
     detail_max_scroll(detail_pane_inner(detail_area), &skill_detail_lines(row))
 }

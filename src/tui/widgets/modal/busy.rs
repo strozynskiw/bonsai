@@ -24,7 +24,8 @@ pub(super) fn render_busy_command(
             return vec![Line::from(Span::styled(
                 "No actions available",
                 theme::dim(),
-            ))];
+            ))]
+            .into();
         }
         if body_area.width < 84 {
             let entries = rows.iter().collect::<Vec<_>>();
@@ -59,9 +60,8 @@ pub(super) fn render_busy_command(
             .iter()
             .map(|line| row_line_height(line, body_area.width, 0))
             .collect::<Vec<_>>();
-        visible_rows(body_area, &heights, cursor)
-            .map(|idx| lines[idx].clone())
-            .collect()
+        let shown = visible_rows(body_area, &heights, cursor);
+        ListView::new(lines[shown.clone()].to_vec(), shown, lines.len())
     });
 }
 

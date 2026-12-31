@@ -18,7 +18,8 @@ pub(super) fn render_agent_browser(
     ];
     render_list_picker(f, area, "Agents & Subagents", &[], &footer, |body_area| {
         if rows.is_empty() {
-            return modal_empty_body("No agent definitions installed. See /subagents for runs.");
+            return modal_empty_body("No agent definitions installed. See /subagents for runs.")
+                .into();
         }
         let columns = body_area.width.saturating_sub(2) as usize;
         let name_width = column_width(rows, "", columns / 3, |row| row.name.clone());
@@ -46,9 +47,8 @@ pub(super) fn render_agent_browser(
             .iter()
             .map(|line| row_line_height(line, body_area.width, 0))
             .collect::<Vec<_>>();
-        visible_rows(body_area, &heights, cursor)
-            .map(|idx| lines[idx].clone())
-            .collect()
+        let shown = visible_rows(body_area, &heights, cursor);
+        ListView::new(lines[shown.clone()].to_vec(), shown, lines.len())
     });
 }
 

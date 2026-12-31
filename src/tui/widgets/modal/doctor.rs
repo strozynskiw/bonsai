@@ -15,7 +15,7 @@ pub(super) fn render_doctor(f: &mut Frame, area: Rect, report: &DoctorReport, cu
 
     render_list_picker(f, area, "Doctor", &header, &footer, |body_area| {
         if report.checks.is_empty() {
-            return vec![Line::from(Span::styled("No checks were run", theme::dim()))];
+            return vec![Line::from(Span::styled("No checks were run", theme::dim()))].into();
         }
         let cursor = cursor.min(report.checks.len().saturating_sub(1));
         let width = body_area.width as usize;
@@ -30,9 +30,8 @@ pub(super) fn render_doctor(f: &mut Frame, area: Rect, report: &DoctorReport, cu
             .collect();
         let heights: Vec<usize> = groups.iter().map(Vec::len).collect();
         let visible = body_area.height.max(1) as usize;
-        visible_weighted_rows(&heights, cursor, visible)
-            .flat_map(|idx| groups[idx].clone())
-            .collect()
+        let shown = visible_weighted_rows(&heights, cursor, visible);
+        ListView::new(groups[shown.clone()].concat(), shown, groups.len())
     });
 }
 

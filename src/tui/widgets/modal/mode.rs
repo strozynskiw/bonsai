@@ -11,7 +11,7 @@ pub(super) fn render_mode_picker(f: &mut Frame, area: Rect, rows: &[ModeRow], cu
     let footer = mode_picker_footer(rows, area.width.saturating_sub(MODAL_FRAME_COLUMNS));
     render_list_picker(f, area, "Mode", &[], &footer, |body_area| {
         if rows.is_empty() {
-            return modal_empty_body("No posture axes are defined yet.");
+            return modal_empty_body("No posture axes are defined yet.").into();
         }
         let cursor = cursor.min(rows.len().saturating_sub(1));
         // Align every value column under a common key width so options line up.
@@ -37,7 +37,7 @@ pub(super) fn render_mode_picker(f: &mut Frame, area: Rect, rows: &[ModeRow], cu
             .map(|line| row_line_height(line, body_area.width, 0))
             .collect::<Vec<_>>();
         let visible = sticky_rows(&heights, cursor, 0, body_area.height as usize);
-        lines[visible].to_vec()
+        ListView::new(lines[visible.clone()].to_vec(), visible, lines.len())
     });
 }
 

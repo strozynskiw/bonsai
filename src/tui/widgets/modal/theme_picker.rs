@@ -49,8 +49,7 @@ pub(super) fn render_theme_picker(f: &mut Frame, area: Rect, cursor: usize) {
             .map(|line| row_line_height(line, body_area.width, 0))
             .collect::<Vec<_>>();
         // Blurbs are prose and wrap: the window spends lines, not rows.
-        visible_rows(body_area, &heights, cursor)
-            .map(|idx| rows[idx].clone())
-            .collect()
+        let shown = visible_rows(body_area, &heights, cursor);
+        ListView::new(rows[shown.clone()].to_vec(), shown, rows.len())
     });
 }

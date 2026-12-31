@@ -345,9 +345,9 @@ pub(super) fn compact_records<T>(
     cursor: usize,
     title: impl Fn(&T) -> String,
     detail: impl Fn(&T) -> String,
-) -> Vec<Line<'static>> {
+) -> ListView {
     let Some(row) = rows.get(cursor) else {
-        return Vec::new();
+        return ListView::default();
     };
     let width = usize::from(area.width);
     let height = usize::from(area.height);
@@ -357,7 +357,8 @@ pub(super) fn compact_records<T>(
     let mut selected = record_title(title(row), label_width, title_rows(available, rows.len()));
     let budget = available.saturating_sub(selected.len()) + 1;
     let mut list = Vec::new();
-    for i in visible_picker_rows(rows.len(), cursor, budget) {
+    let shown = visible_picker_rows(rows.len(), cursor, budget);
+    for i in shown.clone() {
         let labels = if i == cursor {
             std::mem::take(&mut selected)
         } else {
@@ -371,7 +372,7 @@ pub(super) fn compact_records<T>(
         list.push(Line::default());
     }
     list.extend(summary);
-    list
+    ListView::new(list, shown, rows.len())
 }
 
 /// Frame + optional header + windowed body + pinned footer, rendered inside the
@@ -384,7 +385,7 @@ pub(super) fn render_list_picker(
     title: &str,
     header: &[Line<'static>],
     footer: &[Line<'static>],
-    body: impl FnOnce(Rect) -> Vec<Line<'static>>,
+    body: impl FnOnce(Rect) -> ListView,
 ) {
     // The shared shell: one frame, a wrapped header, a scrollable body and a
     // wrapped footer. The body callback gets the real body rect so it can window
@@ -394,8 +395,81 @@ pub(super) fn render_list_picker(
     if regions.body.height == 0 || regions.body.width == 0 {
         return;
     }
-    let body_lines = body(regions.body);
-    render_windowed_body(f, regions.body, &body_lines);
+    render_list(f, regions.body, body(regions.body));
+}
+
+/// The lines a list draws, and which of its rows they are.
+#[derive(Debug, Default)]
+pub(super) struct ListView {
+    pub(super) lines: Vec<Line<'static>>,
+    /// Fixed lines above the rows, such as a table heading.
+    head: u16,
+    shown: std::ops::Range<usize>,
+    total: usize,
+}
+
+impl ListView {
+    pub(super) fn new(
+        lines: Vec<Line<'static>>,
+        shown: std::ops::Range<usize>,
+        total: usize,
+    ) -> Self {
+        Self {
+            lines,
+            head: 0,
+            shown,
+            total,
+        }
+    }
+
+    /// Put fixed `lines` above the rows.
+    pub(super) fn under(mut self, mut lines: Vec<Line<'static>>) -> Self {
+        self.head += saturating_u16(lines.len());
+        lines.append(&mut self.lines);
+        self.lines = lines;
+        self
+    }
+}
+
+/// Text instead of rows, such as the message of an empty list.
+impl From<Vec<Line<'static>>> for ListView {
+    fn from(lines: Vec<Line<'static>>) -> Self {
+        Self {
+            lines,
+            ..Self::default()
+        }
+    }
+}
+
+/// Draw a list already windowed to `area`. When it continues above or below, a
+/// scrollbar says so in the free column right of `area`, so it costs no text.
+pub(super) fn render_list(f: &mut Frame, area: Rect, list: ListView) {
+    render_windowed_body(f, area, &list.lines);
+    render_list_scrollbar(f, area, &list);
+}
+
+fn render_list_scrollbar(f: &mut Frame, area: Rect, list: &ListView) {
+    if list.shown.len() >= list.total {
+        return;
+    }
+    let track = Rect {
+        x: area.right(),
+        y: area.y + list.head.min(area.height),
+        width: 1,
+        height: area.height.saturating_sub(list.head),
+    }
+    .intersection(f.area());
+    if track.is_empty() {
+        return;
+    }
+    let mut state = ScrollbarState::new(list.total - list.shown.len() + 1)
+        .position(list.shown.start)
+        .viewport_content_length(list.shown.len());
+    f.render_stateful_widget(
+        theme::scrollbar(ScrollbarOrientation::VerticalRight),
+        track,
+        &mut state,
+    );
 }
 
 /// The frame a picker pane draws. The active-column marker lives here and only
@@ -414,8 +488,10 @@ pub(super) fn render_picker_column(
     area: Rect,
     title: &str,
     active: bool,
-    lines: Vec<Line<'static>>,
+    list: impl Into<ListView>,
 ) {
+    let mut list = list.into();
+    let lines = std::mem::take(&mut list.lines);
     let frame = pane_block(title, active);
     let inner = frame.inner(area);
     // Wrap each row inside the column with the marker's indent on the
@@ -439,6 +515,7 @@ pub(super) fn render_picker_column(
         .style(theme::panel())
         .wrap(Wrap { trim: false });
     f.render_widget(panel, area);
+    render_list_scrollbar(f, inner, &list);
 }
 
 /// Rows one picker row draws at `width`: a wrapped row costs the lines it draws, not

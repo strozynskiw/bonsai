@@ -254,9 +254,9 @@ pub(super) fn table_body_lines<T>(
     widths: &[usize],
     cursor: usize,
     visible_lines: usize,
-) -> Vec<Line<'static>> {
+) -> ListView {
     if items.is_empty() {
-        return Vec::new();
+        return ListView::default();
     }
     let heights = items
         .iter()
@@ -264,10 +264,11 @@ pub(super) fn table_body_lines<T>(
         .collect::<Vec<_>>();
     let cursor = cursor.min(items.len().saturating_sub(1));
     let mut lines = Vec::new();
-    for index in visible_weighted_rows(&heights, cursor, visible_lines.max(1)) {
+    let shown = visible_weighted_rows(&heights, cursor, visible_lines.max(1));
+    for index in shown.clone() {
         lines.extend(table_rows(items[index], columns, widths, index == cursor));
     }
-    lines
+    ListView::new(lines, shown, items.len())
 }
 
 #[cfg(test)]
@@ -417,7 +418,7 @@ mod tests {
         let widths = table_widths(30, &items, &columns);
         let refs = items.iter().collect::<Vec<_>>();
         let visible_lines = 6;
-        let lines = table_body_lines(&refs, &columns, &widths, 7, visible_lines);
+        let lines = table_body_lines(&refs, &columns, &widths, 7, visible_lines).lines;
         assert!(
             lines.len() <= visible_lines,
             "the window spends a line budget, not a row count: {} lines",

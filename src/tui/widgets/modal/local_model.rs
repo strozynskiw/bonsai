@@ -211,7 +211,10 @@ fn render_select_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) 
     }
 
     let lines = if state.models.is_empty() {
-        vec![Line::from(Span::styled("No fetched models", theme::dim()))]
+        ListView::from(vec![Line::from(Span::styled(
+            "No fetched models",
+            theme::dim(),
+        ))])
     } else {
         let rows = state
             .models
@@ -231,9 +234,8 @@ fn render_select_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) 
             .iter()
             .map(|line| row_line_height(line, pane_body(chunks[1]).width, TABLE_MARKER_WIDTH))
             .collect::<Vec<_>>();
-        visible_rows(pane_body(chunks[1]), &heights, state.model_cursor)
-            .map(|idx| rows[idx].clone())
-            .collect()
+        let shown = visible_rows(pane_body(chunks[1]), &heights, state.model_cursor);
+        ListView::new(rows[shown.clone()].to_vec(), shown, rows.len())
     };
     render_picker_column(f, chunks[1], "Fetched Models", true, lines);
 }

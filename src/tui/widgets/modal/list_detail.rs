@@ -100,6 +100,16 @@ pub(super) fn list_detail_panes(body: Rect, split: ListDetailSplit) -> (Rect, Re
             .split(body);
         (chunks[0], chunks[1])
     };
+    // The column between the panes belongs to the list's scrollbar.
+    let beside = |percent| {
+        let [list, _, detail] = Layout::horizontal([
+            Constraint::Percentage(percent),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(body);
+        (list, detail)
+    };
     let split = if matches!(split, ListDetailSplit::Horizontal) && body.width < 88 {
         ListDetailSplit::Vertical
     } else {
@@ -110,16 +120,10 @@ pub(super) fn list_detail_panes(body: Rect, split: ListDetailSplit) -> (Rect, Re
             vec![Constraint::Percentage(44), Constraint::Min(3)],
             Direction::Vertical,
         ),
-        ListDetailSplit::Horizontal => split_layout(
-            vec![Constraint::Percentage(42), Constraint::Percentage(58)],
-            Direction::Horizontal,
-        ),
+        ListDetailSplit::Horizontal => beside(42),
         ListDetailSplit::Refresh => {
             if body.width >= 90 {
-                split_layout(
-                    vec![Constraint::Percentage(65), Constraint::Percentage(35)],
-                    Direction::Horizontal,
-                )
+                beside(65)
             } else {
                 split_layout(
                     vec![Constraint::Min(3), Constraint::Length(6)],

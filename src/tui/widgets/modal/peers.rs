@@ -27,7 +27,8 @@ pub(super) fn render_peer_list(f: &mut Frame, area: Rect, peers: &[PeerOverview]
                 return vec![Line::from(Span::styled(
                     "No other sessions here. See /work for this session.",
                     theme::dim(),
-                ))];
+                ))]
+                .into();
             }
             let cursor = cursor.min(peers.len().saturating_sub(1));
             if list_area.width < 94 {
@@ -64,9 +65,12 @@ pub(super) fn render_peer_list(f: &mut Frame, area: Rect, peers: &[PeerOverview]
             }
             let id_width = column_width(peers, "id", 8, |peer| format!("#{}", peer.id));
             let visible = list_area.height.max(1) as usize;
-            visible_picker_rows(peers.len(), cursor, visible)
+            let shown = visible_picker_rows(peers.len(), cursor, visible);
+            let lines = shown
+                .clone()
                 .map(|idx| peer_row(&peers[idx], id_width, idx == cursor))
-                .collect()
+                .collect();
+            ListView::new(lines, shown, peers.len())
         },
     );
 }

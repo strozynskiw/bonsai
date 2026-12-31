@@ -49,25 +49,21 @@ pub(super) fn render_subtask_list(
             }
             let widths = table_widths(table_area.width as usize, subtasks, &columns);
             let mut table_lines = vec![table_header(&columns, &widths)];
+            let mut table = ListView::default();
             if subtasks.is_empty() {
                 table_lines.push(Line::from(Span::styled("No subagents yet", theme::dim())));
             } else {
                 let cursor = cursor.min(subtasks.len().saturating_sub(1));
                 let visible_lines = table_area.height.saturating_sub(1).max(1) as usize;
-                table_lines.extend(table_body_lines(
+                table = table_body_lines(
                     &subtasks.iter().collect::<Vec<_>>(),
                     &columns,
                     &widths,
                     cursor,
                     visible_lines,
-                ));
+                );
             }
-            frame.render_widget(
-                Paragraph::new(table_lines)
-                    .style(theme::panel())
-                    .wrap(Wrap { trim: false }),
-                table_area,
-            );
+            render_list(frame, table_area, table.under(table_lines));
             subtask_detail_lines_full(app, selected, detail_width)
         },
     );

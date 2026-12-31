@@ -1,4 +1,5 @@
 use super::common::{ModalCaches, ModalScrollView};
+use super::picker_common::{ListView, render_list};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -73,15 +74,8 @@ pub(super) fn render_memory_manager(
     // the same wrapping paragraph, so a header that wraps costs more than one row.
     let header_rows = super::common::wrapped_lines_height(&header_lines, list_area.width as usize);
     let list_height = (list_area.height as usize).saturating_sub(header_rows);
-    let list_lines = manager_list_lines(rows, cursor, list_area.width, list_height);
-    let mut lines = header_lines;
-    lines.extend(list_lines);
-    f.render_widget(
-        Paragraph::new(lines)
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        list_area,
-    );
+    let list = manager_list_lines(rows, cursor, list_area.width, list_height);
+    render_list(f, list_area, list.under(header_lines));
 
     if let Some(row) = rows.get(cursor) {
         let detail_lines = memory_detail_lines(row);
@@ -201,25 +195,25 @@ fn manager_list_lines(
     cursor: usize,
     width: u16,
     visible_height: usize,
-) -> Vec<Line<'static>> {
+) -> ListView {
     if rows.is_empty() {
         return vec![Line::from(Span::styled(
             "No memory entries saved.",
             theme::dim(),
-        ))];
+        ))]
+        .into();
     }
 
     let columns = memory_columns();
     let widths = table_widths(width as usize, rows, &columns);
-    let mut lines = vec![table_header(&columns, &widths)];
-    lines.extend(table_body_lines(
+    table_body_lines(
         &rows.iter().collect::<Vec<_>>(),
         &columns,
         &widths,
         cursor,
         visible_height.max(1),
-    ));
-    lines
+    )
+    .under(vec![table_header(&columns, &widths)])
 }
 
 fn memory_columns() -> Vec<TableColumn<MemoryEntry>> {

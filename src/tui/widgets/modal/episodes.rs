@@ -31,25 +31,21 @@ pub(super) fn render_episodes(
             let columns = episode_columns();
             let widths = table_widths(table_area.width as usize, episodes, &columns);
             let mut lines = vec![table_header(&columns, &widths)];
+            let mut table = ListView::default();
             if episodes.is_empty() {
                 lines.push(Line::from(Span::styled(empty_state(), theme::dim())));
             } else {
                 let cursor = cursor.min(episodes.len().saturating_sub(1));
                 let visible_count = table_area.height.saturating_sub(1).max(1) as usize;
-                lines.extend(table_body_lines(
+                table = table_body_lines(
                     &episodes.iter().collect::<Vec<_>>(),
                     &columns,
                     &widths,
                     cursor,
                     visible_count,
-                ));
+                );
             }
-            frame.render_widget(
-                Paragraph::new(lines)
-                    .style(theme::panel())
-                    .wrap(Wrap { trim: false }),
-                table_area,
-            );
+            render_list(frame, table_area, table.under(lines));
             episodes
                 .get(cursor.min(episodes.len().saturating_sub(1)))
                 .map(episode_detail_lines)

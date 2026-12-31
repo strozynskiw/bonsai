@@ -40,12 +40,7 @@ pub(super) fn render_mcp_servers(
     let (list_area, detail_area) = mcp_panes(shell.body);
 
     let cursor = cursor.min(rows.len().saturating_sub(1));
-    f.render_widget(
-        Paragraph::new(mcp_server_list_lines(rows, cursor, list_area))
-            .style(theme::panel())
-            .wrap(Wrap { trim: false }),
-        list_area,
-    );
+    render_list(f, list_area, mcp_server_list(rows, cursor, list_area));
 
     if detail_area.width > 0 && detail_area.height > 0 {
         render_detail_pane(
@@ -148,33 +143,27 @@ fn mcp_status_summary(rows: &[McpServerRow]) -> String {
 /// detail. Pure over the body rect, so the renderer and
 /// [`mcp_detail_max_scroll`] cannot measure different panes.
 fn mcp_panes(body: Rect) -> (Rect, Rect) {
-    let horizontal = body.width >= MCP_STACKED_BELOW_WIDTH;
-    let split = if horizontal {
-        ListDetailSplit::Horizontal
-    } else {
-        ListDetailSplit::Vertical
-    };
-    let (list, detail) = list_detail_panes(body, split);
-    let cap = body.width.saturating_sub(24).clamp(1, 42);
-    if !horizontal || list.width <= cap {
-        return (list, detail);
+    if body.width < MCP_STACKED_BELOW_WIDTH {
+        return list_detail_panes(body, ListDetailSplit::Vertical);
     }
-    let surplus = list.width - cap;
-    (
-        Rect { width: cap, ..list },
-        Rect {
-            x: list.x + cap,
-            width: detail.width.saturating_add(surplus),
-            ..detail
-        },
-    )
+    // The column between the panes belongs to the list's scrollbar.
+    let [list, _, detail] = Layout::horizontal([
+        Constraint::Length((body.width * 2 / 5).min(42)),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(body);
+    (list, detail)
 }
 
-fn mcp_server_list_lines(rows: &[McpServerRow], cursor: usize, area: Rect) -> Vec<Line<'static>> {
+fn mcp_server_list(rows: &[McpServerRow], cursor: usize, area: Rect) -> ListView {
     let visible = area.height.max(1) as usize;
-    visible_picker_rows(rows.len(), cursor, visible)
+    let shown = visible_picker_rows(rows.len(), cursor, visible);
+    let lines = shown
+        .clone()
         .map(|index| mcp_server_line(index == cursor, &rows[index], area.width))
-        .collect()
+        .collect();
+    ListView::new(lines, shown, rows.len())
 }
 
 fn mcp_server_line(selected: bool, row: &McpServerRow, width: u16) -> Line<'static> {
@@ -404,10 +393,16 @@ mod tests {
             "the list keeps its column cap: {side_by_side:?}"
         );
         assert_eq!(
-            side_by_side.0.width + side_by_side.1.width,
+            side_by_side.0.width + 1 + side_by_side.1.width,
             120,
-            "the panes still fill the body"
+            "the panes still fill the body, with a gap for the scrollbar"
         );
+        for width in 60..=140 {
+            let body = Rect::new(0, 0, width, 20);
+            let (list, detail) = mcp_panes(body);
+            assert_eq!(list.union(detail), body, "{width} columns");
+            assert!(!list.intersects(detail), "{width} columns");
+        }
     }
 
     #[test]

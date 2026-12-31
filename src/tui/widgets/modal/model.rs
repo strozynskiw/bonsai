@@ -215,17 +215,14 @@ fn render_provider_pane(
     let provider_cursor = picker
         .provider_cursor
         .min(provider_rows.len().saturating_sub(1));
-    render_picker_column(
-        f,
-        area,
-        "Provider",
-        picker.active_pane == ModelPickerPane::Provider,
-        picker_viewport_rows(
-            provider_rows.len(),
-            provider_cursor,
-            picker.provider_offset,
-            provider_capacity,
-        )
+    let shown = picker_viewport_rows(
+        provider_rows.len(),
+        provider_cursor,
+        picker.provider_offset,
+        provider_capacity,
+    );
+    let lines = shown
+        .clone()
         .map(|idx| {
             let entry = &provider_rows[idx];
             row_line(
@@ -238,7 +235,13 @@ fn render_provider_pane(
                 true,
             )
         })
-        .collect(),
+        .collect();
+    render_picker_column(
+        f,
+        area,
+        "Provider",
+        picker.active_pane == ModelPickerPane::Provider,
+        ListView::new(lines, shown, provider_rows.len()),
     );
 }
 
@@ -274,7 +277,7 @@ fn render_model_pane(
             "No matching models"
         };
         lines.push(Line::from(Span::styled(empty_message, theme::dim())));
-        lines
+        ListView::from(lines)
     } else {
         let inner_width = usize::from(pane_body(area).width);
         let visible = picker_viewport_rows(
@@ -296,7 +299,8 @@ fn render_model_pane(
             })
             .max()
             .unwrap_or_default();
-        visible
+        let lines = visible
+            .clone()
             .map(|idx| {
                 if let Some(reset_label) = view.reset_label
                     && idx == 0
@@ -316,7 +320,8 @@ fn render_model_pane(
                 }
                 line
             })
-            .collect()
+            .collect();
+        ListView::new(lines, visible, model_row_count)
     };
     render_picker_column(
         f,
