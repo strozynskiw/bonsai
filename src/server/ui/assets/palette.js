@@ -278,7 +278,7 @@ export class Palette {
     this.grouped = this.choices.grouped = grouped;
     this.modelEmpty = '';
     if (!grouped) this.choices.preview = this.choices.onTab = null;
-    this.keys.textContent = `↑ ↓ Move · ${commands.some(item => item.spec?.efforts?.length) ? 'Tab Effort · ' : ''}Enter Choose · Esc Close`;
+    this.showKeys();
     this.dialog.setAttribute('aria-label', grouped ? 'Choose model' : 'Command palette');
     this.choices.list.setAttribute('aria-label', grouped ? 'Models' : 'Commands');
     this.dialog.classList.toggle('models', grouped);
@@ -292,6 +292,11 @@ export class Palette {
     }
     this.#filter();
     this.input.focus();
+  }
+
+  /** Tab is only worth naming while the row on screen has an effort. */
+  showKeys(effort = false) {
+    this.keys.textContent = `↑ ↓ Move · ${effort ? 'Tab Effort · ' : ''}Enter Choose · Esc Close`;
   }
 
   replaceModels(commands, empty) {
@@ -393,9 +398,10 @@ class CommandList {
       const on = Number(row.getAttribute('data-index')) === this.#selected;
       row.setAttribute('aria-selected', String(on));
       /** @type {HTMLElement} */ (row.querySelector('.marker')).textContent = on ? '>' : '';
-      if (on) row.scrollIntoView({ block: 'nearest' });
     }
     this.preview?.(this.#shown[this.#selected]);
+    // Last, because a longer preview makes the list above it shorter.
+    this.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     this.input.setAttribute('aria-activedescendant', `${this.list.id}-${this.#selected}`);
   }
 

@@ -59,7 +59,7 @@ export function sizePicker({ window, minimum, maximum, choices }, used, changed)
   other.type = 'number';
   other.min = minimum / 1000;
   if (maximum) other.max = maximum / 1000;
-  other.placeholder = 'Other, k';
+  other.placeholder = 'Custom';
   other.setAttribute('aria-label', 'Another size, in thousands of tokens');
   other.oninput = () => {
     for (const pick of group.children) pick.setAttribute('aria-pressed', 'false');
@@ -71,8 +71,11 @@ export function sizePicker({ window, minimum, maximum, choices }, used, changed)
     });
     changed(size);
   };
+  // The unit stays in view while a number is typed.
+  const custom = el('label', 'custom-size');
+  custom.append(other, 'k tokens');
   say(now);
-  return [group, other, note];
+  return [group, custom, note];
 }
 
 /** Action, the state it sets, what the row accepts, labels to set and clear

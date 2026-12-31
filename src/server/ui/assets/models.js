@@ -163,6 +163,7 @@ export function browseModels({palette, $, groups, current, choose, preferences, 
     const on = !!item && favorites().includes(item.id);
     star.textContent = on ? '★ Saved' : '☆ Favorite';
     star.setAttribute('aria-pressed', String(on));
+    palette.showKeys(offered(item).length > 0);
     preview.replaceChildren();
     for (const row of new Set([anchor, item])) if (row?.id) {
       const line = el('div', 'model-facts');

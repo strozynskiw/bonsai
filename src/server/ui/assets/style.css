@@ -942,6 +942,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .ctx-details summary { cursor: pointer; padding-block: 6px; }
 .ctx-size { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: var(--type-small); }
 :is(.ctx-size, .effort) input { width: 11ch; }
+.custom-size { display: inline-flex; align-items: center; gap: 6px; color: var(--meta); white-space: nowrap; }
 .warn { color: var(--attention); }
 .ctx-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .ctx-foot { position: sticky; bottom: 0; margin: auto -16px 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: 52px; padding: 8px 16px; border-top: 1px solid var(--hairline); background: var(--surface); font-size: var(--type-small); color: var(--text-2); }
@@ -1014,7 +1015,7 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .effort > .meta { line-height: 32px; }
 .effort-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 32px; }
 .effort-controls input { height: 32px; }
-.effort-controls input ~ span { flex: 1 0 100%; }
+.custom-size ~ span { flex: 1 0 100%; }
 .effort .segmented button { padding-inline: 10px; min-height: 30px; }
 :is(.effort, .ctx-size) .segmented button { white-space: nowrap; }
 .palette.models .group { grid-column: 2 / -1; color: var(--accent); margin-top: 6px; }
