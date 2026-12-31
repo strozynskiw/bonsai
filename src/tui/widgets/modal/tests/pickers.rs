@@ -2067,3 +2067,45 @@ fn skills_keep_their_list_above_long_instructions() {
         }
     }
 }
+
+#[test]
+fn wrapped_rows_continue_under_their_own_column() {
+    use crate::tui::widgets::modal::picker_common::hang_row;
+    let lines = |label: &str, width| {
+        let row = row_line(
+            false,
+            label.to_string(),
+            Some("a detail that is too long for one line".to_string()),
+            true,
+        );
+        hang_row(&row, width)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    let rows = lines("Name", 30);
+    assert!(rows.len() > 1);
+    for row in &rows[1..] {
+        assert!(row.starts_with(&" ".repeat(8)), "{row:?}");
+        assert!(row.chars().nth(8).is_some_and(|c| c != ' '), "{row:?}");
+    }
+    // A wide name column, as in /providers at 80 columns, keeps the detail beside it.
+    for row in &lines("A provider name padded to fill its wide column", 76)[1..] {
+        assert!(row.starts_with(&" ".repeat(50)), "{row:?}");
+    }
+    // A label that leaves the detail no room of its own wraps under the label.
+    let rows = lines("A label that fills most of it", 40);
+    for row in &rows[1..] {
+        assert!(row.starts_with("  ") && !row.starts_with("   "), "{row:?}");
+    }
+}
+
+#[test]
+fn memory_shows_one_line_for_each_entry() {
+    for width in [80, 100, 120, 140, 200] {
+        let body = Rect::new(0, 0, width - 4, 30);
+        let (list, detail) = crate::tui::widgets::modal::memory::memory_panes(body);
+        assert!(list.width >= 76, "{width} columns leave {list:?}");
+        assert!(!list.intersects(detail) && !detail.is_empty(), "{width}");
+    }
+}

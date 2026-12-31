@@ -461,14 +461,17 @@ fn key_groups(bindings: &KeyBindings) -> Vec<(&'static str, Vec<(String, String)
 
 /// The `/keys` reference as plain text, for `bonsai -p /keys`.
 pub(crate) fn shortcuts_text(bindings: &KeyBindings) -> String {
-    shortcut_lines(bindings)
+    shortcut_lines(bindings, usize::MAX)
         .iter()
         .map(|line| line.to_string().trim_end().to_owned())
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn shortcut_lines(bindings: &KeyBindings) -> Vec<Line<'static>> {
+/// Columns the frame, its padding and the scrollbar take from the reference.
+const KEYS_CHROME: u16 = super::common::MODAL_FRAME_COLUMNS + 2;
+
+fn shortcut_lines(bindings: &KeyBindings, width: usize) -> Vec<Line<'static>> {
     let groups = key_groups(bindings);
     let key_width = groups
         .iter()
@@ -487,15 +490,18 @@ fn shortcut_lines(bindings: &KeyBindings) -> Vec<Line<'static>> {
             theme::label(theme::palette().tool),
         )));
         for (key, uses) in rows {
-            for (index, action) in uses.lines().enumerate() {
+            let room = width.saturating_sub(key_width + 2).max(10);
+            let actions = uses
+                .lines()
+                .flat_map(|action| wrapped_cell(action, room, 0, theme::dim()));
+            for (index, action) in actions.enumerate() {
                 let key = if index == 0 { key.as_str() } else { "" };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("  {}", pad_ascii(key, key_width)),
-                        theme::body(theme::palette().text),
-                    ),
-                    Span::styled(action.to_owned(), theme::dim()),
-                ]));
+                let mut spans = vec![Span::styled(
+                    format!("  {}", pad_ascii(key, key_width)),
+                    theme::body(theme::palette().text),
+                )];
+                spans.extend(action.spans);
+                lines.push(Line::from(spans));
             }
         }
     }
@@ -508,12 +514,16 @@ pub(super) fn shortcut_max_scroll(area: Rect, bindings: &KeyBindings) -> u16 {
         area,
         &[],
         &[footer_hint_line(HELP_KEYS_HINTS)],
-        &shortcut_lines(bindings),
+        &shortcut_lines(
+            bindings,
+            usize::from(area.width.saturating_sub(KEYS_CHROME)),
+        ),
     )
 }
 
 pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
-    let lines = shortcut_lines(&app.resources.keys);
+    let width = usize::from(area.width.saturating_sub(KEYS_CHROME));
+    let lines = shortcut_lines(&app.resources.keys, width);
     // Render through the shared scrollable-modal path so the shortcut text is
     // mouse-selectable like every other reading surface (and the scroll is
     // clamped to the content).

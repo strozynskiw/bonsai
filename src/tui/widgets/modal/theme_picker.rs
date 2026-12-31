@@ -46,7 +46,7 @@ pub(super) fn render_theme_picker(f: &mut Frame, area: Rect, cursor: usize) {
             .collect::<Vec<_>>();
         let heights = rows
             .iter()
-            .map(|line| row_line_height(line, body_area.width, 0))
+            .map(|line| row_line_height(line, body_area.width))
             .collect::<Vec<_>>();
         // Blurbs are prose and wrap: the window spends lines, not rows.
         let shown = visible_rows(body_area, &heights, cursor);

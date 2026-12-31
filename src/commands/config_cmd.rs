@@ -38,12 +38,15 @@ pub(crate) fn parse_config_command(input: &str) -> Result<ConfigCommandRequest, 
 /// [`ConfigSource`](crate::config::ConfigSource), plus layer paths and
 /// diagnostics.
 pub(crate) fn format_config_view(config: &Config) -> String {
-    let mut lines = vec![format!(
-        "Layers: global {} · project {} ({})",
-        config.layers.global_path.display(),
-        config.layers.project_path.display(),
-        config.layers.project_path_source.label(),
-    )];
+    let mut lines = vec![
+        "Files:".to_string(),
+        format!("  global   {}", config.layers.global_path.display()),
+        format!(
+            "  project  {} ({})",
+            config.layers.project_path.display(),
+            config.layers.project_path_source.label(),
+        ),
+    ];
 
     if config.mcp_servers.is_empty() {
         lines.push("MCP servers: none configured.".to_string());

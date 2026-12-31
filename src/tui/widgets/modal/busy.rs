@@ -58,7 +58,7 @@ pub(super) fn render_busy_command(
             .collect::<Vec<_>>();
         let heights = lines
             .iter()
-            .map(|line| row_line_height(line, body_area.width, 0))
+            .map(|line| row_line_height(line, body_area.width))
             .collect::<Vec<_>>();
         let shown = visible_rows(body_area, &heights, cursor);
         ListView::new(lines[shown.clone()].to_vec(), shown, lines.len())

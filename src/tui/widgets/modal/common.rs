@@ -651,10 +651,8 @@ fn memory_detail_max_scroll(
     let Some(row) = rows.get(cursor.min(rows.len().saturating_sub(1))) else {
         return 0;
     };
-    let (_, detail_area, _) = super::list_detail::list_detail_regions(
-        area,
-        super::list_detail::ListDetailSplit::Horizontal,
-    );
+    let (_, detail_area) =
+        super::memory::memory_panes(super::list_detail::list_detail_shell_regions(area).body);
     if detail_area.width == 0 || detail_area.height == 0 {
         return 0;
     }
@@ -1141,11 +1139,12 @@ pub(super) fn prewrap_body(
     wrapped
 }
 
-/// Draw a body the caller already windowed to fit (list pickers): the shared
-/// wrapping, but no scrollbar, because the picker owns its window and never
-/// scrolls — a bar would advertise movement that cannot happen.
+/// Draw a body the caller already windowed to fit (list pickers).
 pub(super) fn render_windowed_body(f: &mut Frame, body_area: Rect, body_lines: &[Line<'static>]) {
-    let wrapped = prewrap_body(body_lines, None, body_area.width.max(1) as usize);
+    let wrapped = body_lines
+        .iter()
+        .flat_map(|line| super::picker_common::hang_row(line, usize::from(body_area.width)))
+        .collect::<Vec<_>>();
     f.render_widget(
         Paragraph::new(wrapped)
             .style(theme::panel())

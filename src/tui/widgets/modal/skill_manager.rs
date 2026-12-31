@@ -58,7 +58,7 @@ pub(super) fn render_skill_manager(
                     .collect::<Vec<_>>();
                 let heights = lines
                     .iter()
-                    .map(|line| row_line_height(line, list_area.width, 0))
+                    .map(|line| row_line_height(line, list_area.width))
                     .collect::<Vec<_>>();
                 let shown = visible_rows(list_area, &heights, cursor);
                 ListView::new(lines[shown.clone()].to_vec(), shown, lines.len())

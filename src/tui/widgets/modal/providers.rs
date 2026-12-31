@@ -85,7 +85,7 @@ pub(super) fn render_provider_manager(
             .collect::<Vec<_>>();
         let heights = lines
             .iter()
-            .map(|line| row_line_height(line, body_area.width, 0))
+            .map(|line| row_line_height(line, body_area.width))
             .collect::<Vec<_>>();
         let window = sticky_rows(&heights, cursor, offset.get(), body_area.height as usize);
         offset.set(window.start);

@@ -494,22 +494,11 @@ pub(super) fn render_picker_column(
     let lines = std::mem::take(&mut list.lines);
     let frame = pane_block(title, active);
     let inner = frame.inner(area);
-    // Wrap each row inside the column with the marker's indent on the
-    // continuation row, so a long label reads as one wrapped entry instead of
-    // being cut at the column edge.
-    let width = inner.width.max(1) as usize;
-    let mut wrapped: Vec<Line<'static>> = Vec::with_capacity(lines.len());
-    for line in lines {
-        let mut parts = wrap_line(&line, width).into_iter();
-        if let Some(first) = parts.next() {
-            wrapped.push(first);
-        }
-        for rest in parts {
-            let mut spans = vec![Span::raw(" ".repeat(TABLE_MARKER_WIDTH))];
-            spans.extend(rest.spans);
-            wrapped.push(Line::from(spans));
-        }
-    }
+    let width = usize::from(inner.width);
+    let wrapped = lines
+        .iter()
+        .flat_map(|line| hang_row(line, width))
+        .collect::<Vec<_>>();
     let panel = Paragraph::new(wrapped)
         .block(frame)
         .style(theme::panel())
@@ -518,34 +507,55 @@ pub(super) fn render_picker_column(
     render_list_scrollbar(f, inner, &list);
 }
 
-/// Rows one picker row draws at `width`: a wrapped row costs the lines it draws, not
-/// one. `continuation_indent` mirrors the renderer — [`render_picker_column`]
-/// re-indents continuation rows by `TABLE_MARKER_WIDTH`, so a continuation wraps two
-/// cells earlier than the first line, while a flat body drawn through
-/// `render_windowed_body` wraps at the full width with no prefix. Miscounting either
-/// one is how a cursor ends up below the fold, or how a pane shows one row fewer than
-/// it could.
-pub(super) fn row_line_height(
-    line: &Line<'static>,
-    width: u16,
-    continuation_indent: usize,
-) -> usize {
-    let width = width.max(1) as usize;
-    let parts = wrap_line(line, width);
-    if continuation_indent == 0 {
-        return parts.len().max(1);
+/// Narrower than this, a detail reads better below its label than beside it.
+const MIN_DETAIL_COLUMNS: usize = 16;
+
+/// One list row as the lines it draws. A row built by [`row_line`] continues
+/// under its detail column, or under its label when the detail has no room of
+/// its own, so wrapped text never looks like another entry.
+pub(super) fn hang_row(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    if line.width() <= width {
+        return vec![line.clone()];
     }
-    let mut rows = 0;
-    for (index, part) in parts.into_iter().enumerate() {
-        if index == 0 {
-            rows += 1;
-            continue;
+    let is_row = line
+        .spans
+        .first()
+        .is_some_and(|span| matches!(span.content.as_ref(), "> " | "  "));
+    let lead = match line.spans.as_slice() {
+        _ if !is_row => 0,
+        [marker, label, gap, _, ..]
+            if gap.content.as_ref() == "  "
+                && marker.width() + label.width() + gap.width() + MIN_DETAIL_COLUMNS <= width =>
+        {
+            3
         }
-        let mut spans = vec![Span::raw(" ".repeat(continuation_indent))];
+        _ => 1,
+    };
+    let (lead, text) = line.spans.split_at(lead);
+    let indent = lead.iter().map(Span::width).sum::<usize>();
+    wrap_line(
+        &Line::from(text.to_vec()),
+        width.saturating_sub(indent).max(1),
+    )
+    .into_iter()
+    .enumerate()
+    .map(|(index, part)| {
+        let mut spans = if index == 0 {
+            lead.to_vec()
+        } else {
+            vec![Span::raw(" ".repeat(indent))]
+        };
         spans.extend(part.spans);
-        rows += usize::from(wrapped_line_count(&Line::from(spans), width)).max(1);
-    }
-    rows.max(1)
+        Line::from(spans)
+    })
+    .collect()
+}
+
+/// Lines one list row draws at `width`, exactly as [`hang_row`] breaks it, so a
+/// wrapped row cannot push the cursor below the fold.
+pub(super) fn row_line_height(line: &Line<'static>, width: u16) -> usize {
+    hang_row(line, usize::from(width)).len()
 }
 
 /// The window of rows whose rendered lines fit `body`, with the cursor inside it.
@@ -864,7 +874,7 @@ mod tests {
             .collect::<Vec<_>>();
         let heights = rows
             .iter()
-            .map(|line| row_line_height(line, body.width, TABLE_MARKER_WIDTH))
+            .map(|line| row_line_height(line, body.width))
             .collect::<Vec<_>>();
         assert!(
             heights.iter().all(|height| *height >= 2),

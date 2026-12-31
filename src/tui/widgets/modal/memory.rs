@@ -40,6 +40,19 @@ fn name_label(state: &MemoryAddWizardState) -> &'static str {
     }
 }
 
+/// The table needs this many columns to show an entry on one line.
+const TABLE_WIDTH: u16 = 76;
+
+/// Entry details go beside the table only when it keeps [`TABLE_WIDTH`].
+pub(super) fn memory_panes(body: Rect) -> (Rect, Rect) {
+    let beside = list_detail_panes(body, ListDetailSplit::Horizontal);
+    if beside.0.width >= TABLE_WIDTH {
+        beside
+    } else {
+        list_detail_panes(body, ListDetailSplit::Vertical)
+    }
+}
+
 pub(super) fn render_memory_manager(
     f: &mut Frame,
     area: Rect,
@@ -59,7 +72,7 @@ pub(super) fn render_memory_manager(
         );
         return;
     }
-    let (list_area, detail_area) = list_detail_panes(shell.body, ListDetailSplit::Horizontal);
+    let (list_area, detail_area) = memory_panes(shell.body);
     if list_area.height == 0 || detail_area.height == 0 {
         return;
     }

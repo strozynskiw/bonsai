@@ -34,7 +34,7 @@ pub(super) fn render_mode_picker(f: &mut Frame, area: Rect, rows: &[ModeRow], cu
             .collect::<Vec<_>>();
         let heights = lines
             .iter()
-            .map(|line| row_line_height(line, body_area.width, 0))
+            .map(|line| row_line_height(line, body_area.width))
             .collect::<Vec<_>>();
         let visible = sticky_rows(&heights, cursor, 0, body_area.height as usize);
         ListView::new(lines[visible.clone()].to_vec(), visible, lines.len())

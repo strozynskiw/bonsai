@@ -232,7 +232,7 @@ fn render_select_step(f: &mut Frame, area: Rect, state: &LocalModelWizardState) 
             .collect::<Vec<_>>();
         let heights = rows
             .iter()
-            .map(|line| row_line_height(line, pane_body(chunks[1]).width, TABLE_MARKER_WIDTH))
+            .map(|line| row_line_height(line, pane_body(chunks[1]).width))
             .collect::<Vec<_>>();
         let shown = visible_rows(pane_body(chunks[1]), &heights, state.model_cursor);
         ListView::new(rows[shown.clone()].to_vec(), shown, rows.len())
