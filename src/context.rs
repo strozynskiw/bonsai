@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 
+use crate::util::paths::shown;
+
 /// Markdown heading that introduces the per-turn volatile project state (git
 /// status, etc.). It marks the boundary between the byte-stable, cacheable
 /// prefix of the system prompt and its volatile tail, so the Anthropic provider
@@ -300,8 +302,8 @@ impl ProjectContextSnapshot {
              branch unless asked; leave the work in the tree for the user to land. \
              Paths under {} in earlier messages name the same files here, under your \
              working directory.",
-            source.display(),
-            source.display()
+            shown(source).display(),
+            shown(source).display()
         ));
         self
     }
@@ -672,7 +674,7 @@ impl ScopedSteeringUpdate {
                  - precedence: deeper scopes override conflicts; within one directory AGENTS.md > CLAUDE.md > .cursorrules and only the first non-empty file applies\n\n\
                  This version supersedes every earlier scoped-instruction message for `{scope}`.\n\n\
                  {body}",
-                source.display(),
+                shown(source).display(),
                 self.version,
             ),
             _ => format!(
@@ -881,7 +883,7 @@ fn project_environment_lines(root: &Path) -> Vec<String> {
 
 fn environment_lines(root: &Path, scope: EnvironmentScope) -> Vec<String> {
     let mut env = vec![
-        format!("- cwd: {}", root.display()),
+        format!("- cwd: {}", shown(root).display()),
         format!(
             "- platform: {} ({})",
             std::env::consts::OS,

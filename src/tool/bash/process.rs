@@ -484,6 +484,15 @@ impl BashTool {
     }
 }
 
+/// A command that was ended has no exit code of its own. Windows reports the
+/// one that the killer chose.
+fn killed(exit: ProcessExit) -> ProcessExit {
+    ProcessExit {
+        exit_code: exit.exit_code.filter(|_| cfg!(unix)),
+        ..exit
+    }
+}
+
 async fn collect_process(
     (mut stdout_pipe, mut stderr_pipe): (tokio::process::ChildStdout, tokio::process::ChildStderr),
     child: &mut tokio::process::Child,
@@ -530,7 +539,7 @@ async fn collect_process(
         // the whole process group dies and the child is reaped, so nothing
         // outlives a decision that no subscriber still needs the result.
         Termination::TimedOut | Termination::Cancelled => (
-            terminate_and_reap(child, pid).await,
+            killed(terminate_and_reap(child, pid).await),
             matches!(termination, Termination::TimedOut),
             matches!(termination, Termination::Cancelled),
         ),

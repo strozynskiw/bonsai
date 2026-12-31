@@ -597,13 +597,6 @@ fn durable_replace_from(
         source: source_error,
     })?;
     sync_file(&temporary)?;
-    #[cfg(windows)]
-    if target.exists() {
-        fs::remove_file(target).map_err(|source_error| CatalogError::WriteFile {
-            path: target.to_path_buf(),
-            source: source_error,
-        })?;
-    }
     fs::rename(&temporary, target).map_err(|source_error| CatalogError::RenameFile {
         path: target.to_path_buf(),
         temp_path: temporary,

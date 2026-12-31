@@ -178,7 +178,8 @@ where
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     for (key, value) in env {
-        command.env(key, value);
+        // Git cannot write an index below a resolved Windows path.
+        command.env(key, crate::util::paths::plain(Path::new(value)));
     }
     let mut child = command.spawn().context("Failed to start git")?;
     // Git can fill stdout or stderr before reading all its input. Drain

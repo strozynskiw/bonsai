@@ -151,6 +151,8 @@ pub(crate) fn shell_error_line<'a>(shell: &str, stderr: &'a str) -> Option<&'a s
     stderr.lines().map(str::trim).find(|line| {
         line.strip_prefix(shell)
             .or_else(|| line.strip_prefix(name))
+            // Git's Bash calls itself by the path it has inside.
+            .or_else(|| line.strip_prefix("/usr/bin/bash").filter(|_| cfg!(windows)))
             .and_then(|message| message.strip_prefix(':'))
             .is_some_and(|message| {
                 [

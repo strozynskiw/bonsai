@@ -271,6 +271,24 @@ fn trusted_collaboration_executable_in(
         })
 }
 
+/// The names are those inside Git's Bash, which runs the command. Whoever can
+/// change its programs can change that shell as well.
+#[cfg(windows)]
+fn resolve_system_executable(program: &str, dirs: &[&str]) -> Option<PathBuf> {
+    let shell = PathBuf::from(crate::util::shell::model_shell());
+    let git = shell.parent()?.parent()?;
+    if !dirs.contains(&"/usr/bin") {
+        return None;
+    }
+    [("usr", "/usr/bin"), ("mingw64", "/mingw64/bin")]
+        .into_iter()
+        .find(|(folder, _)| {
+            executable_file(&git.join(folder).join("bin").join(format!("{program}.exe")))
+        })
+        .map(|(_, inside)| PathBuf::from(format!("{inside}/{program}")))
+}
+
+#[cfg(not(windows))]
 fn resolve_system_executable(program: &str, dirs: &[&str]) -> Option<PathBuf> {
     dirs.iter()
         .filter_map(|directory| {

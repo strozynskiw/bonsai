@@ -452,7 +452,8 @@ fn members(root: &Path, patterns: &[String], excluded: &[String]) -> Option<Vec<
             continue;
         }
         plain_path(pattern)?;
-        let base = searchable(root);
+        // Patterns find nothing below a resolved Windows path.
+        let base = crate::util::paths::plain(root);
         let full = format!(
             "{}/{pattern}",
             glob::Pattern::escape(&base.to_string_lossy())
@@ -467,12 +468,8 @@ fn members(root: &Path, patterns: &[String], excluded: &[String]) -> Option<Vec<
             // Cargo skips files. Keep every folder here so that, once
             // exclusions have been applied, a missing manifest makes the
             // map fail rather than silently dropping a workspace member.
-            let folder = found.strip_prefix(&base).ok()?.to_str()?;
-            let folder = if cfg!(windows) {
-                folder.replace('\\', "/")
-            } else {
-                folder.to_owned()
-            };
+            let folder = crate::util::paths::shown(found.strip_prefix(&base).ok()?);
+            let folder = folder.to_str()?.to_owned();
             if is_excluded(&folder, excluded) {
                 continue;
             }
@@ -492,15 +489,6 @@ fn members(root: &Path, patterns: &[String], excluded: &[String]) -> Option<Vec<
         }
     }
     Some(folders)
-}
-
-/// `root` in a form that patterns can search. Windows spells a resolved path
-/// `\\?\C:\shop`, and nothing matches below such a prefix.
-fn searchable(root: &Path) -> PathBuf {
-    match root.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
-        Some(plain) if cfg!(windows) && plain.as_bytes().get(1) == Some(&b':') => plain.into(),
-        _ => root.to_owned(),
-    }
 }
 
 fn is_excluded(folder: &str, excluded: &[String]) -> bool {

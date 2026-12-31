@@ -1619,10 +1619,12 @@ impl BashTool {
         for path in reads {
             if !self.read_tracker.is_unchanged_since_read(&path).await {
                 stale.push(
-                    path.strip_prefix(&self.canonical_project_root)
-                        .unwrap_or(&path)
-                        .display()
-                        .to_string(),
+                    crate::util::paths::shown(
+                        path.strip_prefix(&self.canonical_project_root)
+                            .unwrap_or(&path),
+                    )
+                    .display()
+                    .to_string(),
                 );
             }
         }
@@ -2194,6 +2196,7 @@ mod tests {
     use crate::tool::RiskTier;
     use crate::tool::risk::ApprovalLevel;
     use crate::tool::test_utils::TestFixture;
+    use crate::util::paths::in_shell;
     use crate::yolo::YoloMode;
     use serde_json::json;
 
@@ -4514,7 +4517,7 @@ mod tests {
 
         let output = rendered_command_output(result);
 
-        assert_eq!(command_body(&output).trim(), expected.display().to_string());
+        assert_eq!(command_body(&output).trim(), in_shell(&expected));
     }
 
     #[tokio::test]
@@ -4534,7 +4537,7 @@ mod tests {
             YoloMode::with_level(ApprovalLevel::AutoAccept),
             CommandSandbox::disabled(),
         );
-        let command = format!("cd {} && cargo fmt", fixture.project_root.display());
+        let command = format!("cd {} && cargo fmt", in_shell(&fixture.project_root));
 
         let output =
             rendered_command_output(tool.execute(json!({"command": command})).await.unwrap());
@@ -4564,14 +4567,14 @@ mod tests {
 
         let output = rendered_command_output(
             tool.execute(json!({
-                "command": format!("cd {} && pwd", expected.display()),
+                "command": format!("cd {} && pwd", in_shell(&expected)),
                 "workdir": "subdir"
             }))
             .await
             .unwrap(),
         );
 
-        assert_eq!(command_body(&output).trim(), expected.display().to_string());
+        assert_eq!(command_body(&output).trim(), in_shell(&expected));
     }
 
     #[tokio::test]
@@ -4596,7 +4599,7 @@ mod tests {
         let output =
             rendered_command_output(smol.execute(json!({"command": "pwd"})).await.unwrap());
 
-        assert_eq!(command_body(&output).trim(), expected.display().to_string());
+        assert_eq!(command_body(&output).trim(), in_shell(&expected));
     }
 
     #[tokio::test]
@@ -5512,19 +5515,14 @@ mod tests {
             fixture.read_tracker.clone(),
             fixture.interaction.clone(),
         );
-        tool.execute(json!({"command": format!("cd {}", outside_path.display())}))
+        tool.execute(json!({"command": format!("cd {}", in_shell(&outside_path))}))
             .await
             .unwrap();
         let pwd = rendered_command_output(tool.execute(json!({"command": "pwd"})).await.unwrap());
 
         assert_eq!(
             command_body(&pwd).trim(),
-            fixture
-                .project_root
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string()
+            in_shell(&fixture.project_root.canonicalize().unwrap())
         );
     }
 
@@ -5689,7 +5687,7 @@ mod tests {
             .unwrap(),
         );
 
-        assert_eq!(command_body(&output).trim(), outside.display().to_string());
+        assert_eq!(command_body(&output).trim(), in_shell(&outside));
     }
 
     #[tokio::test]
@@ -5710,7 +5708,7 @@ mod tests {
             CommandSandbox::disabled(),
         );
         tool.execute(json!({
-            "command": format!("cd {}", outside.display())
+            "command": format!("cd {}", in_shell(&outside))
         }))
         .await
         .unwrap();
@@ -5721,18 +5719,10 @@ mod tests {
         let project_pwd =
             rendered_command_output(tool.execute(json!({"command": "pwd"})).await.unwrap());
 
-        assert_eq!(
-            command_body(&outside_pwd).trim(),
-            outside.display().to_string()
-        );
+        assert_eq!(command_body(&outside_pwd).trim(), in_shell(&outside));
         assert_eq!(
             command_body(&project_pwd).trim(),
-            fixture
-                .project_root
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string()
+            in_shell(&fixture.project_root.canonicalize().unwrap())
         );
     }
 
@@ -5822,7 +5812,7 @@ mod tests {
         let err = tool
             .execute(json!({
                 "command": "pwd",
-                "workdir": "/tmp",
+                "workdir": std::env::temp_dir(),
             }))
             .await
             .expect_err("absolute path outside project root must be rejected");

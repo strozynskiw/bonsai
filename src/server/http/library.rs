@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::extract::ApiRequest;
 use super::*;
+use crate::util::paths::shown;
 
 pub(super) mod agents;
 pub(super) mod mcp;
@@ -67,10 +68,10 @@ impl Library {
     /// A file's place in words the operator knows, without their home path.
     fn place(&self, path: &Path) -> String {
         if let Ok(relative) = path.strip_prefix(&self.root) {
-            return relative.display().to_string();
+            return shown(relative).display().to_string();
         }
         if let Ok(relative) = path.strip_prefix(&self.home) {
-            return format!("~/.bonsai/{}", relative.display());
+            return format!("~/.bonsai/{}", shown(relative).display());
         }
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())

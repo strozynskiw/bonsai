@@ -39,7 +39,9 @@ pub(super) async fn export_current_plan(
     }
 
     let relative_path = validate_export_path(raw_path)?;
-    let display_path = relative_path.display().to_string();
+    let display_path = crate::util::paths::shown(&relative_path)
+        .display()
+        .to_string();
     let canonical_root = project_root
         .canonicalize()
         .with_context(|| format!("Failed to canonicalize workdir: {}", project_root.display()))?;

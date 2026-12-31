@@ -91,7 +91,7 @@ impl WalkContext {
 
     /// The path to show for a file, which has to work as an argument again.
     pub(crate) fn shown(&self, relative: &Path) -> PathBuf {
-        self.shown_under.join(relative)
+        crate::util::paths::shown(&self.shown_under.join(relative))
     }
 }
 

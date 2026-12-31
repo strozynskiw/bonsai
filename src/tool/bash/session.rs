@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use super::BashTool;
 use super::command::{extract_cd_target, leading_cd_and_remainder};
 use crate::tool::is_safe_relative_path;
+use crate::util::paths::from_shell;
 
 /// Outcome of the sandbox-escape gate for one command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,9 +102,9 @@ impl BashTool {
         let Some((target, remainder)) = leading_cd_and_remainder(command) else {
             return command.to_string();
         };
-        let target_path = Path::new(&target);
+        let target_path = from_shell(&target);
         let candidate = if target_path.is_absolute() {
-            target_path.to_path_buf()
+            target_path
         } else {
             cwd.join(target_path)
         };
@@ -132,12 +133,13 @@ impl BashTool {
 
         let base = match workdir {
             Some(wd) => {
-                let path = if std::path::Path::new(wd).is_absolute() {
-                    std::path::PathBuf::from(wd)
+                let path = from_shell(wd);
+                let path = if path.is_absolute() {
+                    path
                 } else if confined {
-                    self.project_root.join(wd)
+                    self.project_root.join(path)
                 } else {
-                    current_cwd.join(wd)
+                    current_cwd.join(path)
                 };
                 let canonical = tokio::fs::canonicalize(&path)
                     .await
@@ -165,9 +167,9 @@ impl BashTool {
 
         // Unconfined (yolo): track `cd` anywhere; confined: clamp below.
         if !self.yolo_mode.level().is_confined() {
-            let path = Path::new(&new_cwd);
+            let path = from_shell(&new_cwd);
             let path = if path.is_absolute() {
-                path.to_path_buf()
+                path
             } else {
                 cwd.join(path)
             };

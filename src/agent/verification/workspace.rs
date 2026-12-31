@@ -1244,7 +1244,7 @@ pub(crate) fn open_project_file(root: &Path, path: &Path) -> std::io::Result<std
     #[cfg(not(unix))]
     {
         let resolved = path.canonicalize()?;
-        require_project_path(root, &resolved)?;
+        require_project_path(&root.canonicalize()?, &resolved)?;
         std::fs::File::open(resolved)
     }
 }

@@ -842,7 +842,9 @@ fn is_executable_file(path: &Path) -> bool {
 /// The unconfined `shell -c <script>` command, used when the sandbox is inactive.
 fn plain_command(shell: &str, script: &str, cwd: &Path) -> Command {
     let mut cmd = Command::new(shell);
-    cmd.arg("-c").arg(script).current_dir(cwd);
+    cmd.arg("-c")
+        .arg(script)
+        .current_dir(crate::util::paths::plain(cwd));
     cmd
 }
 
