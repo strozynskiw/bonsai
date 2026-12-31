@@ -36,5 +36,10 @@ jobs:
     - uses: ./.github/actions/rust-stable
     - name: Keep line endings as they are in test repositories
       run: git config --global core.autocrlf false
+    # The same tests as elsewhere. Without optimizing bonsai itself, which takes
+    # most of a build of half an hour here. That needs a larger stack.
     - name: Run tests
-      run: cargo test --locked --no-fail-fast
+      env:
+        CARGO_INCREMENTAL: "0"
+        RUST_MIN_STACK: "16777216"
+      run: cargo test --locked --profile quick --no-fail-fast
