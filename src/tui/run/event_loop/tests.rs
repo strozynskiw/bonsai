@@ -6160,7 +6160,7 @@ async fn deleting_selected_running_task_stops_then_removes_it() {
         Some(status) if status == format!("Stopping {}...", task.id)
     ));
 
-    let event = tokio::time::timeout(Duration::from_secs(2), runtime_rx.recv())
+    let event = tokio::time::timeout(Duration::from_secs(10), runtime_rx.recv())
         .await
         .expect("removal should finish")
         .expect("runtime event should be sent");

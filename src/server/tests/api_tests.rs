@@ -554,7 +554,7 @@ async fn inspections_are_read_scoped_live_during_execution_and_archived_across_r
     drop(handles);
     let task = background
         .start(
-            "/bin/sh",
+            &crate::util::shell::model_shell(),
             "printf 'original job output\\n'; exec sleep 120",
             h.f.db.project_path(),
             180,
@@ -736,7 +736,12 @@ async fn inspections_are_read_scoped_live_during_execution_and_archived_across_r
         Some("unrelated child output".into()),
     );
     let reused = new_background
-        .start("/bin/sh", "printf unrelated", h.f.db.project_path(), 10)
+        .start(
+            &crate::util::shell::model_shell(),
+            "printf unrelated",
+            h.f.db.project_path(),
+            10,
+        )
         .await
         .unwrap();
     assert_eq!(reused.id, task.id);

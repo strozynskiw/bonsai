@@ -797,6 +797,8 @@ mod tests {
         ));
     }
 
+    // Windows sets this through its console, not with escape sequences.
+    #[cfg(unix)]
     #[test]
     fn mouse_capture_finishes_with_any_motion_disabled() {
         let mut output = Vec::new();

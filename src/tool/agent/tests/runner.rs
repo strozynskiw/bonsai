@@ -365,6 +365,7 @@ fn top_level_users_is_not_flagged() {
     assert_eq!(outside_project_path_in_prompt(prompt, project.path()), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn outside_path_still_rejected() {
     let project = tempfile::TempDir::new().unwrap();
@@ -373,12 +374,27 @@ fn outside_path_still_rejected() {
     assert!(matched.is_some(), "must reject outside path /etc/passwd");
 }
 
+#[cfg(unix)]
 #[test]
 fn source_location_outside_still_rejected() {
     let project = tempfile::TempDir::new().unwrap();
     let prompt = "inspect `/etc/hosts:1:5`";
     let matched = outside_project_path_in_prompt(prompt, project.path());
     assert!(matched.is_some(), "must reject outside path /etc/hosts");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_path_on_a_drive_is_rejected_outside_the_project() {
+    let project = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    for location in ["", ":1:5"] {
+        let prompt = format!("inspect `{}{location}`", outside.path().display());
+        assert!(
+            outside_project_path_in_prompt(&prompt, project.path()).is_some(),
+            "{prompt}"
+        );
+    }
 }
 
 #[tokio::test]

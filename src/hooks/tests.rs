@@ -461,8 +461,7 @@ async fn cancelling_hook_future_kills_process_group_descendants() {
 #[tokio::test]
 async fn hook_failure_diagnostic_is_redacted_and_bounded() {
     let secret = format!("sk-proj-{}", "a".repeat(40));
-    let stderr = format!("{secret}{}", "x".repeat(80_000));
-    let command = format!("printf '%s' '{stderr}' >&2; exit 7");
+    let command = format!("{{ printf '%s' '{secret}'; printf 'x%.0s' $(seq 80000); }} >&2; exit 7");
     let config = config_with(vec![(
         hook_def("noisy", HookEvent::PreToolUse, shell(&command)),
         ConfigSource::Global,
@@ -484,10 +483,10 @@ async fn hook_failure_diagnostic_is_redacted_and_bounded() {
 
 #[tokio::test]
 async fn oversized_successful_hook_stdout_is_rejected_as_a_partial_response() {
-    let stdout = "x".repeat(80_000);
-    let command = format!("printf '%s' '{stdout}'");
+    // Written by the shell: Windows allows no command line this long.
+    let command = "printf 'x%.0s' $(seq 80000)";
     let config = config_with(vec![(
-        hook_def("noisy-success", HookEvent::PreToolUse, shell(&command)),
+        hook_def("noisy-success", HookEvent::PreToolUse, shell(command)),
         ConfigSource::Global,
     )]);
     let engine = build_engine(&config).await;

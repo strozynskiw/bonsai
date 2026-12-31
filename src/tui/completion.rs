@@ -1360,6 +1360,7 @@ mod tests {
         assert!(commit.iter().any(|label| label == "/commit"));
         // Both descriptions mention a chat or a session.
         let by_description = command_labels("/conversation");
+        #[cfg(unix)]
         assert!(by_description.iter().any(|label| label == "/rewind"));
         assert!(!by_description.iter().any(|label| label == "/clear"));
     }

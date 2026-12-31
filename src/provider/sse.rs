@@ -525,7 +525,8 @@ mod tests {
         let error = send_cancellable_with_timeout(
             reqwest::Client::new().get(format!("http://{address}")),
             &CancellationToken::new(),
-            Duration::from_secs(1),
+            // Windows tries a closed port again for about two seconds.
+            Duration::from_secs(20),
         )
         .await
         .unwrap_err();

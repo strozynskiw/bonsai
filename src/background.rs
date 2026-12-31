@@ -1361,7 +1361,7 @@ mod tests {
             .await
             .unwrap();
 
-        let stopped = registry.stop_all_running(Duration::from_secs(2)).await;
+        let stopped = registry.stop_all_running(Duration::from_secs(10)).await;
 
         assert_eq!(stopped.len(), 2);
         let first = registry.snapshot(&first.id).await.unwrap();

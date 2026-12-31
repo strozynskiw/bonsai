@@ -4931,7 +4931,9 @@ required = ["command-execution"]
             .unwrap();
         assert!(root.status.success());
         assert_eq!(
-            Path::new(String::from_utf8(root.stdout).unwrap().trim()),
+            Path::new(String::from_utf8(root.stdout).unwrap().trim())
+                .canonicalize()
+                .unwrap(),
             worktree.canonicalize().unwrap()
         );
     }

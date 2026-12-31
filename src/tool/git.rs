@@ -670,7 +670,10 @@ mod tests {
         .to_string();
 
         assert!(err.contains("git failed with"), "{err}");
-        assert!(err.contains("exit status"), "{err}");
+        assert!(
+            err.contains("exit status") || err.contains("exit code"),
+            "{err}"
+        );
         assert!(err.contains("stdout:"), "{err}");
         assert!(err.contains("definitely-not-a-ref"), "{err}");
         assert!(err.contains("stderr:"), "{err}");

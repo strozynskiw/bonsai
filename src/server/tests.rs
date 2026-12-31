@@ -934,7 +934,12 @@ async fn goal_followup_wakes_a_parked_background_wait() {
         .unwrap();
     let background = f.factory.handles.lock().await.background.clone().unwrap();
     let child = background
-        .start("/bin/sh", "exec sleep 120", f.db.project_path(), 180)
+        .start(
+            &crate::util::shell::model_shell(),
+            "exec sleep 120",
+            f.db.project_path(),
+            180,
+        )
         .await
         .unwrap();
     *f.mock.first_wait_task.lock().unwrap() = Some(child.id.clone());
@@ -1148,7 +1153,12 @@ async fn slot_retained_for_background_children_and_switch_requires_drain() {
     let second = f.controller.create(&f.selection).await.unwrap();
     let background = f.factory.handles.lock().await.background.clone().unwrap();
     let child = background
-        .start("/bin/sh", "sleep 30", f.db.project_path(), 60)
+        .start(
+            &crate::util::shell::model_shell(),
+            "sleep 30",
+            f.db.project_path(),
+            60,
+        )
         .await
         .unwrap();
     assert!(f.controller.resume(second, &f.selection).await.is_err());

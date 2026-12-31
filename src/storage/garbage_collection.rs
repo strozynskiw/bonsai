@@ -274,6 +274,8 @@ mod tests {
         Ok(())
     }
 
+    // Windows keeps an open database where it is.
+    #[cfg(unix)]
     #[tokio::test]
     async fn migration_retention_requires_a_current_database() -> Result<()> {
         let home = tempfile::tempdir()?;

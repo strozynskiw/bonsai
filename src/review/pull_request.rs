@@ -693,7 +693,9 @@ mod tests {
             std::fs::write(root.path().join("\u{1b}[2J.rs"), "run()\n").unwrap();
             std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
         }
-        let absolute = outside.path().display().to_string();
+        let absolute = crate::util::paths::shown(outside.path())
+            .display()
+            .to_string();
         let claims = [
             claim("a.rs", 5, "  run() "),
             claim("a.rs", 1, "start()"),

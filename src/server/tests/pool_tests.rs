@@ -1,6 +1,7 @@
 //! Parallel agents: placement, isolation, the limit, and landing worktrees.
 use super::*;
 use crate::server::pool::{AgentPool, Landing, PoolError};
+use crate::util::paths::shown;
 
 fn git(repo: &std::path::Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
@@ -418,8 +419,8 @@ async fn agents_run_at_once_and_a_new_one_gets_its_own_worktree() {
     // The second agent is told it works in the worktree, never the checkout.
     let requests = f.mock.requests.lock().unwrap().clone();
     let (repo, isolated) = (
-        f.repo.to_string_lossy().into_owned(),
-        worktree.to_string_lossy().into_owned(),
+        shown(&f.repo).to_string_lossy().into_owned(),
+        shown(&worktree).to_string_lossy().into_owned(),
     );
     assert!(requests[0].contains(&repo) && !requests[0].contains(&isolated));
     assert!(requests[1].contains(&isolated));
@@ -483,7 +484,7 @@ async fn a_waiting_session_continues_in_a_worktree_when_asked() {
     assert!(f.worktree_of(busy).await.is_none());
     // It is told where it runs now, and how to read the checkout's paths.
     let last = f.mock.requests.lock().unwrap().last().cloned().unwrap();
-    assert!(last.contains(&*worktree.to_string_lossy()));
+    assert!(last.contains(&*shown(&worktree).to_string_lossy()));
     assert!(last.contains("in earlier messages name the same files here"));
     f.finish_all(&[old, busy]).await;
     f.pool.shutdown(DRAIN_BUDGET).await.unwrap();

@@ -265,10 +265,11 @@ mod tests {
 
     #[test]
     fn violations_name_the_relative_path_and_reject_outside_project() {
-        let scope = scope(&["src/**"]);
-        assert!(scope.violation(Path::new("/repo/src/lib.rs")).is_none());
+        let root = tempfile::tempdir().unwrap();
+        let scope = WriteScope::new(root.path(), &["src/**".to_string()]).unwrap();
+        assert!(scope.violation(&root.path().join("src/lib.rs")).is_none());
         let inside = scope
-            .violation(Path::new("/repo/README.md"))
+            .violation(&root.path().join("README.md"))
             .expect("out of scope");
         assert!(inside.contains("'README.md'"), "{inside}");
         assert!(scope.violation(Path::new("/elsewhere/x.rs")).is_some());

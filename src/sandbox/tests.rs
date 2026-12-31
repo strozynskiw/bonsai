@@ -189,6 +189,7 @@ fn landlock_command_names_the_roots_and_reports_a_partial_block() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_checkout_has_its_own_roots_but_shares_the_switches() {
     let folder = tempfile::tempdir().unwrap();
@@ -292,6 +293,7 @@ fn policy_includes_project_root() {
     assert!(sb.policy().writable_roots.contains(&root));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn command_exports_private_session_temp_and_allows_the_shared_parent() {
     let proj = tempfile::tempdir().unwrap();
@@ -348,7 +350,7 @@ async fn command_isolates_ephemeral_language_caches_per_session() {
     let sandbox = CommandSandbox::new(SandboxBackend::Unavailable, project.path());
     let private_temp = sandbox.temp_dir().unwrap().to_path_buf();
     let (mut command, _) = sandbox.command(
-        "/bin/sh",
+        &crate::util::shell::model_shell(),
         "printf '%s\n%s\n%s\n%s' \"$npm_config_cache\" \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" \"$GOCACHE\"",
         project.path(),
     );

@@ -82,7 +82,12 @@ mod tests {
         let session = SessionId::from_raw(12);
         for (reduced_motion, screen_reader) in [(false, false), (true, false), (false, true)] {
             let accessibility = TuiAccessibility::new(reduced_motion, screen_reader);
-            let add_dirs = &["/srv/my shop".to_string()];
+            let folder = if cfg!(windows) {
+                r"C:\srv\my shop"
+            } else {
+                "/srv/my shop"
+            };
+            let add_dirs = &[folder.to_string()];
             let args = std::iter::once("bonsai".to_string())
                 .chain(
                     arguments(session, accessibility, add_dirs)

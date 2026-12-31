@@ -351,7 +351,7 @@ mod tests {
             .replay_loopback_read(command)
             .await
             .unwrap()?;
-        let output = std::process::Command::new("/bin/bash")
+        let output = std::process::Command::new(crate::util::shell::model_shell())
             .args(["-c", &replayed.command])
             .output()
             .unwrap();
