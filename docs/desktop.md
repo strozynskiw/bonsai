@@ -86,7 +86,8 @@ message to start the agent.
 In a trusted project, type `@car` and choose a file to include in the first
 message. Type `/` to see commands available before sending. With an image
 model, attach a screenshot using the paperclip, paste it or drop it on the
-composer. Use the × beside a preview to remove it. Attachments stay in
+composer. Use the × beside a preview to remove it. On a phone, all four
+images fit without scrolling. Attachments stay in
 memory until you choose **Send** or **Queue**.
 
 Click the project name at the top to find another folder by name or path.

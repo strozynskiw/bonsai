@@ -91,3 +91,43 @@ try {
   await assert.rejects(api.image(1, '../other'));
 } finally { globalThis.fetch = originalFetch; }
 console.log('image limits, isolated drafts, receipt identity, replay and authenticated fetching passed');
+
+// Draft rows: a removal keeps the keyboard in the list and leaves no old row.
+{
+  const oldDocument = globalThis.document;
+  class Node {
+    constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.classList = {toggle() {}}; }
+    append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+    contains(node) { return node === this || this.children.some(child => child.contains(node)); }
+    all() { return this.children.flatMap(child => [child, ...child.all()]); }
+    querySelectorAll(name) { return this.all().filter(node => `.${node.className}` === name); }
+    querySelector(name) { return this.querySelectorAll(name)[0]; }
+    closest() { return this.parent; }
+    setAttribute(name, value) { this[name] = value; }
+    addEventListener(type, handler) { this[type] = handler; }
+    focus() { document.activeElement = this; }
+  }
+  try {
+    globalThis.document = {createElement: tag => new Node(tag), activeElement: null};
+    const {renderImageDrafts} = await import(`${dir}/attachments.js`);
+    const form = new Node('form'), container = new Node('div'), attach = new Node('button');
+    attach.className = 'attach-image'; form.append(container, attach);
+    let images = ['a', 'b', 'c', 'd'].map(key => ({key, name: key + '.png', data: 'x', byteLength: 2048}));
+    const show = () => renderImageDrafts(container, images, key => { images = images.filter(i => i.key !== key); show(); });
+    const names = () => container.children.map(row => row.dataset.key).join('');
+    const press = () => document.activeElement.click();
+    show();
+    container.querySelectorAll('.image-remove')[1].focus();
+    press();
+    assert.deepEqual([names(), document.activeElement['aria-label']], ['acd', 'Remove image c.png']);
+    press(); press();
+    assert.deepEqual([names(), document.activeElement['aria-label']], ['a', 'Remove image a.png']);
+    press();
+    assert.deepEqual([names(), document.activeElement, container.hidden], ['', attach, true]);
+    images = ['e', 'f', 'g', 'h'].map(key => ({key, name: key, data: 'x', byteLength: 1}));
+    show(); images = []; show();
+    assert.equal(names(), '', 'sending removes every preview');
+    assert.equal(document.activeElement, attach, 'only a removal in the list moves the focus');
+  } finally { globalThis.document = oldDocument; }
+}

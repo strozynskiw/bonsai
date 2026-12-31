@@ -1748,8 +1748,13 @@ p.verification { margin: 0; font-size: var(--type-meta); }
   .composer > .composer-actions, .spawn-fields { display: contents; }
   #replies { grid-area: queue; }
   .image-drafts { grid-area: images; }
-  .spawn .image-drafts { flex-wrap: nowrap; overflow-x: auto; }
-  .spawn .image-draft { flex: none; }
+  /* All four images fit without scrolling, each with its name and Remove. */
+  .image-drafts:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 50% - 4px), 1fr)); max-height: none; margin-bottom: 4px; }
+  .image-draft { display: grid; grid-template: "thumb size remove" "name name name" / 44px minmax(0, 1fr) 44px; gap: 2px 6px; padding: 5px 0 5px 6px; }
+  .image-draft-details { display: contents; }
+  .image-draft .image-name { grid-area: name; padding-right: 6px; }
+  .image-draft .meta { grid-area: size; overflow-wrap: anywhere; }
+  .image-remove { grid-area: remove; }
   .attachment-note { grid-area: note; }
   #composer-hint { grid-area: hint; text-align: left; -webkit-line-clamp: 3; }
   #message, #spawn-text { grid-area: draft; padding: 9px 5px; }

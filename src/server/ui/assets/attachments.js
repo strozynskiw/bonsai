@@ -140,7 +140,9 @@ export async function openOutput(load) {
 /** Preserve remove-button focus while text streams or other drafts finish. */
 export function renderImageDrafts(container, images, remove) {
   const keep = new Set(images.map(image => image.key));
-  for (const row of container.children) if (!keep.has(row.dataset.key)) row.remove();
+  // After a removal the keyboard goes on with the next image.
+  const removed = [...container.children].findIndex(row => !keep.has(row.dataset.key) && row.contains(document.activeElement));
+  for (const row of [...container.children]) if (!keep.has(row.dataset.key)) row.remove();
   for (const image of images) {
     let row = [...container.children].find(row => row.dataset.key === image.key);
     if (!row) {
@@ -159,4 +161,8 @@ export function renderImageDrafts(container, images, remove) {
     row.classList.toggle('failed', !!image.error);
   }
   container.hidden = !images.length;
+  if (removed >= 0) {
+    const left = container.querySelectorAll('.image-remove');
+    (left[Math.min(removed, left.length - 1)] ?? container.closest('form')?.querySelector('.attach-image'))?.focus();
+  }
 }
