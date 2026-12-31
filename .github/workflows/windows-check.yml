@@ -2,7 +2,7 @@ name: Windows check
 
 on:
   push:
-    branches: [ "ci/windows-check" ]
+    branches: [ "master", "ci/windows*" ]
   workflow_dispatch:
 
 permissions:
