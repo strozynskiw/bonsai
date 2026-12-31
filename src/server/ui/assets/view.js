@@ -505,7 +505,7 @@ export function summarizeReads(tools) {
 }
 
 /** Display names for built-ins. Preserve the exact names of extensions. */
-const TOOL_TITLES = {
+export const TOOL_TITLES = {
   __proto__: null,
   read_files: 'Read files',
   plan_replace_draft: 'Plan',
@@ -533,6 +533,15 @@ const TOOL_TITLES = {
   set_session_title: 'Chat title',
   goal_complete: 'Goal',
   memory_write: 'Memory',
+  agent: 'Agent',
+  git: 'Git',
+  peers: 'Other agents',
+  recall: 'Recall',
+  skill: 'Skill',
+  tasks: 'Background tasks',
+  terminal: 'Interactive terminal',
+  webfetch: 'Web page',
+  websearch: 'Web search',
 };
 const taskTool = item => item.name === 'todowrite' || item.name === 'todo_write';
 

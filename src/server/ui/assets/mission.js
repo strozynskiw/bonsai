@@ -15,7 +15,7 @@ import { resizeMessageInput } from './chat.js';
 import { renderMarkdown } from './markdown.js';
 import { effortLabel, isOffered, modelSupportsImages } from './models.js';
 import { lastResult, nextSteps } from './outcomes.js';
-import { diffCounts, el, formatCost, runClock, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, verificationSummary } from './view.js';
+import { diffCounts, el, formatCost, runClock, sessionMeta, sessionTitle, summarizeArgs, TOOL_STATUS, TOOL_TITLES, verificationSummary } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited']);
@@ -889,7 +889,7 @@ export class MissionView {
           if (type === 'tool_activity' || type === 'execution_group') {
             for (const tool of type === 'tool_activity' ? [data] : data.tools ?? []) {
               const { name, status } = tool;
-              if (name !== 'discover_tools') lines.push([(name === 'bash' ? '$' : name) + ' ' + summarizeArgs({ name, args: tool.arguments }),
+              if (name !== 'discover_tools') lines.push([(name === 'bash' ? '$' : TOOL_TITLES[name] || name) + ' ' + summarizeArgs({ name, args: tool.arguments }),
                 status === 'succeeded' ? '' : TOOL_STATUS[status]]);
             }
           } else if (type === 'assistant_message' && data.text) lines.push([data.text.replace(/(^|[^`\\])`([^`\n]+)`(?!`)/g, '$1$2'), 'Bonsai']);

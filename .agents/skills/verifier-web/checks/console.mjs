@@ -905,7 +905,8 @@ const fastShell = render({kind:'tool',name:'bash',status:'succeeded',execution:{
 assert.ok(labels(fastShell.all('span')).includes('8 ms'));
 
 // A readable summary can still identify the exact tool in its detail.
-for (const [name, title] of [['grep', 'Search'], ['edit', 'Edit'], ['discover_tools', 'Find tools']]) {
+for (const [name, title] of [['grep', 'Search'], ['edit', 'Edit'], ['discover_tools', 'Find tools'],
+  ['skill', 'Skill'], ['webfetch', 'Web page'], ['websearch', 'Web search']]) {
   const card = render({kind:'tool', name, status:'succeeded'});
   assert.equal(card.firstChild.firstChild.textContent, title);
   assert.equal(card.children[1].textContent, name);

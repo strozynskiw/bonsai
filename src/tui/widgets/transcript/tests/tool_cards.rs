@@ -2124,7 +2124,7 @@ fn running_websearch_marks_only_an_active_domain_prompt_as_pending() {
         )));
 
     let rendered = rendered_text(transcript_lines(&app, 120)).join("\n");
-    assert!(rendered.contains("? websearch"), "got: {rendered}");
+    assert!(rendered.contains("? Web search"), "got: {rendered}");
     assert!(rendered.contains("awaiting permission"), "got: {rendered}");
 }
 
@@ -2549,6 +2549,10 @@ fn registered_chat_tool_labels_are_readable() {
         ("grep", "Search"),
         ("edit", "Edit"),
         ("discover_tools", "Find tools"),
+        ("read_files", "Read files"),
+        ("skill", "Skill"),
+        ("webfetch", "Web page"),
+        ("websearch", "Web search"),
         ("mcp__fixture__grep", "mcp__fixture__grep"),
     ] {
         let tool = ToolActivity::new(name.into(), name.into(), "{}".into(), now);
