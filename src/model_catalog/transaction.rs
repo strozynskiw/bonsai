@@ -630,7 +630,11 @@ fn durable_remove(path: &Path) -> Result<(), CatalogError> {
 }
 
 fn sync_file(path: &Path) -> Result<(), CatalogError> {
-    File::open(path)
+    // Windows only flushes a file that was opened for writing.
+    File::options()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)
         .and_then(|file| file.sync_all())
         .map_err(|source| CatalogError::WriteFile {
             path: path.to_path_buf(),
