@@ -40,6 +40,7 @@ pub(crate) mod repair_scope;
 mod repo_map;
 mod risk;
 mod robots;
+pub(crate) mod saved_output;
 pub(crate) mod schema;
 pub(crate) mod search;
 #[cfg(unix)]

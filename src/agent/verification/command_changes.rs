@@ -411,6 +411,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn output_bonsai_saved_is_not_a_change_but_other_files_beside_it_are() {
+        use crate::tool::saved_output::{FOLDER, IGNORE_FILE, IGNORE_RULES};
+
+        for (repository, capture) in [
+            (true, WorkspaceCapture::Git),
+            (true, WorkspaceCapture::FilesOnly),
+            (false, WorkspaceCapture::FilesOnly),
+        ] {
+            let project = tempfile::tempdir().unwrap();
+            let root = project.path();
+            if repository {
+                git(root, &["init", "-q"]);
+            }
+            std::fs::write(root.join("app.py"), "one\n").unwrap();
+            let before = baseline(root, capture).await;
+            std::fs::create_dir_all(root.join(FOLDER)).unwrap();
+            std::fs::write(root.join(IGNORE_FILE), IGNORE_RULES).unwrap();
+            std::fs::write(root.join(FOLDER).join("bash_1_2_3.txt"), "long\n").unwrap();
+            assert_eq!(before.changed_paths(root).await, Vec::<String>::new());
+
+            std::fs::write(root.join(".bonsai/config.toml"), "[tools]\n").unwrap();
+            assert_eq!(before.changed_paths(root).await, [".bonsai/config.toml"]);
+        }
+    }
+
+    #[tokio::test]
     async fn both_captures_show_what_a_command_did_to_each_file() {
         for capture in [WorkspaceCapture::Git, WorkspaceCapture::FilesOnly] {
             let repository = tempfile::tempdir().expect("temp repository");

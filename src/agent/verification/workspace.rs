@@ -1062,7 +1062,10 @@ fn list_project_files(
             let Ok(relative) = entry.path().strip_prefix(&walk_root) else {
                 return true;
             };
-            if in_repository {
+            // Its own ignore file only counts inside a repository.
+            if relative == Path::new(crate::tool::saved_output::FOLDER) {
+                false
+            } else if in_repository {
                 entry.file_name() != ".git"
             } else {
                 !generated_path(relative)

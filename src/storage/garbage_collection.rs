@@ -5,6 +5,8 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 
+use crate::tool::saved_output;
+
 use super::{BonsaiPaths, UPGRADE_BACKUP_DIR, session_owner, startup_lock};
 
 const MIGRATION_BACKUPS_TO_KEEP: usize = 2;
@@ -37,13 +39,13 @@ pub(crate) async fn collect_garbage(project_root: &Path) -> Result<GarbageCollec
                 !stamp.is_empty() && stamp.bytes().all(|byte| byte.is_ascii_digit())
             })
     })?;
-    let output_directory = project_root.canonicalize()?.join(".bonsai/tool-output");
+    let output_directory = project_root.canonicalize()?.join(saved_output::FOLDER);
     let tool_outputs = if output_directory
         .canonicalize()
         .as_ref()
         .is_ok_and(|actual| *actual == output_directory)
     {
-        prune_aged_files(&output_directory, is_bash_spool)?
+        prune_aged_files(&output_directory, saved_output::is_file_name)?
     } else {
         0
     };
@@ -64,20 +66,6 @@ pub(crate) async fn collect_garbage(project_root: &Path) -> Result<GarbageCollec
         tool_outputs,
         empty_legacy_database,
     })
-}
-
-fn is_bash_spool(name: &str) -> bool {
-    let Some(stamp) = name
-        .strip_prefix("bash_")
-        .and_then(|name| name.strip_suffix(".txt"))
-    else {
-        return false;
-    };
-    let fields = stamp.split('_').collect::<Vec<_>>();
-    (1..=3).contains(&fields.len())
-        && fields
-            .iter()
-            .all(|field| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 pub(super) fn backup_summary(directory: &Path) -> Result<String> {

@@ -634,6 +634,36 @@ async fn batch_check_rewrites_do_not_verify_the_restored_files() {
 }
 
 #[tokio::test]
+async fn long_check_output_does_not_hold_back_a_result_that_changes_ignore_rules() {
+    let project = Project::new("[verification]\ntest = ['seq 1 9000']\n").await;
+    std::fs::write(project.root.join(".gitignore"), "*.log\n").unwrap();
+    project
+        .combine(vec![
+            task("one", "writer", &[], vec![write("one.txt", "first\n")]),
+            task(
+                "two",
+                "writer",
+                &["one"],
+                vec![write("rules/.gitignore", "*.tmp\n")],
+            ),
+        ])
+        .await;
+    let [combined] = project.settled(1).await.try_into().unwrap();
+    assert_eq!(combined.outcome, Some(CheckoutOutcome::Succeeded));
+    merge(&project.db.storage, &combined.recovery_id)
+        .await
+        .unwrap();
+    assert_eq!(project.file("one.txt"), "first\n");
+    assert_eq!(project.file("rules/.gitignore"), "*.tmp\n");
+    assert!(
+        !project
+            .root
+            .join(crate::tool::saved_output::FOLDER)
+            .exists()
+    );
+}
+
+#[tokio::test]
 async fn batch_check_rewrites_during_replay_keep_the_unverified_part_separate() {
     let project =
         Project::new("[verification]\ntest = ['cat one.txt']\nbuild = ['sh pair.sh']\n").await;

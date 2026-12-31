@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-use crate::tool::{OutputTruncationContext, ToolExecutionContext};
+use crate::tool::{OutputTruncationContext, ToolExecutionContext, saved_output};
 
 pub(super) const MAX_OUTPUT_CHARS: usize = 30000;
 const PREVIEW_CHARS: usize = 2000;
@@ -243,11 +243,13 @@ impl CombinedOutput {
             seq
         );
         let project_root = self.project_root.clone();
-        let relative_path = PathBuf::from(".bonsai").join("tool-output").join(&filename);
-        let file =
-            tokio::task::spawn_blocking(move || create_spool_file(&project_root, &relative_path))
-                .await
-                .context("tool-output creation task failed")??;
+        let relative_path = PathBuf::from(saved_output::FOLDER).join(&filename);
+        let file = tokio::task::spawn_blocking(move || {
+            ignore_saved_output(&project_root);
+            create_spool_file(&project_root, &relative_path)
+        })
+        .await
+        .context("tool-output creation task failed")??;
         Ok(CombinedSpool {
             file: tokio::fs::File::from_std(file),
             filename,
@@ -274,7 +276,7 @@ impl CombinedOutput {
             .with_context(|| format!("Failed to flush tool-output file: {}", spool.filename))?;
 
         let preview: String = self.head.chars().take(self.budget.preview_chars).collect();
-        let saved_path = format!(".bonsai/tool-output/{}", spool.filename);
+        let saved_path = format!("{}/{}", saved_output::FOLDER, spool.filename);
         let body = format!(
             "{preview}\n\n[Output truncated: {} chars total]\nFull output saved to: {saved_path}\nUse Read tool to view full output.",
             self.total_chars
@@ -289,6 +291,22 @@ impl CombinedOutput {
             truncation: Some(truncation),
             total_chars: self.total_chars,
         })
+    }
+}
+
+/// Keep saved output out of Git. An existing file stays as it is, and a failure
+/// only means that Git lists the output.
+fn ignore_saved_output(project_root: &std::path::Path) {
+    use std::io::Write;
+
+    let rules = std::path::Path::new(saved_output::IGNORE_FILE);
+    if project_root.join(rules).symlink_metadata().is_ok() {
+        return;
+    }
+    let written = create_spool_file(project_root, rules)
+        .and_then(|mut file| Ok(file.write_all(saved_output::IGNORE_RULES.as_bytes())?));
+    if let Err(error) = written {
+        tracing::debug!(error = %format!("{error:#}"), "saved output is not ignored by Git");
     }
 }
 

@@ -273,6 +273,8 @@ persistent shell state (`cd` carries over between calls).
 - Output: in-memory cap 30,000 chars; beyond that the full output spools to
   `.bonsai/tool-output/` and the model receives a bounded preview plus a
   pointer to the spool file — output is annotated, never silently amputated.
+  The folder ignores itself in Git, so saved output never counts as a
+  project change.
 - `run_in_background: true` returns a `bg-N` task id (see `tasks`).
   `parallel: true` allows concurrent execution but does not update the
   persistent cwd. `interactive: true` allocates a PTY and returns a `pty-N`

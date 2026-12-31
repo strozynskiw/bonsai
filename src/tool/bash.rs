@@ -4325,6 +4325,15 @@ mod tests {
         let saved_output = summary_value(&rendered, "saved_output")
             .expect("truncated command should include saved_output");
         assert!(saved_output.starts_with(".bonsai/tool-output/"));
+        assert_eq!(
+            std::fs::read_to_string(
+                fixture
+                    .project_root
+                    .join(crate::tool::saved_output::IGNORE_FILE)
+            )
+            .unwrap(),
+            crate::tool::saved_output::IGNORE_RULES
+        );
         let combined_chars = summary_value(&rendered, "combined_output_chars")
             .and_then(|value| value.parse::<usize>().ok())
             .expect("summary should include total combined chars");

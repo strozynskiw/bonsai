@@ -64,6 +64,9 @@ impl Combination {
             expanded = run_git_bytes(root, scoped(&paths, &command), &[]).await?;
             ignored = entries(&expanded);
         }
+        // Long command output brings its own rule, which outranks any rule
+        // the candidate could change above it.
+        ignored.retain(|name| !is_saved_output(name));
         if overlaps_ignored(&ignored, &diff, fold) {
             return Ok(true);
         }
@@ -125,6 +128,16 @@ fn overlaps_ignored(ignored: &[&[u8]], diff: &[u8], fold: bool) -> bool {
     };
     changed.iter().any(|name| overlaps(name, &local))
         || local.iter().any(|name| overlaps(name, &changed))
+}
+
+fn is_saved_output(path: &[u8]) -> bool {
+    let folder = crate::tool::saved_output::FOLDER.as_bytes();
+    // The project can be a folder inside the repository.
+    path.windows(folder.len()).enumerate().any(|(start, part)| {
+        part == folder
+            && path.get(start + folder.len()) == Some(&b'/')
+            && (start == 0 || path[start - 1] == b'/')
+    })
 }
 
 fn is_rule(path: &[u8]) -> bool {
@@ -195,6 +208,15 @@ mod tests {
             assert!(is_rule(name));
         }
         assert!(!is_rule(b"src/other.gitignore"));
+    }
+
+    #[test]
+    fn saved_command_output_is_recognized_only_in_its_own_folder() {
+        assert!(is_saved_output(b".bonsai/tool-output/.gitignore"));
+        assert!(is_saved_output(b"app/.bonsai/tool-output/bash_1.txt"));
+        assert!(!is_saved_output(b".bonsai/tool-output"));
+        assert!(!is_saved_output(b".bonsai/config.toml"));
+        assert!(!is_saved_output(b"my.bonsai/tool-output/key"));
     }
 
     #[test]
