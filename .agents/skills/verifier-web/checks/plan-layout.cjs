@@ -33,7 +33,7 @@ async function check() {
         const first = await page.locator('#plan .plan-body').first().boundingBox();
         assert.ok(first.y + first.height <= 460, 'Show the goal on the first screen');
         if (width <= 760) {
-          assert.ok(await page.evaluate(() => ['.topbar .brand','#inbox-open','.plan-back','.plan-picker','.plan-options','.plan-head .primary'].every(selector => {
+          assert.ok(await page.evaluate(() => ['.topbar .brand','#inbox-open','.plan-head .back-button','.plan-picker','.plan-options','.plan-head .primary'].every(selector => {
             const item = document.querySelector(selector);
             const {left, top, width, height} = item.getBoundingClientRect();
             const target = document.elementFromPoint(left + width / 2, top + height / 2);

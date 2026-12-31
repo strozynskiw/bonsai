@@ -49,6 +49,21 @@ export function button(text, onClick, className = 'button') {
   return node;
 }
 
+/** The one way out of a page: top left, the same everywhere. */
+export function backButton(onClick, title = 'Back to chat') {
+  const node = button('', onClick, 'back-button');
+  node.append('←', el('span', '', ' Back'));
+  node.title = title;
+  return node;
+}
+
+/** A settings page starts with its name, its main action and one line about it. */
+export function pageHead(title, about, action) {
+  const head = el('div', 'settings-section-head');
+  head.append(el('h2', '', title), ...(action ? [action] : []), el('p', 'meta', about));
+  return head;
+}
+
 /** Display labels are separate from submitted values and optional help. */
 export function selectField(choices, label, style) {
   const select = /** @type {HTMLSelectElement} */ (el('select', style));

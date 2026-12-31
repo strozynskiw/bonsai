@@ -1,6 +1,6 @@
 // Settings pages for what a project can use: agents, skills and MCP servers.
 // The server owns the files; every change answers with the refreshed list.
-import { TRUST_HINT, button, el, leaveGuard, segments, liveRegion, plural } from './dom.js';
+import { TRUST_HINT, button, el, leaveGuard, pageHead, segments, liveRegion, plural } from './dom.js';
 import { modelLabel } from './mission.js';
 import { effortLabel } from './models.js';
 
@@ -94,13 +94,11 @@ class LibraryPage {
   constructor(hooks, { title, note, add }) {
     this.hooks = hooks;
     this.node = el('section', 'settings-section library');
-    this.head = el('div', 'lib-head');
     this.add = button(add, () => this.create(), 'button primary');
-    this.head.append(el('h2', '', title), this.add);
-    this.note = el('p', 'meta lib-note', note);
+    this.head = pageHead(title, note, this.add);
     this.error = liveRegion('alert', 'p', 'error');
     this.list = el('div');
-    this.node.append(this.head, this.note, this.error, this.list);
+    this.node.append(this.head, this.error, this.list);
     this.open = null;
   }
 
@@ -277,21 +275,21 @@ export class AgentsPage extends LibraryPage {
   leave() {
     this.editor.hidden = true;
     this.editor.replaceChildren();
-    for (const node of [this.head, this.note, this.list]) node.hidden = false;
+    this.head.hidden = this.list.hidden = false;
     this.dirty = false;
     this.guard(0);
   }
 
   edit(agent) {
     const own = !agent || agent.origin !== 'builtin';
-    for (const node of [this.head, this.note, this.list]) node.hidden = true;
+    this.head.hidden = this.list.hidden = true;
     this.error.textContent = '';
     const draft = { models: { model: null, effort: null, fallback_model: null, fallback_effort: null, ...agent?.models }, tools: agent?.tools ?? null, scope: null };
     const back = button('← Agents', async () => {
       if (this.dirty && !await this.hooks.confirm('Leave without saving?', 'Your changes to this agent are not saved.', 'Leave')) return;
       this.leave();
       this.draw();
-    }, 'link-button');
+    }, 'back-button');
     const head = el('div', 'lib-head');
     head.append(el('h2', '', agent?.name ?? 'New agent'));
     const place = el('p', 'meta lib-note', agent ? agent.place ?? agent.description : 'Bonsai decides when to use it from what you write under "What it is for".');

@@ -1,6 +1,6 @@
 // Saved plan library: inspect frozen snapshots and open one in a fresh,
 // idle planning session. Execution remains an explicit Start coding action.
-import { button, el, liveRegion, plural } from './dom.js';
+import { backButton, button, el, liveRegion, plural } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { findingWhere, orderFindings } from './plan.js';
 import { planTasks, progressNode, planGroups, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
@@ -45,11 +45,9 @@ export class PlanLibraryView {
     this.selection = 0;
     this.loading = false;
     const header = el('header', 'library-head');
-    this.back = button('← Back', actions.home, 'link-button');
-    this.title = el('h1', '', 'Saved plans');
-    this.title.tabIndex = -1;
+    this.back = backButton(actions.home);
     this.refresh = button('Refresh', () => this.open(this.selectedId));
-    header.append(this.back, this.title, this.refresh);
+    header.append(this.back, this.refresh);
     const rail = el('nav', 'library-list');
     rail.setAttribute('aria-label', 'Saved plans');
     this.filter = /** @type {HTMLInputElement} */ (el('input'));
@@ -63,12 +61,12 @@ export class PlanLibraryView {
     rail.append(this.filter, this.list, this.more);
     this.preview = el('article', 'library-preview');
     this.preview.setAttribute('aria-label', 'Saved plan preview');
-    this.backToList = button('← All saved plans', () => this.clearSelection(), 'link-button library-back');
+    this.backToList = button('← All saved plans', () => this.clearSelection(), 'back-button library-back');
     this.error = liveRegion('alert', 'p', 'error library-error');
     root.replaceChildren(header, this.error, rail, this.preview);
   }
 
-  focus() { (this.title.offsetWidth ? this.title : this.back).focus(); }
+  focus() { this.back.focus(); }
 
   previewMessage(message, className = 'meta') { this.preview.replaceChildren(this.backToList, el('p', className, message)); }
 

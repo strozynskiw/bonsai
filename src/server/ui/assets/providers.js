@@ -23,13 +23,15 @@ export async function authorizeProvider(api, refresh, { id, choose, apply } = {}
   const picker = el('div');
   const fields = el('fieldset');
   const back = button('‹ All providers', showList, 'link-button');
-  const cancel = button('Cancel', () => dialog.close());
+  const cancel = button('Close', () => dialog.close(), 'button quiet');
   const submit = el('button', 'button primary', 'Connect');
   submit.type = 'submit';
   const retry = button('Try again', () => saved ? showModels() : load());
   const actions = el('div', 'confirm-actions');
-  actions.append(cancel, retry, submit);
-  form.append(back, title, hint, picker, fields, error, actions);
+  actions.append(retry, submit);
+  const head = el('header');
+  head.append(title, cancel);
+  form.append(head, back, hint, picker, fields, error, actions);
   dialog.append(form);
   document.body.append(dialog);
 
@@ -113,7 +115,6 @@ export async function authorizeProvider(api, refresh, { id, choose, apply } = {}
     back.hidden = fields.hidden = submit.hidden = true;
     title.textContent = saved.label + ' saved';
     busy = cancel.disabled = false;
-    cancel.textContent = 'Done';
     await showModels();
   };
 

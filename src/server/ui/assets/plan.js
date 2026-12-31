@@ -4,7 +4,7 @@
 //
 // Every view projects the same plan and its stable dependency IDs (G9).
 // Comments use revision-bound source ranges checked by the server (G10).
-import { button, el, glyph, wireOptions, liveRegion, plural } from './dom.js';
+import { backButton, button, el, glyph, wireOptions, liveRegion, plural } from './dom.js';
 import { activityText, chatSpeaker } from './view.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
 import { planParts, draftingKey } from './plan-parts.js';
@@ -326,10 +326,8 @@ export class PlanView {
   }
 
   renderHead(title, plan, can, canSave) {
-    const back = button('', this.actions.close, 'plan-back');
-    back.setAttribute('aria-label', 'Back to chat');
-    back.append(glyph('M15 5l-7 7 7 7'), el('span', '', 'Chat'));
-    back.title = title;
+    const back = backButton(this.actions.close, title);
+    back.setAttribute('aria-label', 'Back');
     const picker = el('select', 'plan-picker');
     picker.setAttribute('aria-label', 'Plan view');
     picker.addEventListener('change', () => this.selectView(picker.value));

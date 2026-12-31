@@ -3,7 +3,7 @@
 // browser until sent; sending turns them into one follow-up message.
 import { acceptFix, historicalChecks, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, plural, renderCompletion, recordedDiff, renderEditPreview, reportTools, reportVerification, reviewActions, reviewTarget, uniqueReviewRequests, verificationPanel, verificationSummary } from './view.js';
 import { renderMarkdown } from './markdown.js';
-import { button as actionButton, selectField, leaveGuard, liveRegion, navigationKey, verticalStep } from './dom.js';
+import { backButton, button as actionButton, selectField, leaveGuard, liveRegion, navigationKey, verticalStep } from './dom.js';
 import { netCount } from './store.js';
 import { FinishPanel } from './finish.js';
 import { openConflicts } from './conflicts.js';
@@ -840,8 +840,7 @@ export class ReviewView {
 
   #header(title, inWorktree) {
     const head = el('header', 'review-head');
-    const back = textButton('← Back', () => this.actions.close());
-    back.title = title;
+    const back = backButton(() => this.actions.close(), title);
     const comments = this.entries();
     const counts = {};
     for (const comment of comments) {

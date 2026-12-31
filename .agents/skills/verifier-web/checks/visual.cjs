@@ -153,7 +153,7 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await page.locator('#settings-open').click();
     await page.locator('#settings').waitFor({ state: 'visible' });
     await matrix('settings', async () => page.locator('.settings-page').evaluate(n => { n.scrollTop = 0; }));
-    await page.locator('#settings').getByRole('button', { name: /^(← )?Back$/ }).click();
+    await page.locator('#settings').getByRole('button', { name: '← Back' }).click();
     await page.locator('#new-chat').waitFor({ state: 'visible' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.selectOption('.spawn-isolation', 'worktree');

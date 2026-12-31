@@ -1,5 +1,5 @@
 // The settings pages. Server policy stays read-only.
-import { TRUST_HINT, button, el, glyph, segments, selectField, liveRegion, plural } from './dom.js';
+import { TRUST_HINT, backButton, button, el, glyph, pageHead, segments, selectField, liveRegion, plural } from './dom.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { AgentsPage, McpPage, SkillsPage } from './library.js';
@@ -24,12 +24,10 @@ export function settingsError(code) {
   return 'Could not load project details. Try Refresh.';
 }
 
-function section(title, description) {
+function section(title, description, action) {
   const node = el('section', 'settings-section');
-  const head = el('div', 'settings-section-head');
-  head.append(el('h2', '', title), el('p', 'meta', description));
   const body = el('div', 'settings-section-body');
-  node.append(head, body);
+  node.append(pageHead(title, description, action), body);
   return { node, body };
 }
 
@@ -70,14 +68,13 @@ export class SettingsView {
     title.tabIndex = -1;
     this.refresh = button('Refresh', hooks.refresh);
 
-    const back = button('← Back', hooks.home, 'link-button settings-back');
     this.status = liveRegion('status', 'p', 'meta settings-status');
     this.error = liveRegion('alert', 'p', 'error');
-    const workspace = section('Project', 'Trust and limits');
-    const providers = section('Providers', 'Available connections');
-    providers.body.append(button('+ Connect provider', () => hooks.authorize(), 'button primary'), el('p', 'meta', 'Use an API key, your Codex CLI login or a custom endpoint.'));
-    const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'While this tab is hidden');
-    const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields');
+    const workspace = section('Project', 'Trust and limits for this folder.', this.refresh);
+    const providers = section('Providers', 'Use an API key, your Codex CLI login or a custom endpoint.',
+      button('Connect provider', () => hooks.authorize(), 'button primary'));
+    const notifications = section('Notifications', desktop ? 'Alerts for background chats in this workspace.' : 'Alerts while this tab is hidden.');
+    const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields.');
     const { mac } = hooks;
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
@@ -95,8 +92,8 @@ export class SettingsView {
     }
     shortcuts.body.append(rows(keys));
 
-    const about = section('About', 'Bonsai server');
-    const cleanup = section('Old chats', 'All projects, from the next start');
+    const about = section('About', 'The Bonsai server behind this page.');
+    const cleanup = section('Old chats', 'For all projects, from the next start.');
     cleanup.show = async () => {
       const failed = () => cleanup.body.replaceChildren(el('p', 'error', 'Setting unavailable.'));
       try {
@@ -147,7 +144,7 @@ export class SettingsView {
       }
     });
     notifications.body.append(master.row, this.notice, this.test, this.testError, this.alertError, kinds);
-    const appearance = section('Appearance', desktop ? 'Application' : 'This browser');
+    const appearance = section('Appearance', desktop ? 'Applies to this app.' : 'Applies to this browser.');
     const segment = (name, key, values) => {
       const row = el('div', 'settings-choice');
       const group = segments(name, values, values[0][0], id => this.#save(key, id));
@@ -169,7 +166,7 @@ export class SettingsView {
     this.preferenceError = liveRegion('alert', 'p', 'error');
     this.providerList = el('div');
     providers.body.append(this.providerList);
-    const defaults = section('New chats', 'What a new chat starts with');
+    const defaults = section('New chats', 'What a new chat starts with.');
     this.grid = defaults.body;
     this.project = el('strong', 'settings-folder');
     const menu = el('nav', 'settings-nav');
@@ -178,7 +175,7 @@ export class SettingsView {
     const library = el('div', 'settings-library');
     const page = el('div', 'settings-page');
     head.append(title);
-    menu.append(head, el('span', 'meta', 'Application'));
+    menu.append(backButton(hooks.home), head, el('span', 'meta', 'Application'));
     const tabs = new Map();
     this.commands = [];
     const choices = [];
@@ -220,9 +217,8 @@ export class SettingsView {
     };
     const { row, input } = preferenceSelect('Settings', choices, this.show);
     const mobile = el('div', 'settings-mobile');
-    mobile.append(row, button('Back', hooks.home, 'quiet'));
-    menu.append(back);
-    workspace.node.append(this.refresh, this.status, this.error);
+    mobile.append(backButton(hooks.home), row);
+    workspace.node.append(this.status, this.error);
     page.append(this.preferenceError, content);
     library.append(mobile, menu, page);
     root.replaceChildren(library);

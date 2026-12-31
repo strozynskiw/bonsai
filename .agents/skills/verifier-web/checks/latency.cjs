@@ -45,7 +45,7 @@ async function measure() {
         await visible('.composer:has(#stop[hidden])', 'finished');
         click('#settings-open');
         await visible('#settings-title', 'settings');
-        click('.settings-back');
+        click('.settings-nav .back-button');
         await visible('#message', 'back');
         click('#all-sessions');
         await visible('.card-open', 'board');

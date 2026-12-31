@@ -120,7 +120,7 @@ const line = code => {
   return document.activeElement;
 };
 open(1);
-assert.equal(root.all().find(n => n.dataset.reviewFocus === 'back').textContent, '← Back');
+assert.equal(root.all().find(n => n.dataset.reviewFocus === 'back').className, 'back-button');
 assert.ok(find('Review'));
 assert.ok(!find('0 comments'));
 line('one').input('Why?');

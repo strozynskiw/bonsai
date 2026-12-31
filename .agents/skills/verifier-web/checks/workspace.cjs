@@ -623,7 +623,7 @@ async function check() {
     await reset.click();
     await page.waitForFunction(() => document.querySelector('.spawn-model').textContent === 'mock-model');
     await page.setViewportSize({width:1250,height:800});
-    await click('.settings-back');
+    await click('.settings-nav .back-button');
     await visible('#spawn-text:focus');
     assert.equal(await page.inputValue('#spawn-text'), 'First task');
     await key('Shift+Enter');
@@ -693,7 +693,7 @@ async function check() {
     await click('#sidebar-more');
     await click('#saved-plans');
     await visible('#plan-library');
-    await click('.library-head .link-button');
+    await click('.library-head .back-button');
     await visible('#conversation');
     await click('#settings-open');
     await visible('#settings-title');
