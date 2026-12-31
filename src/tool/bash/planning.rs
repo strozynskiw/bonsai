@@ -280,12 +280,13 @@ fn resolve_system_executable(program: &str, dirs: &[&str]) -> Option<PathBuf> {
     if !dirs.contains(&"/usr/bin") {
         return None;
     }
-    [("usr", "/usr/bin"), ("mingw64", "/mingw64/bin")]
+    // The last three depend on the version and processor that Git is built for.
+    ["usr", "ucrt64", "mingw64", "clangarm64"]
         .into_iter()
-        .find(|(folder, _)| {
+        .find(|folder| {
             executable_file(&git.join(folder).join("bin").join(format!("{program}.exe")))
         })
-        .map(|(_, inside)| PathBuf::from(format!("{inside}/{program}")))
+        .map(|folder| PathBuf::from(format!("/{folder}/bin/{program}")))
 }
 
 #[cfg(not(windows))]
