@@ -538,8 +538,8 @@ export const TOOL_TITLES = {
   peers: 'Other agents',
   recall: 'Recall',
   skill: 'Skill',
-  tasks: 'Background tasks',
-  terminal: 'Interactive terminal',
+  tasks: 'Background',
+  terminal: 'Live terminal',
   webfetch: 'Web page',
   websearch: 'Web search',
 };
@@ -746,7 +746,7 @@ export function deliveryLabel(state) {
 
 export const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
 
-function toolCard(style, title, description, state, duration) {
+function toolCard(style, title, description, state, duration, origin) {
   const details = el('details', 'item tool ' + style);
   const summary = el('summary');
   const subject = READ_ONLY[title] === FILE_READ || title === 'read_symbol'
@@ -756,7 +756,7 @@ function toolCard(style, title, description, state, duration) {
   const status = el('span', 'tool-state', state);
   if (duration) status.append(el('span', 'tool-duration', duration));
   const label = TOOL_TITLES[title];
-  summary.append(el('span', 'name', label || title), subject, status);
+  summary.append(el('span', 'name', label || title), subject, ...(origin ? [el('span', 'tool-origin', origin)] : []), status);
   details.append(summary);
   if (label) details.append(el('div', 'command-meta mono', title));
   return {details, summary, status};
@@ -885,6 +885,9 @@ function taskResults(details, tasks, text) {
   return true;
 }
 
+// The version is for the model, which waits for anything newer.
+const WAIT_VERSION = /^Waiting for (\S+) (?:after|from semantic) version \d+\.$/;
+
 /** Typed activity only: human-readable output never becomes a route or id. */
 export function activityDetails(item) {
   const content = item.content ?? {};
@@ -893,17 +896,18 @@ export function activityDetails(item) {
   if (kind === 'context') {
     const untrusted = content.provenance?.type !== 'trusted';
     return { kind, title: 'Context', subject: untrusted ? content.provenance?.source || 'External source' : item.name,
-      state: untrusted ? 'Untrusted' : 'Trusted', text: content.content ?? '', untrusted };
+      state: TOOL_STATUS[item.status] ?? TOOL_STATUS.succeeded, text: content.content ?? '', untrusted };
   }
   if (kind !== 'wait' && kind !== 'background_task' && kind !== 'subagent') return null;
   const text = content.message ?? item.preview ?? '';
-  if (kind === 'wait') return { kind, title: 'Waiting', text };
+  if (kind === 'wait') return { kind, title: 'Waiting', text: text.replace(WAIT_VERSION, (_, id) =>
+    `Waiting for ${id.startsWith('bg') ? 'background task ' : 'terminal '}${id}.`) };
   const args = toolArgs(item);
   const state = inspection?.state;
-  return { kind, title: kind === 'subagent' ? 'Agent' : 'Background task',
+  return { kind, title: kind === 'subagent' ? 'Agent' : 'Background',
     subject: kind === 'subagent' ? String(args.agent ?? 'Delegated work') : String(args.command ?? 'Background command'),
     task: inspection?.task_id ?? content.task_id ?? content.subtask_id,
-    state: ({ pending: 'Starting', running: 'Running', succeeded: 'Completed', failed: 'Failed', timed_out: 'Timed out', stopped: 'Stopped', cancelled: 'Cancelled' })[state] ?? 'Recorded',
+    state: ({ pending: 'Starting', running: 'Running', succeeded: TOOL_STATUS.succeeded, failed: 'Failed', timed_out: 'Timed out', stopped: 'Stopped', cancelled: 'Cancelled' })[state] ?? 'Recorded',
     text,
   };
 }
@@ -913,10 +917,9 @@ function renderActivity(item, activity, inspect) {
   if (kind === 'wait') return el('div', 'item activity-wait meta', text);
   const context = kind === 'context';
   const read = context && Object.hasOwn(READ_ONLY, item.name);
-  const outcome = context && item.status !== 'succeeded' && TOOL_STATUS[item.status];
-  const {details, status} = toolCard('activity-card ' + (context ? 'context-result' : kind),
+  const {details, status} = toolCard('activity-card ' + (context ? 'context-result ' + (item.status ?? 'succeeded') : kind),
     read ? item.name : activity.title, (read && summarizeArgs(item)) || subject,
-    outcome ? outcome + ' · ' + state : state);
+    state, undefined, untrusted && 'untrusted content');
   if (context) {
     details.dataset.trust = untrusted ? 'untrusted' : 'trusted';
     // Only collapse complete, native grep frames. Preserve other provenance and diagnostics.

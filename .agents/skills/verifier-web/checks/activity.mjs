@@ -10,10 +10,15 @@ assert.equal(live.sandbox, sandbox);
 assert.ok(!applySnapshot(live, { session_id: 7, state: 'unloaded' }).sandbox);
 
 const context = activityDetails({ name: 'web_fetch', content: { type: 'context', provenance: { type: 'untrusted', source: '<script>external</script>' }, content: '<b>inert</b>' } });
-assert.equal(context.state, 'Untrusted');
+assert.equal(context.state, 'Done', 'the status says whether the step finished');
+assert.equal(context.untrusted, true);
 assert.equal(context.text, '<b>inert</b>');
 assert.equal(context.subject, '<script>external</script>');
-assert.equal(activityDetails({ content: { type: 'context', provenance: { type: 'trusted' } } }).state, 'Trusted');
+assert.equal(activityDetails({ content: { type: 'context', provenance: { type: 'trusted' } } }).untrusted, false);
+const wait = message => activityDetails({ content: { type: 'wait', message } }).text;
+assert.equal(wait('Waiting for bg-1 after version 44.'), 'Waiting for background task bg-1.');
+assert.equal(wait('Waiting for term-2 from semantic version 3.'), 'Waiting for terminal term-2.');
+assert.equal(wait('Waiting for bg-1 after version 44. More'), 'Waiting for bg-1 after version 44. More');
 assert.equal(activityDetails({ content: { type: 'wait', message: 'Waiting for work' } }).text, 'Waiting for work');
 assert.equal(activityDetails({ name: 'agent', preview: 'sub-1: started' }), null, 'never parse human text into references');
 assert.equal(activityDetails({ content: { type: 'subagent', subtask_id: 'sub-1' } }).state, 'Recorded', 'a tool launch result alone does not prove a live child');

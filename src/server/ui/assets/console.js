@@ -814,7 +814,8 @@ export function createConsole({
     const attempt = saved && saved.token === target.token ? saved : null;
     if (!resume.hidden) {
       again.textContent = target.interrupted ? 'Resume' : 'Retry';
-      const text = attempt?.message || target.summary;
+      const text = attempt?.message || (target.interrupted
+        ? 'Stopped before it finished. Resume goes on with: ' + target.summary.replace(/^Next · /, '') : target.summary);
       // A repeated request can be long. Never shorten a recovery error.
       recap.classList.toggle('excerpt', target.interrupted && !attempt?.message);
       if (recap.textContent !== text) recap.textContent = text;

@@ -182,7 +182,7 @@ const interrupted = {...revised, version:3, status:'interrupted'};
 render([first, second, interrupted, glob]);
 assert.equal(transcript.children.length, 3);
 assert.equal(document.activeElement, cache.get('c').node.firstChild);
-assert.equal(document.activeElement.children.at(-1).textContent, 'Interrupted · Untrusted');
+assert.deepEqual(document.activeElement.children.slice(-2).map(n => n.textContent), ['untrusted content', 'Interrupted']);
 
 // The same disclosure helpers serve the Activity drawer and chat snapshots.
 {

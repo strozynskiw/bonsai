@@ -574,7 +574,7 @@ option { background: var(--surface); color: var(--text); }
 :is(.reasoning,.tool) summary:hover { color: var(--text-2); }
 .reasoning .body { color: var(--muted); font-size: var(--type-small); white-space: pre-wrap; margin-top: 6px; }
 .reasoning[open] .body { padding-left: 16px; border-left: 1px solid var(--border); line-height: 1.65; }
-.tool summary .name { flex: none; max-width: 12ch; color: var(--link); font: 600 var(--type-small)/1.5 var(--sans); overflow-wrap: anywhere; }
+.tool summary .name { flex: none; width: 12ch; color: var(--link); font: 600 var(--type-small)/1.5 var(--sans); overflow-wrap: anywhere; }
 .tool > summary { align-items: center; min-height: 32px; }
 .tool-duration, .group-duration { color: var(--meta); font-size: var(--type-meta); font-variant-numeric: tabular-nums; font-weight: 400; }
 .tool-duration { margin-left: 10px; }
@@ -584,6 +584,8 @@ option { background: var(--surface); color: var(--text); }
 .item.assistant .md :is(ul,ol) li::marker { color: var(--accent); }
 
 .tool .subject { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.tool-origin { margin-left: auto; flex: none; font-size: var(--type-meta); color: var(--meta); }
+.tool-origin + .tool-state { margin-left: 0; }
 .tool-state { margin-left: auto; flex: none; font-size: var(--type-meta); color: var(--meta); }
 .tool.running .tool-state { color: var(--attention); }
 .tool.failed .tool-state { color: var(--error); }
@@ -623,10 +625,12 @@ option { background: var(--surface); color: var(--text); }
 .tool.failed > summary { font-weight: 600; }
 .tool.failed summary { color: var(--error); }
 .tool pre { white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; color: var(--text-2); }
-.activity-card { border-left: 2px solid var(--border); padding-left: 12px; }
+.activity-card:not(.context-result) { border-left: 2px solid var(--border); padding-left: 12px; }
+@media (min-width: 761px) { .activity-card:not(.context-result) { margin-left: -14px; } }
 .activity-card.subagent { border-color: var(--link); }
 .activity-card.background_task { border-color: var(--accent); }
 .activity-card[data-state="running"] .tool-state { color: var(--accent); }
+.activity-card[data-state="succeeded"] > summary .tool-state { color: var(--accent); }
 .activity-card:is([data-state="failed"],[data-state="timed_out"]) .tool-state { color: var(--error); }
 .activity-intro { display: flex; gap: 12px; align-items: baseline; margin: 8px 0; color: var(--muted); font-size: var(--type-small); }
 .activity-intro p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -641,8 +645,9 @@ option { background: var(--surface); color: var(--text); }
 .activity-wait { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--type-small); }
 .activity-wait::before { content: '…' / ''; margin-right: 12px; }
 @media (max-width: 640px) {
-  .transcript > .activity-card > summary { min-height: 44px; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-  .transcript > .activity-card > summary .subject { flex-basis: calc(100% - 24px); order: 1; padding-left: 16px; }
+  .transcript > .activity-card:not(.context-result) > summary { min-height: 44px; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+  .transcript > .activity-card:not(.context-result) > summary .subject { flex-basis: calc(100% - 24px); order: 1; padding-left: 16px; }
+  .tool summary .name { width: 10ch; }
   .activity-intro { display: block; }
   .activity-intro p { margin-top: 6px; }
   .inspection-controls { align-items: flex-start; }
