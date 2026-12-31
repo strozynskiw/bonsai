@@ -556,12 +556,12 @@ variables are listed in [Providers](providers.md#built-in-connections).
 
 ## `/settings`
 
-`/settings` covers the main runtime preferences without file editing: model,
-autonomy, self-review, context (smol), default credential store, appearance
-(serenity, theme), per-run budgets (max turns, run time, generation, output,
+`/settings` covers the main runtime preferences without file editing: model
+(model, smol mode, where keys are stored), safety (autonomy, self-review,
+command sandbox, sandbox network), appearance (serenity, theme), chats (vim
+mode, deleting old chats, support log), per-run budgets (max turns, run time, generation, output,
 tool time, parallel agents), session budgets (tokens, turns, output, compute,
-cost), session alerts
-(tokens, turns, time, cost), and sandbox (confinement, network). Hard budgets
+cost), and session alerts (tokens, turns, time, cost). Hard budgets
 are off by default; session alerts ship conservative soft defaults you can
 raise or disable per row, and command-line limits still override saved values
 for that run.

@@ -1358,7 +1358,7 @@ fn mode_picker_collapses_to_selected_value_when_too_narrow() {
 #[test]
 fn settings_wide_layout_shows_every_section_in_two_columns() {
     let rows = expanded_settings_rows();
-    let area = Rect::new(0, 0, 220, 24);
+    let area = Rect::new(0, 0, 240, 24);
     let buffer = render_settings_to_buffer(area, &rows, 1);
     let text = buffer_text(&buffer);
     let (model_x, _) = find_cell(&buffer, "Model").expect("model section should render");
@@ -1385,7 +1385,7 @@ fn settings_wide_layout_shows_every_section_in_two_columns() {
         "the balanced split should keep Appearance in the left pane"
     );
     assert!(
-        text.contains("Sandbox"),
+        text.contains("Session alerts"),
         "bottom section should render: {text}"
     );
     assert!(
@@ -1397,13 +1397,18 @@ fn settings_wide_layout_shows_every_section_in_two_columns() {
 #[test]
 fn settings_wide_table_aligns_controls_and_descriptions() {
     let rows = expanded_settings_rows();
-    let area = Rect::new(0, 0, 220, 20);
+    let area = Rect::new(0, 0, 240, 20);
     let buffer = render_settings_to_buffer(area, &rows, 1);
     let text = buffer_text(&buffer);
     let (_, max_turns_y) = find_cell(&buffer, "max turns").expect("max turns should render");
     let (_, run_time_y) = find_cell(&buffer, "run time").expect("run time should render");
-    let max_turns = row_text(&buffer, max_turns_y);
-    let run_time = row_text(&buffer, run_time_y);
+    // Both rows share their line with a setting of the left column.
+    let from = |y, key: &str| {
+        let row = row_text(&buffer, y);
+        row[row.find(key).expect("key on its row")..].to_owned()
+    };
+    let max_turns = from(max_turns_y, "max turns");
+    let run_time = from(run_time_y, "run time");
 
     assert!(
         max_turns.contains("[off]  25  50  100  250"),
@@ -1451,7 +1456,7 @@ fn settings_narrow_table_prioritizes_key_and_selected_value() {
     let buffer = render_settings_to_buffer(area, &rows, 1);
     let text = buffer_text(&buffer);
 
-    assert!(text.contains("level"), "setting key missing: {text}");
+    assert!(text.contains("autonomy"), "setting key missing: {text}");
     assert!(text.contains("balanced"), "selected value missing: {text}");
     assert!(
         !text.contains("auto-accept") && !text.contains("foreground, across resumes"),
@@ -1580,7 +1585,19 @@ fn network_display_is_legible_in_narrow_settings_mode_and_sandbox() {
         .unwrap();
     let text = buffer_text(&render_settings_to_buffer(area, &rows, review));
     assert!(text.contains("currently off"), "{text}");
-    let settings = render_settings_to_buffer(area, &rows, rows.len() - 1);
+    let network = rows
+        .iter()
+        .position(|row| {
+            matches!(
+                row,
+                SettingsRow::Choice {
+                    id: SettingId::SandboxNetwork,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let settings = render_settings_to_buffer(area, &rows, network);
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         PickerModal::ModePicker {
             rows: Vec::new(),
@@ -1601,26 +1618,61 @@ fn network_display_is_legible_in_narrow_settings_mode_and_sandbox() {
 }
 
 #[test]
-fn settings_narrow_layout_keeps_last_selection_visible() {
+fn settings_keep_every_heading_and_name_at_80x24() {
     let app = crate::tui::test_utils::app();
     let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let review = rows
+        .iter()
+        .position(|row| {
+            matches!(
+                row,
+                SettingsRow::Choice {
+                    id: SettingId::SelfReview,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    for (width, height) in [(80, 24), (120, 36)] {
+        let area = Rect::new(0, 0, width, height);
+        let mut app = crate::tui::test_utils::app();
+        app.modal = Some(ModalKind::Manager(ManagerModal::Settings {
+            rows: rows.clone(),
+            cursor: review,
+        }));
+        let text = buffer_text(&render_app_to_buffer(area, &app));
+        for (_, row) in crate::tui::settings::visible_rows(&rows) {
+            let name = match row {
+                SettingsRow::Header(name) => name,
+                SettingsRow::Section { label, .. } => label,
+                SettingsRow::Choice { key, .. } | SettingsRow::Action { key, .. } => key,
+            };
+            assert!(text.contains(name), "{width}x{height} hides {name}: {text}");
+        }
+        assert!(text.contains("currently off"), "{width}x{height}: {text}");
+    }
+}
+
+#[test]
+fn settings_narrow_layout_keeps_last_selection_visible() {
+    let rows = expanded_settings_rows();
     let cursor = rows.len() - 1;
     let area = Rect::new(0, 0, 72, 12);
     let buffer = render_settings_to_buffer(area, &rows, cursor);
     let text = buffer_text(&buffer);
-    let (_, network_y) = find_cell(&buffer, "network").expect("last setting should render");
-    let network_row = row_text(&buffer, network_y);
+    let (_, cost_y) = find_cell(&buffer, "exact cost").expect("last setting should render");
+    let cost_row = row_text(&buffer, cost_y);
 
     assert!(
-        network_row.contains('>'),
-        "last setting should retain the focus marker: {network_row}"
+        cost_row.contains('>'),
+        "last setting should retain the focus marker: {cost_row}"
     );
     assert!(
-        text.contains("Sandbox"),
+        text.contains("Session alerts"),
         "last section should render: {text}"
     );
     assert!(
-        !text.contains("Autonomy"),
+        !text.contains("autonomy"),
         "narrow list should window away from the top: {text}"
     );
 }
@@ -1939,5 +1991,79 @@ fn project_history_cannot_be_deleted_under_a_resize_message() {
                 HistoryAction::Confirm
             )))
         ));
+    }
+}
+
+#[test]
+fn a_list_that_continues_shows_a_scrollbar() {
+    let _guard = crate::tui::theme::TEST_LOCK.blocking_lock();
+    let providers = (0..24)
+        .map(|index| ProviderOption {
+            provider_id: format!("p{index}"),
+            provider_label: format!("Provider {index}"),
+            authorized: false,
+            current: false,
+            uses_endpoint_auth_form: false,
+        })
+        .collect::<Vec<_>>();
+    let settings = expanded_settings_rows();
+    let popups = [
+        ModalKind::Picker(PickerModal::ThemePicker {
+            cursor: 0,
+            original_theme: "forest".to_string(),
+        }),
+        ModalKind::Picker(PickerModal::AuthorizeProviderPicker {
+            offset: Default::default(),
+            providers,
+            query: String::new(),
+            cursor: 0,
+        }),
+        ModalKind::Manager(ManagerModal::Settings {
+            cursor: 1,
+            rows: settings,
+        }),
+    ];
+    for kind in popups {
+        let has_bar = |height| {
+            let area = Rect::new(0, 0, 80, height);
+            let buffer = render_kind_to_buffer(area, kind.clone());
+            let popup = modal_area(area, &kind);
+            (popup.top()..popup.bottom()).any(|y| {
+                (popup.right() - 3..popup.right() - 1).any(|x| buffer[(x, y)].symbol() == "┃")
+            })
+        };
+        assert!(has_bar(24), "nothing shows that it continues: {kind:?}");
+        assert!(!has_bar(60), "everything is visible: {kind:?}");
+    }
+}
+
+#[test]
+fn skills_keep_their_list_above_long_instructions() {
+    use crate::tui::skill_manager::{SkillRow, SkillRowKind};
+    let rows = ["first-skill", "second-skill", "third-skill"]
+        .map(|name| SkillRow {
+            name: name.to_string(),
+            description: String::new(),
+            source: "project".to_string(),
+            kind: SkillRowKind::Project,
+            activation_hint: String::new(),
+            body: "One long instruction.\n".repeat(60),
+            loaded: false,
+            disabled: false,
+            disablable: true,
+        })
+        .to_vec();
+    let kind = ModalKind::Manager(ManagerModal::SkillManager { rows, cursor: 1 });
+    for (width, height) in [(80, 24), (120, 36)] {
+        let area = Rect::new(0, 0, width, height);
+        let text = buffer_text(&render_kind_to_buffer(area, kind.clone()));
+        for part in [
+            "  first-skill",
+            "> second-skill",
+            "  third-skill",
+            "One long instruction.",
+        ] {
+            assert!(text.contains(part), "{width}x{height} hides {part}: {text}");
+        }
     }
 }

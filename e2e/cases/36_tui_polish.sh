@@ -19,23 +19,23 @@ tui_start 140 38 '(Coding|Planning) ·' keep || e2e_done
 forbid "skipped setup stays dismissed after restarting" "Welcome to Bonsai"
 tui_keys Escape
 tui_keys "/settings" Enter
-for section in Model Autonomy Self-review Context Credentials Appearance Diagnostics Sandbox; do
+for section in Model Safety Appearance Chats; do
   expect "settings groups include $section" "$section"
 done
 expect "budgets start collapsed" "[+] Budgets"
 expect "session alerts start collapsed" "[+] Session alerts"
 tui_keys Home
 expect "settings starts on a control rather than a header" "> model"
-tui_keys Down
-expect "settings navigation skips the Autonomy header" "> level"
-tui_keys Home Down Down Down Down Down Down
+tui_keys Down Down Down
+expect "settings navigation skips the Safety header" "> autonomy"
+tui_keys Home Down Down Down Down Down Down Down Down
 expect "theme is selectable under Appearance" "> theme"
 tui_keys Enter
 expect "theme action opens the theme picker" "Themes"
 tui_keys Escape
 expect "picker returns to settings" "Settings"
-tui_keys Home Down Down Down Down Down Down Down
-expect "vim mode is selectable under Composer" "> vim mode"
+tui_keys Home Down Down Down Down Down Down Down Down Down
+expect "vim mode is selectable under Chats" "> vim mode"
 tui_keys Down Down Down
 expect "budget section can receive focus" "> [+] Budgets"
 tui_keys Enter
@@ -46,8 +46,10 @@ expect "budget section collapses again" "[+] Budgets"
 tx resize-window -t "$E2E_SESSION" -x 90 -y 20
 tx resize-pane -t "$E2E_SESSION" -x 90 -y 20
 tui_keys End
-expect "narrow settings retain the current group header" "Sandbox"
-expect "narrow settings retain the selected control" "> network"
+expect "narrow settings reach the last group" "> [+] Session alerts"
+tui_keys Home Down Down Down Down Down Down
+expect "narrow settings retain the current group header" "Safety"
+expect "narrow settings retain the selected control" "> sandbox network"
 expect "narrow settings retain the close hint" "Esc"
 tui_keys Home
 expect "narrow settings can return to the first control" "> model"

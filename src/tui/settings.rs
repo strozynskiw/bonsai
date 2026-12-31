@@ -31,6 +31,7 @@ const BUDGET_SESSION_TIME_VALUES: &[&str] = &["off", "30m", "60m", "120m", "240m
 const BUDGET_SESSION_COST_VALUES: &[&str] = &["off", "$1", "$5", "$10", "$25", "$50"];
 
 /// Build grouped settings rows from the app state and the live SMOL profile.
+/// Every name makes sense without its heading, because a long list scrolls.
 pub(crate) fn seed_settings_rows(
     app: &AppState,
     smol_profile: crate::smol::SmolProfile,
@@ -38,11 +39,11 @@ pub(crate) fn seed_settings_rows(
     let mut rows = Vec::new();
 
     append_model_settings(&mut rows, app, smol_profile);
+    append_safety_settings(&mut rows, app);
     append_display_settings(&mut rows, app);
     append_run_limits(&mut rows, app);
     append_session_limits(&mut rows, app);
     append_session_alerts(&mut rows, app);
-    append_sandbox_settings(&mut rows, app);
     rows
 }
 
@@ -58,32 +59,9 @@ fn append_model_settings(
         value: crate::tui::pickers::short_model_label(&app.model).to_string(),
     });
 
-    rows.push(SettingsRow::Header("Autonomy"));
-    rows.push(SettingsRow::Choice {
-        id: SettingId::Autonomy,
-        key: "level",
-        values: AUTONOMY_VALUES,
-        current: index_of(AUTONOMY_VALUES, app.modes.approval_level.label()),
-        note: None,
-    });
-
-    rows.push(SettingsRow::Header("Self-review"));
-    rows.push(SettingsRow::Choice {
-        id: SettingId::SelfReview,
-        key: "mode",
-        values: SELF_REVIEW_VALUES,
-        current: index_of(SELF_REVIEW_VALUES, app.modes.self_review_mode.label()),
-        note: app
-            .modes
-            .self_review_mode
-            .auto_note(app.modes.approval_level)
-            .map(str::to_string),
-    });
-
-    rows.push(SettingsRow::Header("Context"));
     rows.push(SettingsRow::Choice {
         id: SettingId::Smol,
-        key: "smol",
+        key: "smol mode",
         values: SMOL_VALUES,
         current: index_of(SMOL_VALUES, smol_profile.preference.as_str()),
         note: Some(format!(
@@ -93,13 +71,54 @@ fn append_model_settings(
         )),
     });
 
-    rows.push(SettingsRow::Header("Credentials"));
     rows.push(SettingsRow::Choice {
         id: SettingId::CredentialStorage,
-        key: "default store",
+        key: "store keys in",
         values: CREDENTIAL_VALUES,
         current: index_of(CREDENTIAL_VALUES, app.credential_persistence.as_str()),
         note: Some("each authorization can override".to_string()),
+    });
+}
+
+fn append_safety_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
+    rows.push(SettingsRow::Header("Safety"));
+    rows.push(SettingsRow::Choice {
+        id: SettingId::Autonomy,
+        key: "autonomy",
+        values: AUTONOMY_VALUES,
+        current: index_of(AUTONOMY_VALUES, app.modes.approval_level.label()),
+        note: None,
+    });
+    rows.push(SettingsRow::Choice {
+        id: SettingId::SelfReview,
+        key: "self-review",
+        values: SELF_REVIEW_VALUES,
+        current: index_of(SELF_REVIEW_VALUES, app.modes.self_review_mode.label()),
+        note: app
+            .modes
+            .self_review_mode
+            .auto_note(app.modes.approval_level)
+            .map(str::to_string),
+    });
+
+    let confinement_on = app.sandbox.as_ref().is_some_and(|s| s.is_enabled());
+    rows.push(SettingsRow::Choice {
+        id: SettingId::SandboxConfinement,
+        key: "command sandbox",
+        values: TOGGLE_VALUES,
+        current: usize::from(confinement_on),
+        note: sandbox_confinement_note(app),
+    });
+    let mode = app
+        .sandbox
+        .as_ref()
+        .map_or(crate::sandbox::NetworkMode::Allow, |s| s.network_mode());
+    rows.push(SettingsRow::Choice {
+        id: SettingId::SandboxNetwork,
+        key: "sandbox network",
+        values: NETWORK_VALUES,
+        current: mode as usize,
+        note: sandbox_network_note(app),
     });
 }
 
@@ -118,7 +137,7 @@ fn append_display_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
         value: crate::tui::theme::current_theme_name().to_string(),
     });
 
-    rows.push(SettingsRow::Header("Composer"));
+    rows.push(SettingsRow::Header("Chats"));
     rows.push(SettingsRow::Choice {
         id: SettingId::VimMode,
         key: "vim mode",
@@ -129,11 +148,9 @@ fn append_display_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
             .vim_mode_configured
             .then(|| "config.toml decides at startup".to_string()),
     });
-
-    rows.push(SettingsRow::Header("Sessions"));
     rows.push(SettingsRow::Choice {
         id: SettingId::HistoryCleanup,
-        key: "delete after",
+        key: "delete old chats after",
         values: crate::storage::HistoryCleanup::LABELS,
         current: index_of(
             crate::storage::HistoryCleanup::LABELS,
@@ -141,8 +158,6 @@ fn append_display_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
         ),
         note: Some("completed only; archived stay".to_string()),
     });
-
-    rows.push(SettingsRow::Header("Diagnostics"));
     rows.push(SettingsRow::Choice {
         id: SettingId::SupportLog,
         key: "support log",
@@ -288,29 +303,6 @@ fn append_session_alerts(rows: &mut Vec<SettingsRow>, app: &AppState) {
         values: BUDGET_SESSION_COST_VALUES,
         current: session_cost_index(app.run_budget.alert_session_cost_micros),
         note: Some("warn before submit; disabled if unpriced".to_string()),
-    });
-}
-
-fn append_sandbox_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
-    rows.push(SettingsRow::Header("Sandbox"));
-    let confinement_on = app.sandbox.as_ref().is_some_and(|s| s.is_enabled());
-    rows.push(SettingsRow::Choice {
-        id: SettingId::SandboxConfinement,
-        key: "confinement",
-        values: TOGGLE_VALUES,
-        current: usize::from(confinement_on),
-        note: sandbox_confinement_note(app),
-    });
-    let mode = app
-        .sandbox
-        .as_ref()
-        .map_or(crate::sandbox::NetworkMode::Allow, |s| s.network_mode());
-    rows.push(SettingsRow::Choice {
-        id: SettingId::SandboxNetwork,
-        key: "network",
-        values: NETWORK_VALUES,
-        current: mode as usize,
-        note: sandbox_network_note(app),
     });
 }
 
@@ -551,18 +543,20 @@ mod tests {
         let app = app();
         let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
         // The section headers group related rows.
-        assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 12);
+        assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 6);
         // First selectable is the Model action, not the "Model" header.
         assert!(rows[first_selectable(&rows)].is_selectable());
         assert_eq!(rows[first_selectable(&rows)].id(), Some(SettingId::Model));
     }
 
     #[test]
-    fn theme_belongs_to_appearance_and_support_log_to_diagnostics() {
+    fn settings_sit_under_the_group_they_belong_to() {
         let rows = seed_settings_rows(&app(), smol_profile(crate::smol::SmolPreference::Off));
         for (setting, expected_group) in [
+            (SettingId::Smol, "Model"),
+            (SettingId::SandboxNetwork, "Safety"),
             (SettingId::Theme, "Appearance"),
-            (SettingId::SupportLog, "Diagnostics"),
+            (SettingId::SupportLog, "Chats"),
         ] {
             let group = rows
                 .iter()

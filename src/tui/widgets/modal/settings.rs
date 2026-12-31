@@ -21,7 +21,7 @@ struct SettingsTableLayout {
     show_descriptions: bool,
 }
 
-/// Render `/settings` as a full-screen responsive surface. Wide terminals split
+/// Render `/settings` as a responsive surface. Wide terminals split
 /// complete sections across two columns; narrow terminals use one windowed list.
 /// Both layouts keep the focused row visible and hide folded section contents.
 pub(super) fn render_settings(
@@ -46,7 +46,11 @@ pub(super) fn render_settings(
     }
     let cursor = cursor.min(rows.len().saturating_sub(1));
 
-    let footer = if content.width < 94 {
+    // Each row explains itself when there is room. Otherwise the line above the
+    // keys explains the selected one.
+    let notes_shown = settings_columns_fit(content, rows)
+        || settings_table_layout(rows, usize::from(content.width)).show_descriptions;
+    let footer = if !notes_shown {
         let hint = if restart {
             "Restart to load trusted project features".to_owned()
         } else {
@@ -61,7 +65,6 @@ pub(super) fn render_settings(
                 _ => "Left/Right cycles the selected value".into(),
             }
         };
-        // Keep the selected setting's explanation intact on narrow screens.
         let full = format!("Choices apply live · {hint}");
         let mut lines = if full.width() <= usize::from(content.width) {
             vec![modal_subtitle(full)]
@@ -91,33 +94,7 @@ pub(super) fn render_settings(
         .split(content);
     let body_area = regions[0];
 
-    if (40..94).contains(&content.width) {
-        let mut visible = crate::tui::settings::visible_rows(rows)
-            .filter(|(_, r)| !matches!(r, SettingsRow::Header(label) if *label!="Sandbox" && *label!="Appearance"))
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        let current = visible.iter().position(|i| *i == cursor).unwrap_or(0);
-        let range = visible_picker_rows(visible.len(), current, body_area.height as usize);
-        let mut table = settings_table_layout(rows, body_area.width as usize);
-        table.control_display = ControlDisplay::Selected;
-        table.show_descriptions = false;
-        table.control_width = (body_area.width as usize).saturating_sub(table.key_width + 5);
-        let lines = visible
-            .drain(range)
-            .map(|i| {
-                let mut row = rows[i].clone();
-                if let SettingsRow::Choice { key, .. } | SettingsRow::Action { key, .. } = &mut row
-                    && matches!(*key, "level" | "mode" | "default store")
-                    && let Some(SettingsRow::Header(name)) =
-                        i.checked_sub(1).and_then(|i| rows.get(i))
-                {
-                    *key = name;
-                }
-                settings_row_line(&row, i == cursor, table)
-            })
-            .collect::<Vec<_>>();
-        f.render_widget(Paragraph::new(lines).style(theme::panel()), body_area);
-    } else if settings_columns_fit(body_area, rows) {
+    if settings_columns_fit(body_area, rows) {
         render_settings_columns(f, body_area, rows, cursor);
     } else {
         render_settings_column(f, body_area, rows, 0, cursor);
@@ -207,7 +184,14 @@ fn render_settings_column(
         .map(|(index, _)| index)
         .collect();
     let spacious = settings_spacious_height(rows, &visible) <= area.height as usize;
-    let lines = window_settings_rows(rows, &visible, local_cursor, area.height as usize)
+    let window = window_settings_rows(rows, &visible, local_cursor, area.height as usize);
+    // A heading pinned to the first line stands in for the row it covers.
+    let end = window
+        .last()
+        .and_then(|last| visible.iter().position(|index| index == last))
+        .map_or(0, |last| last + 1);
+    let shown = end - window.len()..end;
+    let lines = window
         .into_iter()
         .flat_map(|index| {
             let gap = (spacious && index > 0 && rows[index].is_header()).then(Line::default);
@@ -218,7 +202,7 @@ fn render_settings_column(
             )))
         })
         .collect::<Vec<_>>();
-    f.render_widget(Paragraph::new(lines).style(theme::panel()), area);
+    render_list(f, area, ListView::new(lines, shown, visible.len()));
 }
 
 fn window_settings_rows(

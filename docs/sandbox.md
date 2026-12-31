@@ -283,7 +283,7 @@ Anonymous HTTPS reads have their own narrower resource scope.
   The old aliases `net on` and `net off` still turn the **block** on and off.
 - Add `--temporary` to any toggle to apply it until exit without updating
   the saved preference, for example `/sandbox net allow --temporary`.
-- The **Sandbox** rows in `/settings` persist confinement and network
+- **command sandbox** and **sandbox network** in `/settings` persist these
   preferences (interactive sessions restore them at startup; headless reads
   posture from config/env only).
 
