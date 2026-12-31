@@ -54,24 +54,28 @@ impl Directory {
         Ok(Self(directory))
     }
 
-    fn at(&self, name: &str, flags: nix::fcntl::OFlag, mode: u16) -> io::Result<File> {
-        use nix::{fcntl::OFlag, sys::stat::Mode};
+    fn at(
+        &self,
+        name: &str,
+        flags: nix::fcntl::OFlag,
+        mode: nix::sys::stat::Mode,
+    ) -> io::Result<File> {
+        use nix::fcntl::OFlag;
         let flags = flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-        let mode = Mode::from_bits_truncate(mode.into());
         Ok(File::from(nix::fcntl::openat(&self.0, name, flags, mode)?))
     }
 
     fn read(&self, name: &str) -> io::Result<File> {
-        use nix::fcntl::OFlag;
-        self.at(name, OFlag::O_RDONLY | OFlag::O_NONBLOCK, 0)
+        use nix::{fcntl::OFlag, sys::stat::Mode};
+        self.at(name, OFlag::O_RDONLY | OFlag::O_NONBLOCK, Mode::empty())
     }
 
     fn create(&self, name: &str) -> io::Result<File> {
-        use nix::fcntl::OFlag;
+        use nix::{fcntl::OFlag, sys::stat::Mode};
         self.at(
             name,
             OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL,
-            0o400,
+            Mode::S_IRUSR,
         )
     }
 
