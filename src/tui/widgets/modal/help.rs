@@ -3,6 +3,7 @@ use super::picker_common::*;
 use super::*;
 use crate::commands::CommandMenu;
 use crate::tui::keymap::bindings::{KeyAction, KeyBindings};
+use unicode_width::UnicodeWidthStr;
 
 /// One row of the `/help` board: the label column and its description.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,12 +104,6 @@ fn display_rows(app: &AppState) -> Vec<HelpRow> {
         .collect()
 }
 
-/// Two command columns need room for a legible description beside each label;
-/// below this width the board reads better as one wider column.
-const TWO_COLUMN_MIN_WIDTH: u16 = 110;
-/// Blank columns between the two halves of the command board.
-const COLUMN_GUTTER: u16 = 3;
-
 /// The board's title row, scrollable body and footer inside the modal frame.
 fn command_help_regions(area: Rect) -> (Rect, Rect, Rect) {
     let inner = theme::frame("Commands", true).inner(area);
@@ -123,39 +118,12 @@ fn command_help_regions(area: Rect) -> (Rect, Rect, Rect) {
     (chunks[0], chunks[1], chunks[2])
 }
 
-/// Each column's area and its fully laid-out lines. The columns scroll together
-/// under one offset, so the taller column decides how far the board scrolls.
-fn command_help_columns(rows: &[HelpRow], body: Rect) -> Vec<(Rect, Vec<Line<'static>>)> {
-    if rows.len() < 2 || body.width < TWO_COLUMN_MIN_WIDTH {
-        return vec![(body, command_help_lines(rows, body.width as usize))];
-    }
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        // The gutter keeps the left column's last word from running straight
-        // into the right column's command name.
-        .constraints([
-            Constraint::Fill(1),
-            Constraint::Length(COLUMN_GUTTER),
-            Constraint::Fill(1),
-        ])
-        .split(body);
-    let split = rows.len().div_ceil(2);
-    [(columns[0], &rows[..split]), (columns[2], &rows[split..])]
-        .into_iter()
-        .map(|(area, commands)| (area, command_help_lines(commands, area.width as usize)))
-        .collect()
-}
-
 /// How far the command board scrolls before its last row reaches the bottom.
 pub(super) fn command_help_max_scroll(app: &AppState, area: Rect) -> u16 {
     let rows = display_rows(app);
     let (_, body, _) = command_help_regions(area);
-    let tallest = command_help_columns(&rows, body)
-        .iter()
-        .map(|(_, lines)| lines.len())
-        .max()
-        .unwrap_or(0);
-    u16::try_from(tallest.saturating_sub(usize::from(body.height))).unwrap_or(u16::MAX)
+    let lines = command_help_lines(&rows, usize::from(body.width)).len();
+    u16::try_from(lines.saturating_sub(usize::from(body.height))).unwrap_or(u16::MAX)
 }
 
 pub(super) fn render_saved_search(f: &mut Frame, area: Rect, query: &crate::tui::filter::Filter) {
@@ -204,33 +172,26 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
     heading.push_span(Span::styled(format!(" · {count}"), theme::dim()));
     f.render_widget(Paragraph::new(heading), title);
 
-    let columns = command_help_columns(&rows, body);
+    let lines = command_help_lines(&rows, usize::from(body.width));
     let mut scroll = app.modal_ui.modal_scroll;
-    if app.modal_ui.help_cursor.is_some() {
-        for (_, lines) in &columns {
-            if let Some(position) = lines.iter().position(|line| {
-                line.spans
-                    .first()
-                    .is_some_and(|s| s.content.starts_with("> "))
-            }) {
-                scroll = u16::try_from(position.saturating_sub(usize::from(body.height / 2)))
-                    .unwrap_or(u16::MAX);
-                break;
-            }
-        }
-    }
-    for (column, lines) in columns {
-        // The taller column sets the shared scroll range; a shorter one stops
-        // at its own last row instead of scrolling it out of view.
-        let own_max = u16::try_from(lines.len().saturating_sub(usize::from(column.height)))
+    if app.modal_ui.help_cursor.is_some()
+        && let Some(position) = lines.iter().position(|line| {
+            line.spans
+                .first()
+                .is_some_and(|s| s.content.starts_with("> "))
+        })
+    {
+        scroll = u16::try_from(position.saturating_sub(usize::from(body.height / 2)))
             .unwrap_or(u16::MAX);
-        f.render_widget(
-            Paragraph::new(lines)
-                .style(theme::panel())
-                .scroll((scroll.min(own_max), 0)),
-            column,
-        );
     }
+    let max =
+        u16::try_from(lines.len().saturating_sub(usize::from(body.height))).unwrap_or(u16::MAX);
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(theme::panel())
+            .scroll((scroll.min(max), 0)),
+        body,
+    );
 
     let keys = fit_footer_hint_line(COMMAND_HELP_HINTS, usize::from(footer.width));
     let mut tip = "Type to filter · Enter inserts into composer · /keys for shortcuts";
@@ -247,16 +208,17 @@ pub(super) fn command_help_lines(commands: &[HelpRow], width: usize) -> Vec<Line
     if commands.is_empty() {
         return vec![modal_subtitle("No matches. Backspace to edit.")];
     }
-    // Fit the label column to the longest command usage so hints are not cut
-    // while the description column has room to spare; cap it so descriptions
-    // keep at least ~45% of the pane.
-    let longest = commands
+    // Fit the column to the longest usage below the cap. The few longer ones
+    // get a line of their own, so no command is cut and one long option list
+    // does not push every description to the right.
+    let cap = (width * 2 / 5).clamp(10, 40);
+    let label_width = commands
         .iter()
-        .map(|command| command.label.chars().count())
+        .map(|command| command.label.width() + 1)
+        .filter(|label| *label <= cap)
         .max()
-        .unwrap_or(10);
-    let label_cap = width.saturating_mul(55).saturating_div(100).max(10);
-    let label_width = (longest + 1).clamp(10, label_cap.min(40));
+        .unwrap_or(cap)
+        .max(10);
     let gap_width = usize::from(width > label_width);
     let detail_width = width.saturating_sub(label_width + gap_width);
     let mut lines = Vec::with_capacity(commands.len() + 1);
@@ -268,31 +230,55 @@ pub(super) fn command_help_lines(commands: &[HelpRow], width: usize) -> Vec<Line
         Span::styled(truncate_ascii("Action", detail_width), theme::muted()),
     ]));
     for command in commands {
-        let label = Span::styled(
-            pad_ascii(&command.label, label_width),
-            theme::body(theme::palette().text),
-        );
-        // A zero-width detail column (very narrow pane) keeps the single-line row:
-        // wrapping into zero columns would emit one grapheme per row and bleed into
-        // the neighbouring command column.
-        if detail_width == 0 {
-            lines.push(Line::from(label));
-            continue;
+        let style = theme::body(theme::palette().text);
+        let mut detail = if detail_width == 0 {
+            // Wrapping into zero columns would emit one grapheme per row.
+            Vec::new()
+        } else {
+            wrapped_cell(
+                &command.description,
+                detail_width,
+                label_width + gap_width,
+                theme::dim(),
+            )
         }
-        let mut wrapped = wrapped_cell(
-            &command.description,
-            detail_width,
-            label_width + gap_width,
-            theme::dim(),
-        )
         .into_iter();
-        let mut first = vec![label, Span::raw(" ".repeat(gap_width))];
-        if let Some(row) = wrapped.next() {
-            first.extend(row.spans);
+        if command.label.width() < label_width {
+            let mut first = vec![
+                Span::styled(pad_ascii(&command.label, label_width), style),
+                Span::raw(" ".repeat(gap_width)),
+            ];
+            if let Some(row) = detail.next() {
+                first.extend(row.spans);
+            }
+            lines.push(Line::from(first));
+        } else {
+            lines.extend(usage_lines(&command.label, width, style));
+            if let Some(row) = detail.next() {
+                let mut first = vec![Span::raw(" ".repeat(label_width + gap_width))];
+                first.extend(row.spans);
+                lines.push(Line::from(first));
+            }
         }
-        lines.push(Line::from(first));
-        lines.extend(wrapped);
+        lines.extend(detail);
     }
+    lines
+}
+
+/// A usage too long for its column, broken after a space or `|` where possible.
+/// Later lines are indented, so only the command itself starts at the edge.
+fn usage_lines(label: &str, width: usize, style: ratatui::style::Style) -> Vec<Line<'static>> {
+    const INDENT: usize = 6;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for part in label.split_inclusive([' ', '|']) {
+        if line.width() + part.trim_end().width() > width && !line.trim().is_empty() {
+            let full = std::mem::replace(&mut line, " ".repeat(INDENT.min(width / 2)));
+            lines.push(Line::styled(full.trim_end().to_owned(), style));
+        }
+        line.push_str(part);
+    }
+    lines.push(Line::styled(line.trim_end().to_owned(), style));
     lines
 }
 
@@ -354,30 +340,6 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
             (All(A::Newline), "newline"),
             (Pair(A::PreviousPrompt, A::NextPrompt), "input history"),
             (All(A::PromptHistory), "search project prompts"),
-            (
-                All(A::PreviewPaste),
-                "preview pasted text and attachment sizes",
-            ),
-            (All(A::Find), "find messages, edits and tool output"),
-            (All(A::Work), "inspect session work and recorded changes"),
-            (
-                Fixed("F5 in Work or Find"),
-                "refresh the list and keep the selection",
-            ),
-            (
-                All(A::RestoreMessage),
-                "restore the last undelivered follow-up",
-            ),
-            (
-                All(A::NextStep),
-                "draft the next task or preview it over existing input",
-            ),
-            (
-                Pair(A::EditRejected, A::ChooseModel),
-                "edit rejected prompt / choose model",
-            ),
-            (All(A::EditDraft), "edit the draft in $VISUAL or $EDITOR"),
-            (Fixed("F6"), "use Coding model in Planning /model"),
             (Pair(A::CursorLeft, A::CursorRight), "move cursor"),
             (All(A::LineEnd), "end of line"),
             (All(A::DeleteChar), "delete character"),
@@ -427,15 +389,60 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
     ),
 ];
 
+/// What the function keys do and where. A key with several uses is shown once,
+/// see [`function_keys`].
+const FUNCTION_KEYS: &[(Keys, &str)] = &[
+    (All(A::PreviewPaste), "composer: preview pasted text"),
+    (Fixed("F2"), "question: type another answer"),
+    (
+        All(A::RestoreMessage),
+        "composer: restore an unsent message",
+    ),
+    (Fixed("F3"), "question: add a note"),
+    (All(A::EditRejected), "after a rejected prompt: edit it"),
+    (
+        All(A::ChooseModel),
+        "after a rejected prompt: choose a model",
+    ),
+    (Fixed("F5"), "Work and Find: refresh"),
+    (All(A::EditDraft), "composer: open the draft in your editor"),
+    (Fixed("F6"), "Planning /model: use the Coding model"),
+    (All(A::Find), "find messages, edits and tool output"),
+    (All(A::NextStep), "draft the next task"),
+    (All(A::Work), "inspect session work and changes"),
+];
+
+/// One row per key in number order, with one line for each use. Shortcuts can be changed in the settings,
+/// so a use that moved to another key follows it, and other keys come last.
+fn function_keys(bindings: &KeyBindings) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (keys, help) in FUNCTION_KEYS {
+        let label = keys.label(bindings);
+        match rows.iter_mut().find(|(key, _)| *key == label) {
+            Some((_, uses)) => {
+                uses.push('\n');
+                uses.push_str(help);
+            }
+            None => rows.push((label, (*help).to_owned())),
+        }
+    }
+    rows.sort_by_key(|(key, _)| {
+        key.strip_prefix('F')
+            .and_then(|number| number.parse::<u8>().ok())
+            .unwrap_or(u8::MAX)
+    });
+    rows
+}
+
 /// `KEY_GROUPS` with a "Global" group read straight from the keymap's chord
 /// table, so every global shortcut `/keys` lists is one the keymap binds.
-fn key_groups(bindings: &KeyBindings) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
+fn key_groups(bindings: &KeyBindings) -> Vec<(&'static str, Vec<(String, String)>)> {
     let mut groups: Vec<_> = KEY_GROUPS
         .iter()
         .map(|(group, rows)| {
             let rows = rows
                 .iter()
-                .map(|(keys, help)| (keys.label(bindings), *help))
+                .map(|(keys, help)| (keys.label(bindings), (*help).to_owned()))
                 .collect();
             (*group, rows)
         })
@@ -444,10 +451,11 @@ fn key_groups(bindings: &KeyBindings) -> Vec<(&'static str, Vec<(String, &'stati
         .iter()
         .map(|chord| {
             let keys = chord.action.map_or(Fixed(chord.label), All);
-            (keys.label(bindings), chord.help)
+            (keys.label(bindings), chord.help.to_owned())
         })
         .collect();
     groups.push(("Global", global));
+    groups.insert(2, ("Function keys", function_keys(bindings)));
     groups
 }
 
@@ -478,14 +486,17 @@ fn shortcut_lines(bindings: &KeyBindings) -> Vec<Line<'static>> {
             group,
             theme::label(theme::palette().tool),
         )));
-        for (key, action) in rows {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("  {}", pad_ascii(&key, key_width)),
-                    theme::body(theme::palette().text),
-                ),
-                Span::styled(action, theme::dim()),
-            ]));
+        for (key, uses) in rows {
+            for (index, action) in uses.lines().enumerate() {
+                let key = if index == 0 { key.as_str() } else { "" };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("  {}", pad_ascii(key, key_width)),
+                        theme::body(theme::palette().text),
+                    ),
+                    Span::styled(action.to_owned(), theme::dim()),
+                ]));
+            }
         }
     }
 

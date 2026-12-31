@@ -466,7 +466,7 @@ fn compact_search_keeps_the_caret_in_one_row() {
 #[test]
 fn command_help_renders_command_board_with_provider_manager() {
     // Keep the entire command board visible in the test viewport.
-    let area = Rect::new(0, 0, 160, 60);
+    let area = Rect::new(0, 0, 160, 130);
     let buffer = render_command_help_to_buffer(area);
     let text = buffer_text(&buffer);
 
@@ -478,6 +478,61 @@ fn command_help_renders_command_board_with_provider_manager() {
     // command stays removed.
     assert!(text.contains("/providers"));
     assert!(!text.contains("/provider "));
+}
+
+#[test]
+fn command_help_never_cuts_a_command() {
+    for width in [40, 80, 120, 140, 200] {
+        let buffer = render_command_help_to_buffer(Rect::new(0, 0, width, 400));
+        // Usage lines may break, so compare the text without its layout.
+        let text: String = buffer_text(&buffer)
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '│')
+            .collect();
+        for command in crate::commands::COMMANDS
+            .iter()
+            .filter(|command| !matches!(command.menu, crate::commands::CommandMenu::SameAs(_)))
+        {
+            let label = command_help_label(command).replace(' ', "");
+            assert!(text.contains(&label), "{width} columns cut {label}");
+        }
+    }
+}
+
+#[test]
+fn command_help_is_one_column_on_a_wide_terminal() {
+    let buffer = render_command_help_to_buffer(Rect::new(0, 0, 200, 130));
+    let text = buffer_text(&buffer);
+    assert_eq!(text.matches("Action").count(), 1, "{text}");
+    for command in crate::commands::COMMANDS {
+        if matches!(command.menu, crate::commands::CommandMenu::SameAs(_)) {
+            continue;
+        }
+        assert!(
+            text.contains(command.description),
+            "{} wraps at 200 columns",
+            command.name
+        );
+    }
+}
+
+#[test]
+fn keys_lists_each_function_key_once_in_order() {
+    let listed = |bindings: &crate::tui::keymap::bindings::KeyBindings| {
+        shortcuts_text(bindings)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|key| key.len() == 2 && key.starts_with('F'))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed(&Default::default()),
+        ["F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9"]
+    );
+    let text = shortcuts_text(&Default::default());
+    assert!(text.contains("after a rejected prompt: choose a model"));
+    assert!(text.contains("Work and Find: refresh"));
 }
 
 #[test]
@@ -1072,7 +1127,7 @@ fn combined_command_and_sandbox_prompt_shows_one_explicit_warning() {
 #[test]
 fn help_modal_advertises_start_and_save() {
     // Tall enough for the whole reference: the modal scrolls on shorter screens.
-    let area = Rect::new(0, 0, 100, 70);
+    let area = Rect::new(0, 0, 100, 90);
     let buffer = render_help_to_buffer(area);
     let text = (0..area.height)
         .map(|y| row_text(&buffer, y))
@@ -1086,10 +1141,8 @@ fn help_modal_advertises_start_and_save() {
     for chord in crate::tui::keymap::GLOBAL_CHORDS {
         assert!(text.contains(chord.label), "/keys omits {}", chord.label);
     }
-    assert!(text.contains("F4 / F5"));
     assert!(text.contains("Ctrl+P / Ctrl+N"));
     assert!(text.contains("Alt+Enter / Shift+Enter"));
-    assert!(text.contains("edit rejected prompt / choose model"));
     assert!(!text.contains("Ctrl+O"));
 }
 

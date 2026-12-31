@@ -83,7 +83,11 @@ pub(super) fn onboarding_hints(
     }
 }
 /// The `/keys` reading surface: mouse-selectable text.
-pub(super) const HELP_KEYS_HINTS: &[(&str, &str)] = &[("d-click", "copy word"), ("Esc", "close")];
+pub(super) const HELP_KEYS_HINTS: &[(&str, &str)] = &[
+    ("Up/Down", "scroll"),
+    ("d-click", "copy word"),
+    ("Esc", "close"),
+];
 /// The authorize picker's keys.
 pub(super) const AUTHORIZE_PICKER_HINTS: &[(&str, &str)] = &[
     ("Type", "search"),
