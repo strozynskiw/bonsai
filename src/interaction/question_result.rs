@@ -31,6 +31,37 @@ impl QuestionAnswerSource {
             _ => Self::Unexpected,
         }
     }
+
+    const ALL: [Self; 5] = [
+        Self::User,
+        Self::Recommendation,
+        Self::Cancelled,
+        Self::Unavailable,
+        Self::Unexpected,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::User => "Answer received",
+            Self::Recommendation => "Recommendation assumed",
+            Self::Cancelled => "Question cancelled",
+            Self::Unavailable => "Question unavailable",
+            Self::Unexpected => "Question unresolved",
+        }
+    }
+
+    /// Read back a [`CompletedQuestion::history_receipt`] for `question`.
+    pub(crate) fn of_receipt(receipt: &str, question: &str) -> Option<Self> {
+        let (title, rest) = receipt.split_once('\n')?;
+        let source = Self::ALL
+            .into_iter()
+            .find(|source| source.title() == title)?;
+        rest.trim_start()
+            .strip_prefix(question.trim())?
+            .trim_start_matches([' ', '\t', '\r'])
+            .starts_with('\n')
+            .then_some(source)
+    }
 }
 
 /// A local answer consumed at a safe boundary, without provider-delivery proof.
@@ -53,14 +84,12 @@ impl CompletedQuestion {
 
     /// Ordinary transcript history records receipt, never provider consumption.
     pub(crate) fn history_receipt(&self) -> String {
-        let title = match self.source {
-            QuestionAnswerSource::User => "Answer received",
-            QuestionAnswerSource::Recommendation => "Recommendation assumed",
-            QuestionAnswerSource::Cancelled => "Question cancelled",
-            QuestionAnswerSource::Unavailable => "Question unavailable",
-            QuestionAnswerSource::Unexpected => "Question unresolved",
-        };
-        format!("{title}\n{}\n{}", self.question, self.answer)
+        format!(
+            "{}\n{}\n{}",
+            self.source.title(),
+            self.question,
+            self.answer
+        )
     }
 }
 
@@ -122,6 +151,11 @@ mod tests {
             let receipt = result(source).history_receipt();
             assert!(receipt.starts_with(title));
             assert!(!receipt.starts_with("Answer received"));
+            assert_eq!(
+                QuestionAnswerSource::of_receipt(&receipt, "Which format?"),
+                Some(source)
+            );
+            assert_eq!(QuestionAnswerSource::of_receipt(&receipt, "Which"), None);
         }
     }
 

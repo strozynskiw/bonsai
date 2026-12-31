@@ -513,7 +513,71 @@ fn answered_question_row_records_the_choice() {
     let pending = row(
         "Question #3 pending. Continue independent work; the response will be delivered automatically.",
     );
-    assert!(pending.contains("→ asked separately"), "{pending}");
+    // Nothing runs, so nobody can still answer it.
+    assert!(pending.contains("→ not answered"), "{pending}");
+}
+
+#[test]
+fn a_question_asked_separately_shows_how_it_ended() {
+    let now = std::time::Instant::now();
+    let asked = |id: u64, question: &str| ToolActivity {
+        id: format!("q-{id}"),
+        name: "question".to_string(),
+        arguments: serde_json::json!({
+            "question": question,
+            "options": [{"label": "Fast"}, {"label": "Careful"}]
+        })
+        .to_string(),
+        delegated_model: None,
+        tool_result: None,
+        status: ToolStatus::Succeeded,
+        result: Some(format!("Question #{id} pending. Continue.")),
+        diff: None,
+        started_at: now,
+        finished_at: Some(now),
+        timing: Default::default(),
+    };
+    let receipt = |text: &str| TranscriptItem::CommandOutput {
+        kind: CommandOutputKind::Status,
+        text: text.to_string(),
+    };
+    let row = |app: &AppState, question: &str| {
+        rendered_text(transcript_lines(app, 80))
+            .into_iter()
+            .find(|line| line.contains(question) && line.contains('→'))
+            .unwrap_or_default()
+    };
+    let mut app = AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);
+    app.task_state = crate::tui::event::TaskState::Running;
+    for (id, question) in ["Which one?", "Which two?", "Which three?", "Which four?"]
+        .into_iter()
+        .enumerate()
+    {
+        app.transcript
+            .push(TranscriptItem::ToolActivity(asked(id as u64, question)));
+    }
+    assert!(row(&app, "Which one?").contains("→ asked separately"));
+
+    // The rows were drawn already. Each receipt redraws only its question.
+    app.transcript
+        .push(receipt("Answer received\nWhich two?\nSelected: Careful"));
+    assert!(row(&app, "Which one?").contains("→ asked separately"));
+    let answered = row(&app, "Which two?");
+    assert!(answered.contains("→ answered"), "{answered}");
+    assert!(!answered.contains("Careful"), "{answered}");
+
+    app.transcript
+        .push(receipt("Question cancelled\nWhich one?\nCancelled"));
+    app.transcript
+        .push(receipt("Recommendation assumed\nWhich three?\nFast"));
+    assert!(row(&app, "Which one?").contains("→ cancelled"));
+    assert!(row(&app, "Which three?").contains("→ timed out"));
+    assert!(row(&app, "Which four?").contains("→ asked separately"));
+
+    // A run that stopped, or an earlier process, left no receipt.
+    app.task_state = crate::tui::event::TaskState::Idle;
+    assert!(row(&app, "Which four?").contains("→ not answered"));
+    assert!(row(&app, "Which two?").contains("→ answered"));
 }
 
 #[test]

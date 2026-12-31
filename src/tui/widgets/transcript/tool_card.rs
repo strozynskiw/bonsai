@@ -988,7 +988,9 @@ fn question_answer(activity: &ToolActivity) -> Option<String> {
                 .split_once(". This was not")
                 .map_or(rest, |(label, _)| label);
             Some(format!("{label} (timed out)"))
-        } else if line.starts_with("Question #") && line.contains(" pending.") {
+        } else if let Some(outcome) = line.strip_prefix(question_outcome::ENDED) {
+            Some(outcome.to_string())
+        } else if question_outcome::is_asked_line(line) {
             Some("asked separately".to_string())
         } else {
             None

@@ -706,7 +706,7 @@ fn close_modal(app: &mut AppState) {
         ..
     })) = app.modal.as_ref()
     {
-        app.modal_ui.hidden_question = Some(*request_id);
+        app.modal_ui.hidden_questions.insert(*request_id);
     }
     use crate::tui::app::ModelPickerTarget;
     let target = app

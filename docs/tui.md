@@ -191,7 +191,10 @@ original choices.
 
 Questions can remain pending while the agent does independent work.
 Questions and recorded choices remain visible when routine calls are folded.
+Each question's row shows whether it was answered, cancelled or timed out,
+also after you resume the chat.
 **Tab** hides the question so you can type; `/questions` brings it back.
+The status line keeps that command until every hidden question is settled.
 With a goal, the recommended choice is assumed after 60 seconds unless the
 question declares another timeout; a question [from an MCP server](mcp.md#questions-from-a-server)
 is cancelled instead. **Enter** answers and **Esc** cancels. See

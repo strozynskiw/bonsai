@@ -137,7 +137,8 @@ pub(crate) struct ModalUiState {
     pub(crate) help_filter: crate::tui::filter::Filter,
     pub(crate) help_cursor: Option<usize>,
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
-    pub(crate) hidden_question: Option<u64>,
+    /// Questions the user put aside that still wait for an answer.
+    pub(crate) hidden_questions: std::collections::BTreeSet<u64>,
     /// The typed answer and the question it belongs to, so hiding a question
     /// to look something up keeps the text.
     pub(crate) question_answer: (u64, crate::tui::filter::Filter),

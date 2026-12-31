@@ -594,7 +594,14 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
         spans.extend(view::status_dot_spans(app));
         spans.push(Span::styled("  ".to_string(), theme::composer_meta()));
         spans.push(Span::styled(text, style));
-        truncate_spans(&mut spans, width);
+        // A short notice must not take away the way back to a question.
+        const REOPEN: &str = " · /questions";
+        if app.modal_ui.hidden_questions.is_empty() || app.modal.is_some() {
+            truncate_spans(&mut spans, width);
+        } else {
+            truncate_spans(&mut spans, width.saturating_sub(REOPEN.width()));
+            spans.push(Span::styled(REOPEN, theme::body(theme::palette().todo)));
+        }
         return Line::from(spans);
     }
 
@@ -603,7 +610,7 @@ pub(crate) fn meta_line(app: &AppState, width: usize) -> Line<'static> {
     let mut right = meta_hints(app, width);
     let idle = app.modal.is_none()
         && !app.task_state.is_busy()
-        && app.modal_ui.hidden_question.is_none()
+        && app.modal_ui.hidden_questions.is_empty()
         && right.is_empty();
     let policy_width = (app.modal.is_some() || (idle && app.sandbox.is_some())).then_some(width);
     append_mode_meta(&mut left, app, policy_width);
@@ -755,7 +762,7 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
     // What the run is doing right now ("Calling model", "Running bash"):
     // the spinner alone can't tell a slow model from a stuck tool, and the
     // answer text only appears once the response is complete.
-    if app.modal_ui.hidden_question.is_some() && app.modal.is_none() {
+    if !app.modal_ui.hidden_questions.is_empty() && app.modal.is_none() {
         push_sep(left, " · ");
         left.push(Span::styled(
             "Waiting for you · /questions",

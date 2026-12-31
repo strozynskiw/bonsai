@@ -58,6 +58,7 @@ mod hit_test;
 mod layout;
 mod markdown;
 mod message;
+mod question_outcome;
 mod selection;
 mod tool_card;
 
@@ -71,6 +72,7 @@ pub(crate) use selection::{item_line_span, selection_text_for};
 use common::*;
 use layout::resolved_scroll;
 use message::*;
+use question_outcome::QuestionOutcomes;
 use selection::item_selection_state;
 use tool_card::pending_permission_command;
 pub(crate) use tool_card::{compact_call, patch_target_paths, tool_duration};

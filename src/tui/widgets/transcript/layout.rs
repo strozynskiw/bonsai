@@ -98,6 +98,8 @@ struct ItemKey {
     focused: bool,
     expanded: bool,
     waiting: bool,
+    /// How the questions asked by this item ended, which later items decide.
+    questions: u64,
     reasoning_active: bool,
     /// The inline tool selection resolved against this item's group id, so
     /// moving the selection from group A to group B invalidates exactly A
@@ -545,12 +547,16 @@ fn sync_structure(state: &mut LayoutState, stamps: &[ItemStamp]) {
 /// current, and paint re-renders it only if it scrolls into view.
 fn refresh_items(state: &mut LayoutState, app: &AppState, width: usize) {
     let stamps = app.transcript.stamps();
+    let questions = QuestionOutcomes::of(app);
     for (index, item) in app.transcript.iter().enumerate() {
-        let key = item_key(app, index, item, width, stamps[index].rev);
+        let key = ItemKey {
+            questions: questions.stamp(index),
+            ..item_key(app, index, item, width, stamps[index].rev)
+        };
         if state.items[index].key == Some(key) {
             continue;
         }
-        let lines = render_item(state, app, index, item, width);
+        let lines = render_item(state, app, index, &questions.apply(index, item), width);
         state.items[index].store(key, lines);
     }
 }
@@ -562,6 +568,7 @@ fn materialize(
     width: usize,
     range: std::ops::RangeInclusive<usize>,
 ) {
+    let questions = QuestionOutcomes::of(app);
     for index in range {
         let (Some(entry), Some(item)) = (state.items.get(index), app.transcript.get(index)) else {
             continue;
@@ -572,7 +579,7 @@ fn materialize(
         let Some(key) = entry.key else {
             continue;
         };
-        let lines = render_item(state, app, index, item, width);
+        let lines = render_item(state, app, index, &questions.apply(index, item), width);
         // Same key, same inputs: the row count cannot move. If it ever did, the
         // row map built this frame would be stale; the next `ensure` rebuilds it.
         debug_assert_eq!(lines.len(), state.items[index].rows);
@@ -621,6 +628,7 @@ fn item_key(
                 _ => false,
             }
         }),
+        questions: 0,
         reasoning_active,
         group_tool_selected: group_tool_selection(app, item),
         animated_tick: (!app.modes.reduced_motion

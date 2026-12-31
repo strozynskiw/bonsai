@@ -458,11 +458,11 @@ impl TuiLoop {
             );
             frame.needs_redraw = true;
         }
-        if let Some(id) = self.app.modal_ui.hidden_question
-            && !self.interaction.is_pending(id).await
-        {
-            self.app.modal_ui.hidden_question = None;
-            frame.needs_redraw = true;
+        for id in self.app.modal_ui.hidden_questions.clone() {
+            if !self.interaction.is_pending(id).await {
+                self.app.modal_ui.hidden_questions.remove(&id);
+                frame.needs_redraw = true;
+            }
         }
         if !is_typing(self.last_typed, Instant::now()) {
             frame.needs_redraw |=

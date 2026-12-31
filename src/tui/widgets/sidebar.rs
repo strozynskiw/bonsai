@@ -178,7 +178,7 @@ fn has_facts(app: &AppState) -> bool {
 pub(crate) fn has_content(app: &AppState) -> bool {
     (!app.modes.screen_reader_mode
         && app.transcript.is_empty()
-        && app.modal_ui.hidden_question.is_none())
+        && app.modal_ui.hidden_questions.is_empty())
         || !sidebar_todo_items(app).is_empty()
         || (!app.plan.phases.is_empty() && !work_finished_earlier(app))
         || has_facts(app)
@@ -604,7 +604,7 @@ pub(crate) fn sidebar_bonsai_active(app: &AppState) -> bool {
     }
     app.transcript.is_empty()
         && app.modal.is_none()
-        && app.modal_ui.hidden_question.is_none()
+        && app.modal_ui.hidden_questions.is_empty()
         && app.plan.phases.is_empty()
         && app.todo.is_empty()
         && !has_facts(app)
