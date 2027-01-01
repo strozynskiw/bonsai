@@ -166,6 +166,10 @@ const BUILTIN_TARGETS: &[TomlSource<'static>] = &[
         name: "models/builtin/meta.toml",
         content: include_str!("../../models/builtin/meta.toml"),
     },
+    TomlSource {
+        name: "models/builtin/bedrock.toml",
+        content: include_str!("../../models/builtin/bedrock.toml"),
+    },
 ];
 
 #[derive(Debug, Clone, Copy)]

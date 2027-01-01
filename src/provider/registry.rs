@@ -672,6 +672,82 @@ mod tests {
         assert!(availability.models[1].features.is_empty());
     }
 
+    async fn bedrock_request(model: &str, reply: &str) -> (wiremock::Request, String) {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(reply))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let catalog = crate::model_catalog::ModelCatalog::load_builtin().unwrap();
+        let registry = ProviderRegistry::from_catalog(&catalog);
+        let factory = registry.get("bedrock").expect("Bedrock connection");
+        let session =
+            ProviderSession::new("bedrock-key".to_string(), server.uri(), model.to_string());
+        let target = catalog
+            .resolve_connection_model(&"bedrock".parse().unwrap(), model)
+            .unwrap()
+            .run_target(server.uri().into(), session.reasoning);
+        let response = factory
+            .build_target(&session, &target)
+            .chat_stream(
+                &[crate::provider::test_utils::user_message("hi")],
+                &[],
+                tokio_util::sync::CancellationToken::new(),
+                std::sync::Arc::new(crate::output::StdoutSink),
+            )
+            .await
+            .unwrap();
+        let request = server.received_requests().await.unwrap().remove(0);
+        (request, response.content)
+    }
+
+    #[tokio::test]
+    async fn bedrock_sends_claude_models_as_anthropic_messages() {
+        let (request, content) = bedrock_request(
+            "bedrock/claude-sonnet-5-6",
+            concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\"}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            ),
+        )
+        .await;
+
+        assert_eq!(content, "Hello");
+        assert_eq!(request.url.path(), "/anthropic/v1/messages");
+        assert_eq!(request.headers["x-api-key"], "bedrock-key");
+        assert_eq!(request.headers["anthropic-version"], "2023-06-01");
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], "global.anthropic.claude-sonnet-5-6");
+        assert!(body.to_string().contains("cache_control"));
+    }
+
+    #[tokio::test]
+    async fn bedrock_sends_gpt_models_as_chat_completions() {
+        let (request, content) = bedrock_request(
+            "bedrock/gpt-6.2-sol",
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ),
+        )
+        .await;
+
+        assert_eq!(content, "Hello");
+        assert_eq!(request.url.path(), "/openai/v1/chat/completions");
+        assert_eq!(request.headers["authorization"], "Bearer bedrock-key");
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], "global.openai.gpt-6.2-sol");
+        assert_eq!(body["max_completion_tokens"], 128_000);
+        assert!(body.get("prompt_cache_key").is_none());
+    }
+
     #[tokio::test]
     async fn xai_refresh_discovers_new_language_models_without_excluded_variants() {
         use wiremock::matchers::{header, method, path};

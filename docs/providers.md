@@ -10,7 +10,7 @@ per-model TOML files — see [Models](models.md).
 
 ## Built-in connections
 
-24 connections ship in the binary, in this registry/picker order:
+25 connections ship in the binary, in this registry/picker order:
 
 | id | Display name | Transport | Auth | Default model | Env vars (key / model / base URL) |
 | --- | --- | --- | --- | --- | --- |
@@ -38,6 +38,7 @@ per-model TOML files — see [Models](models.md).
 | `mistral` | Mistral AI | openai-chat | api-key | `mistral/mistral-medium-latest` | `MISTRAL_API_KEY` / `MISTRAL_MODEL` / `MISTRAL_BASE_URL` |
 | `tencent` | Tencent Hunyuan | openai-chat | api-key | `tencent/hy3` | `HUNYUAN_API_KEY` / `HUNYUAN_MODEL` / `HUNYUAN_BASE_URL` |
 | `meta` | Meta Muse API | openai-chat | api-key | `meta/muse-ember-1.1` | `META_MODEL_API_KEY` / `META_MODEL` / `META_BASE_URL` |
+| `bedrock` | Amazon Bedrock | anthropic-messages (Claude), openai-chat (GPT) | api-key | `bedrock/claude-sonnet-5-6` | `AWS_BEARER_TOKEN_BEDROCK` / `BEDROCK_MODEL` / `BEDROCK_BASE_URL` |
 
 `openai-compatible` defaults its base URL to `http://localhost:11434/v1`
 (Ollama) and `anthropic-compatible` to `http://localhost:8080`. The guided
@@ -55,6 +56,32 @@ usage frame instead of a `finish_reason`), and `prompt_cache` /
 `prompt_cache_policy` (see below). These flags live in the connection spec,
 and **only** there: a capability set on internal metadata constants but not in
 `connections.toml` is inert.
+
+### Amazon Bedrock
+
+Bonsai signs in with a [Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html),
+from `/authorize bedrock` or `AWS_BEARER_TOKEN_BEDROCK`. It does not use AWS
+profiles, access keys or roles.
+
+Bedrock comes with the first release after 0.14.0.
+
+- **Region:** choose it in `/authorize`. For a Region that is not listed, set
+  `BEDROCK_BASE_URL=https://bedrock-runtime.<region>.amazonaws.com`.
+- **Short-term keys** work for up to 12 hours and only in the Region that made
+  them. Run `/authorize bedrock` again with a new key after that.
+- **Access:** the key's AWS identity needs `bedrock:InvokeModel` and
+  `bedrock:InvokeModelWithResponseStream`, and the account needs access to the
+  model.
+- **Claude Opus 5.6 and Fable 5.2** answer only after you set the account's data
+  retention mode to `aws_review`. Amazon then keeps requests and answers for up
+  to 30 days.
+- **Where requests run:** models marked Global can run in any commercial Region.
+  Models marked EU stay in the EU and need an EU Region.
+
+Bedrock has no model list for these keys, so the picker shows the models that
+ship with Bonsai. Add another one as a
+[custom model](https://github.com/strozynskiw/bonsai/blob/master/models/README.md)
+with its Bedrock model or inference profile ID as `remote_model`.
 
 ## Prompt-cache policies
 
@@ -89,8 +116,8 @@ into the same cache-aware usage and pricing model (see
 
 | Transport | Endpoint | Serves |
 | --- | --- | --- |
-| `openai-chat` | `chat/completions` | OpenCode Go/Zen, Z.AI, Moonshot/Kimi, MiMo, DeepSeek, Qwen Cloud (API + Token Plan), OpenRouter, OpenAI, openai-compatible |
-| `anthropic-messages` | `v1/messages` | Anthropic, MiniMax (API + Coding Plan), anthropic-compatible |
+| `openai-chat` | `chat/completions` | OpenCode Go/Zen, Z.AI, Moonshot/Kimi, MiMo, DeepSeek, Qwen Cloud (API + Token Plan), OpenRouter, OpenAI, Amazon Bedrock (GPT), openai-compatible |
+| `anthropic-messages` | `v1/messages` | Anthropic, MiniMax (API + Coding Plan), Amazon Bedrock (Claude), anthropic-compatible |
 | `codex-responses` | `responses` | Codex (ChatGPT backend) |
 
 All three share one SSE driver (`src/provider/sse.rs`) that handles frame

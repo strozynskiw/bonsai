@@ -619,3 +619,37 @@ reasoning_codec = "openai-chat-completions"
 # and hits are reported in prompt_tokens_details.cached_tokens.
 prompt_cache = true
 prompt_cache_policy = "rolling-history"
+
+[[connections]]
+id = "bedrock"
+display_name = "Amazon Bedrock"
+# A Bedrock API key works as a plain key: `x-api-key` on the Anthropic path and
+# `Authorization: Bearer` on the OpenAI path, which are both transports'
+# defaults. Requests signed with AWS credentials (SigV4) are not supported.
+auth = "api-key"
+transport = "anthropic-messages"
+default_base_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
+# A short-term key works only in the Region that made it.
+origins = [
+  { id = "us-east-1", display_name = "US East (N. Virginia)", base_url = "https://bedrock-runtime.us-east-1.amazonaws.com" },
+  { id = "us-east-2", display_name = "US East (Ohio)", base_url = "https://bedrock-runtime.us-east-2.amazonaws.com" },
+  { id = "us-west-2", display_name = "US West (Oregon)", base_url = "https://bedrock-runtime.us-west-2.amazonaws.com" },
+  { id = "eu-central-1", display_name = "Europe (Frankfurt)", base_url = "https://bedrock-runtime.eu-central-1.amazonaws.com" },
+  { id = "eu-west-1", display_name = "Europe (Ireland)", base_url = "https://bedrock-runtime.eu-west-1.amazonaws.com" },
+  { id = "eu-north-1", display_name = "Europe (Stockholm)", base_url = "https://bedrock-runtime.eu-north-1.amazonaws.com" },
+  { id = "ap-northeast-1", display_name = "Asia Pacific (Tokyo)", base_url = "https://bedrock-runtime.ap-northeast-1.amazonaws.com" },
+  { id = "ap-southeast-2", display_name = "Asia Pacific (Sydney)", base_url = "https://bedrock-runtime.ap-southeast-2.amazonaws.com" },
+  { id = "ap-south-1", display_name = "Asia Pacific (Mumbai)", base_url = "https://bedrock-runtime.ap-south-1.amazonaws.com" },
+  { id = "ca-central-1", display_name = "Canada (Central)", base_url = "https://bedrock-runtime.ca-central-1.amazonaws.com" },
+]
+api_key_env = "AWS_BEARER_TOKEN_BEDROCK"
+model_env = "BEDROCK_MODEL"
+base_url_env = "BEDROCK_BASE_URL"
+default_model = "bedrock/claude-sonnet-5-6"
+default_endpoint_path = "anthropic/v1/messages"
+# This host has no `count_tokens` for current Claude models.
+default_token_counter = "heuristic"
+models_dev_provider = "amazon-bedrock"
+# This host does not implement the model listing either.
+discovery = "static"
+prompt_cache = true

@@ -16,8 +16,8 @@ fn model_id(value: &str) -> ModelId {
 fn builtin_toml_parses_and_preserves_explicit_empty_reasoning() {
     let catalog = load_builtin_catalog().unwrap();
 
-    assert_eq!(catalog.connections.len(), 24);
-    assert_eq!(catalog.targets.len(), 253);
+    assert_eq!(catalog.connections.len(), 25);
+    assert_eq!(catalog.targets.len(), 264);
     assert!(
         catalog
             .connections
@@ -859,7 +859,7 @@ fn builtin_resolver_resolves_exact_targets() {
     }
 
     let catalog = ModelCatalog::load_builtin().unwrap();
-    assert_eq!(catalog.list_resolved_models().unwrap().len(), 253);
+    assert_eq!(catalog.list_resolved_models().unwrap().len(), 264);
 
     let cases = [
         EquivalenceCase {
@@ -4268,5 +4268,57 @@ fn plan_aliases_keep_zero_prices_when_metered_model_metadata_refreshes() {
         let price = target.pricing.unwrap();
         assert_eq!(price.input_micros_per_million, 0);
         assert_eq!(price.output_micros_per_million, 0);
+    }
+}
+
+#[test]
+fn bedrock_serves_claude_and_gpt_from_one_host() {
+    let catalog = ModelCatalog::load_builtin().unwrap();
+    let id = connection_id("bedrock");
+    let connection = catalog.connection(&id).unwrap();
+
+    // The inference host has neither a model listing nor Claude's token count.
+    assert_eq!(connection.discovery, DiscoveryKind::Static);
+    assert_eq!(
+        connection.default_token_counter,
+        Some(TokenCounterKind::Heuristic)
+    );
+    for origin in &connection.origins {
+        assert_eq!(
+            origin.base_url.as_ref(),
+            format!("https://bedrock-runtime.{}.amazonaws.com", origin.id)
+        );
+    }
+    assert_eq!(connection.default_base_url, connection.origins[0].base_url);
+
+    let targets = catalog
+        .targets
+        .values()
+        .filter(|target| target.connection == id)
+        .collect::<Vec<_>>();
+    assert!(!targets.is_empty());
+    for target in targets {
+        let resolved = catalog.resolve(&id, &target.model).unwrap();
+        let name = resolved.remote_model_id.as_ref();
+        let (transport, path) = if name.contains(".anthropic.") {
+            (
+                TransportProtocol::AnthropicMessages,
+                "anthropic/v1/messages",
+            )
+        } else {
+            (TransportProtocol::OpenAiChat, "openai/v1/chat/completions")
+        };
+        assert_eq!(resolved.transport, transport, "{name}");
+        assert_eq!(resolved.endpoint_path.as_deref(), Some(path), "{name}");
+        // The ids without a prefix are refused on this host.
+        assert!(
+            name.starts_with("global.") || name.starts_with("eu."),
+            "{name}"
+        );
+        assert_ne!(
+            resolved.token_counter,
+            Some(TokenCounterKind::AnthropicCountTokens),
+            "{name}"
+        );
     }
 }

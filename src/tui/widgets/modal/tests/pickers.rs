@@ -1749,7 +1749,7 @@ fn subtask_list_windows_compact_rows_to_keep_cursor_visible() {
     );
     assert!(
         !top.contains("sub-24"),
-        "twenty-four compact rows cannot all fit; the tail should be windowed out:\n{top}"
+        "the compact rows cannot all fit; the tail should be windowed out:\n{top}"
     );
 
     let bottom = buffer_text(&render_subtasks_to_buffer(area, &subtasks, 23, 0, None));

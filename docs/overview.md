@@ -17,7 +17,7 @@ users can also install and update either package with [APT](apt.md).
 ## Choose a provider
 
 Switch models or providers during a conversation. The built-in catalog
-defines 24 connections and uses [models.dev](https://models.dev) for
+defines 25 connections and uses [models.dev](https://models.dev) for
 model information such as context windows and pricing. You can also add a
 [custom connection](providers.md).
 

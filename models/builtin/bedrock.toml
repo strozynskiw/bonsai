@@ -1,0 +1,235 @@
+# Amazon Bedrock has no model listing that an API key for inference can read, so
+# this list is the picker. Ids and formats come from the model cards in the
+# Bedrock user guide.
+#
+# `global.` models can run in any commercial AWS Region. `eu.` models keep the work
+# inside the EU and need a Region there.
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/claude-sonnet-5-6"
+metadata_model = "amazon-bedrock/global.anthropic.claude-sonnet-5-6"
+remote_model = "global.anthropic.claude-sonnet-5-6"
+display_name = "Claude Sonnet 5.6 (Global)"
+default = true
+recommended = true
+recommended_effort = "high"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+context_window = 1000000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 2000000, output_micros_per_million = 10000000, cache_read_micros_per_million = 100000, cache_write_micros_per_million = 2500000 }
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/claude-opus-5-6"
+metadata_model = "amazon-bedrock/global.anthropic.claude-opus-5-6"
+remote_model = "global.anthropic.claude-opus-5-6"
+display_name = "Claude Opus 5.6 (Global)"
+recommended = true
+recommended_effort = "high"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+context_window = 1000000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 4000000, output_micros_per_million = 20000000, cache_read_micros_per_million = 200000, cache_write_micros_per_million = 5000000 }
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/claude-haiku-5-5"
+metadata_model = "amazon-bedrock/global.anthropic.claude-haiku-5-5"
+remote_model = "global.anthropic.claude-haiku-5-5"
+display_name = "Claude Haiku 5.5 (Global)"
+roles = ["cheap"]
+recommended_effort = "high"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+context_window = 1000000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 100000, output_micros_per_million = 500000, cache_read_micros_per_million = 10000, cache_write_micros_per_million = 125000 }
+pricing_tiers = [{ minimum_input_tokens = 100001, pricing = { input_micros_per_million = 500000, output_micros_per_million = 2500000, cache_read_micros_per_million = 50000, cache_write_micros_per_million = 625000 } }]
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/claude-fable-5-2"
+metadata_model = "amazon-bedrock/global.anthropic.claude-fable-5-2"
+remote_model = "global.anthropic.claude-fable-5-2"
+display_name = "Claude Fable 5.2 (Global)"
+recommended_effort = "high"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+context_window = 1000000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 8000000, output_micros_per_million = 40000000, cache_read_micros_per_million = 200000, cache_write_micros_per_million = 10000000 }
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/claude-sonnet-5-5-eu"
+metadata_model = "amazon-bedrock/eu.anthropic.claude-sonnet-5-5"
+remote_model = "eu.anthropic.claude-sonnet-5-5"
+display_name = "Claude Sonnet 5.5 (EU)"
+recommended_effort = "high"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+context_window = 1000000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 2200000, output_micros_per_million = 11000000, cache_read_micros_per_million = 110000, cache_write_micros_per_million = 2750000 }
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/claude-opus-5-5-eu"
+metadata_model = "amazon-bedrock/eu.anthropic.claude-opus-5-5"
+remote_model = "eu.anthropic.claude-opus-5-5"
+display_name = "Claude Opus 5.5 (EU)"
+recommended_effort = "high"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+context_window = 1000000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 4400000, output_micros_per_million = 22000000, cache_read_micros_per_million = 220000, cache_write_micros_per_million = 5500000 }
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/claude-haiku-5-5-eu"
+metadata_model = "amazon-bedrock/eu.anthropic.claude-haiku-5-5"
+remote_model = "eu.anthropic.claude-haiku-5-5"
+display_name = "Claude Haiku 5.5 (EU)"
+recommended_effort = "high"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+context_window = 1000000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 110000, output_micros_per_million = 550000, cache_read_micros_per_million = 11000, cache_write_micros_per_million = 137500 }
+pricing_tiers = [{ minimum_input_tokens = 100001, pricing = { input_micros_per_million = 550000, output_micros_per_million = 2750000, cache_read_micros_per_million = 55000, cache_write_micros_per_million = 687500 } }]
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["none", "low", "medium", "high", "xhigh", "max"]
+
+# GPT models use Chat Completions on the same host. Bedrock caches their
+# prompts by itself; it documents `prompt_cache_key` only for the Responses API,
+# so these requests leave it out. The context window stops where the higher
+# price for long prompts starts, as on the `openai` connection.
+[[targets]]
+connection = "bedrock"
+model = "bedrock/gpt-6.3-astra"
+metadata_model = "amazon-bedrock/global.openai.gpt-6.3-astra"
+remote_model = "global.openai.gpt-6.3-astra"
+display_name = "GPT-6.3 Astra (Global)"
+recommended_effort = "medium"
+transport = "openai-chat"
+endpoint_path = "openai/v1/chat/completions"
+reasoning_codec = "openai-chat-completions"
+prompt_cache_policy = "implicit-prefix"
+token_counter = "tiktoken"
+pinned_fields = ["context-window"]
+context_window = 272000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 8000000, output_micros_per_million = 40000000, cache_read_micros_per_million = 400000, cache_write_micros_per_million = 10000000 }
+pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 16000000, output_micros_per_million = 60000000, cache_read_micros_per_million = 800000, cache_write_micros_per_million = 20000000 } }]
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/gpt-6.2-sol"
+metadata_model = "amazon-bedrock/global.openai.gpt-6.2-sol"
+remote_model = "global.openai.gpt-6.2-sol"
+display_name = "GPT-6.2 Sol (Global)"
+recommended = true
+recommended_effort = "medium"
+transport = "openai-chat"
+endpoint_path = "openai/v1/chat/completions"
+reasoning_codec = "openai-chat-completions"
+prompt_cache_policy = "implicit-prefix"
+token_counter = "tiktoken"
+pinned_fields = ["context-window"]
+context_window = 272000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 2000000, output_micros_per_million = 10000000, cache_read_micros_per_million = 100000, cache_write_micros_per_million = 2500000 }
+pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 4000000, output_micros_per_million = 15000000, cache_read_micros_per_million = 200000, cache_write_micros_per_million = 5000000 } }]
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/gpt-6.1-terra"
+metadata_model = "amazon-bedrock/global.openai.gpt-6.1-terra"
+remote_model = "global.openai.gpt-6.1-terra"
+display_name = "GPT-6.1 Terra (Global)"
+recommended_effort = "medium"
+transport = "openai-chat"
+endpoint_path = "openai/v1/chat/completions"
+reasoning_codec = "openai-chat-completions"
+prompt_cache_policy = "implicit-prefix"
+token_counter = "tiktoken"
+pinned_fields = ["context-window"]
+context_window = 272000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 1000000, output_micros_per_million = 5000000, cache_read_micros_per_million = 50000, cache_write_micros_per_million = 1250000 }
+pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 2000000, output_micros_per_million = 7500000, cache_read_micros_per_million = 100000, cache_write_micros_per_million = 2500000 } }]
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "bedrock"
+model = "bedrock/gpt-6-luna"
+metadata_model = "amazon-bedrock/global.openai.gpt-6-luna"
+remote_model = "global.openai.gpt-6-luna"
+display_name = "GPT-6 Luna (Global)"
+recommended_effort = "medium"
+transport = "openai-chat"
+endpoint_path = "openai/v1/chat/completions"
+reasoning_codec = "openai-chat-completions"
+prompt_cache_policy = "implicit-prefix"
+token_counter = "tiktoken"
+pinned_fields = ["context-window"]
+context_window = 272000
+output_limit = 128000
+features = ["tool-call", "reasoning", "structured-output", "attachment"]
+pricing = { input_micros_per_million = 100000, output_micros_per_million = 500000, cache_read_micros_per_million = 10000, cache_write_micros_per_million = 125000 }
+pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 200000, output_micros_per_million = 750000, cache_read_micros_per_million = 20000, cache_write_micros_per_million = 250000 } }]
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["none", "low", "medium", "high", "xhigh", "max"]
