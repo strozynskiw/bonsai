@@ -84,8 +84,8 @@ glibc (x86-64 and arm64).
 
 ### Windows (preview)
 
-The first release with a Windows build is the one after 0.13.0. Until then the
-installer stops with a message that there is no build for your system.
+Windows needs Bonsai 0.13.1 or later. For an older version the installer stops
+with a message that there is no build for your system.
 
 > **There is no sandbox on Windows.** A command that runs can change any file
 > you can change, and can use the network. Bonsai asks before risky commands,
@@ -107,7 +107,7 @@ for ARM the x86-64 build runs by emulation.
 If you want the sandbox, use Bonsai in
 [WSL 2](https://learn.microsoft.com/windows/wsl/install) instead. Install
 Bubblewrap there with `sudo apt install bubblewrap`, then the
-[Linux CLI](#install-the-cli) in a version after 0.13.0. Keep projects in your
+[Linux CLI](#install-the-cli) 0.13.1 or later. Keep projects in your
 Linux home folder rather than under `/mnt/c`.
 
 Other limits of the preview:
