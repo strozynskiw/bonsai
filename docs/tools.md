@@ -103,6 +103,9 @@ of the read-before-write guard. Directories return listings or a tree
   have no text and say so. Files over 32 MiB, files that need a password and
   damaged files give an error. A separate process with limits on time and memory
   parses the file.
+- A Jupyter notebook (`.ipynb`, format 4) is shown as numbered cells with their
+  type, source and shortened text outputs. Images are named but never included.
+  `offset` and `limit` count the lines of this text.
 
 ### `read_docs`
 External documentation folders require Unix. On other platforms, mention
@@ -118,8 +121,8 @@ path does not grant access.
 ### `read_region`
 Read an exact 1-based line range (`path`, `start_line`, `end_line`). Use
 after `symbol_search` when a whole-file read would be too large. Regions
-are for text. For an image or PDF, use `read` to attach the image or
-extract the requested pages.
+are for text. For an image, PDF or notebook, use `read` to attach the
+image, extract the requested pages or see the cells.
 
 ### `read_files`
 The parallel planner and built-in batch writers can inspect several
@@ -233,7 +236,9 @@ so the TUI renders a diff card.
 Create or overwrite one file (`path`, `content`). Creates parent
 directories; overwriting an existing file requires a full, current read when guarded; emptying a
 non-empty file is classified as a truncation effect. Replayed elision markers
-(from compacted history) are rejected as content.
+(from compacted history) are rejected as content. A Jupyter notebook can be
+given as its JSON or as cells, each below a `# %% new cell [code]` or
+`# %% new cell [markdown]` line.
 
 ### `edit`
 Exact-string replacement: single `old_string`/`new_string`, an `edits` array
@@ -243,6 +248,12 @@ A failed edit can suggest a nearby file or matching lines. Check the target
 before retrying a deletion. When an array fails, the error identifies the
 zero-based index and none of its changes are written.
 Targeted changes preserve partial coverage until the whole file is read.
+
+In a Jupyter notebook, `edit` and `apply_patch` work on the text that `read`
+shows, and the diff is about cells too. Inserting a `# %% new cell [code]` line
+adds a cell, and removing a cell's header with everything below it deletes the
+cell. Cells that did not change keep every byte, and removing an output clears
+it. An output cannot be rewritten.
 
 When a worker can still see its single `edit` call, Bonsai can replace
 a repeated block in the result with its line range. For example,

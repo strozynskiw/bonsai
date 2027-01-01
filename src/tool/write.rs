@@ -4,12 +4,12 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use crate::diff::build_file_diff;
 use crate::tool::file_mutation::{
     FileMutationAction, FileMutationContext, FileWriteRequest, ParentDirs, WriteContentContext,
     WritePrecondition, build_mutation_output, file_mutation_tool_ctors, noop_mutation_output,
     reject_replayed_elision_marker, write_effects,
 };
+use crate::tool::notebook::{stored_file, whole_file_diff};
 use crate::tool::schema::{object, parse_args, path_property, string_property};
 use crate::tool::{
     ActionPlan, ActionPolicy, ReadTracker, Tool, ToolExecutionContext, ToolOutput,
@@ -105,27 +105,36 @@ impl WriteTool {
 
         let old_content_opt: Option<String> =
             if let Some(canonical) = resolved_path.canonical_path.as_deref() {
-                let old_content = guard.read_existing_content(canonical, &args.path).await?;
-                if old_content == args.content {
-                    return Ok(noop_mutation_output(&args.path));
-                }
-                Some(old_content)
+                Some(guard.read_existing_content(canonical, &args.path).await?)
             } else {
                 None
             };
+        let content = stored_file(
+            &resolved_path.path,
+            old_content_opt.as_deref(),
+            &args.content,
+        )?;
+        if old_content_opt.as_deref() == Some(content.as_ref()) {
+            return Ok(noop_mutation_output(&args.path));
+        }
 
-        let effects = write_effects(old_content_opt.as_deref(), &args.content);
+        let effects = write_effects(old_content_opt.as_deref(), &content);
         let plan = ActionPlan::file_mutation(
             "write",
             std::iter::once(&resolved_path.mutation_target),
             effects,
         );
-        let diff = build_file_diff(args.path.clone(), old_content_opt.as_deref(), &args.content);
+        let diff = whole_file_diff(
+            &resolved_path.path,
+            &args.path,
+            old_content_opt.as_deref(),
+            &content,
+        );
         guard.authorize(&plan, Some(&diff)).await?;
 
         let write = FileWriteRequest::new(
             &resolved_path.path,
-            &args.content,
+            &content,
             old_content_opt
                 .as_deref()
                 .map_or(WritePrecondition::Absent, WritePrecondition::Exact),
@@ -139,7 +148,7 @@ impl WriteTool {
             .write_content("write", &args.path, &diff, write)
             .await?;
 
-        let bytes = args.content.len();
+        let bytes = content.len();
         Ok(build_mutation_output(diff, |stats| {
             format!(
                 "File successfully written: {}\nSize: {} bytes\nLines added: {}, Lines removed: {}",

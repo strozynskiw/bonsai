@@ -25,6 +25,7 @@ use crate::tool::file_mutation::{
     file_mutation_tool_ctors, reject_replayed_elision_marker, remove_created_file,
     restore_file_content,
 };
+use crate::tool::notebook::{EditableText, stored_file, whole_file_diff};
 use crate::tool::schema::{object, parse_args, string_property};
 use crate::tool::{
     ActionEffect, ActionPlan, ActionPolicy, MutationTarget, ReadTracker, Tool,
@@ -983,11 +984,12 @@ impl ApplyPatchTool {
         }
         let added = content.lines().count();
         plan.summary.push(format!("A {path} (+{added})"));
-        let diff = build_file_diff(path.clone(), None, content);
+        let content = stored_file(&resolved.path, None, content)?.into_owned();
+        let diff = whole_file_diff(&resolved.path, path, None, &content);
         plan.actions.push(Planned::Write {
             resolved,
             args_path: path.clone(),
-            content: content.clone(),
+            content,
             old_content: None,
             parent_dirs: ParentDirs::Create,
             label: 'A',
@@ -1007,7 +1009,8 @@ impl ApplyPatchTool {
         };
         let old_content = guard.read_existing_content(&canonical, path).await?;
         plan.summary.push(format!("D {path}"));
-        let diff = build_deleted_file_diff(path.clone(), &old_content);
+        let shown = EditableText::new(&canonical, &old_content);
+        let diff = build_deleted_file_diff(path.clone(), shown.text());
         plan.actions.push(Planned::Remove {
             canonical,
             project_relative_path: resolved.project_relative_path,
@@ -1037,8 +1040,12 @@ impl ApplyPatchTool {
             );
         };
         let old_content = guard.read_existing_content(&canonical, path).await?;
-        let applied = apply_hunks(&old_content, hunks, path, allow_fuzzy_edit_fallback)?;
-        let new_content = applied.content;
+        let editable = EditableText::new(&canonical, &old_content);
+        let old_text = editable.text().to_string();
+        let applied = apply_hunks(&old_text, hunks, path, allow_fuzzy_edit_fallback)?;
+        // A notebook is patched and shown as cells, and stored as JSON.
+        let new_text = applied.content;
+        let new_content = editable.stored(&new_text)?;
         reject_replayed_elision_marker(&new_content, path)?;
         if !applied.relaxed_matches.is_empty() {
             plan.summary
@@ -1055,8 +1062,8 @@ impl ApplyPatchTool {
                 );
             }
             plan.summary.push(format!("M {path} -> {dest}"));
-            let destination_diff = build_file_diff(dest.clone(), None, &new_content);
-            let source_diff = build_deleted_file_diff(path.clone(), &old_content);
+            let destination_diff = build_file_diff(dest.clone(), None, &new_text);
+            let source_diff = build_deleted_file_diff(path.clone(), &old_text);
             plan.actions.push(Planned::Write {
                 resolved: dest_resolved,
                 args_path: dest.clone(),
@@ -1081,7 +1088,8 @@ impl ApplyPatchTool {
         } else {
             let (added, removed) = Self::change_counts(hunks);
             plan.summary.push(format!("M {path} (+{added} -{removed})"));
-            let diff = build_file_diff(path.clone(), Some(&old_content), &new_content);
+            plan.summary.extend(editable.note(&new_text));
+            let diff = build_file_diff(path.clone(), Some(&old_text), &new_text);
             plan.actions.push(Planned::Write {
                 resolved,
                 args_path: path.clone(),

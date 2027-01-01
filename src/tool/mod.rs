@@ -20,6 +20,7 @@ pub(crate) mod glob;
 pub(crate) mod goal_complete;
 pub(crate) mod grep;
 pub(crate) mod memory_write;
+pub(crate) mod notebook;
 mod output;
 pub(crate) mod path_evidence;
 mod path_suggest;

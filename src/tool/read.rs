@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
 use crate::tool::arg_repair::{RepairAction, RepairNote};
 use crate::tool::credential_reads::CredentialGate;
+use crate::tool::notebook::{MAX_NOTEBOOK_BYTES, Notebook};
 use crate::tool::output::{LARGE_LINE_CHARS, truncate_line};
 use crate::tool::read_evidence::digest_content;
 use crate::tool::schema::{
@@ -161,8 +162,12 @@ impl ReadTool {
         effective_limit: usize,
     ) -> Result<ToolOutput> {
         let content = read_utf8_file(canonical_path, &args.path).await?;
+        let notebook = crate::tool::notebook::is_notebook(canonical_path)
+            .then(|| Notebook::parse(&content))
+            .flatten();
+        let shown = notebook.as_ref().map_or(content.as_str(), Notebook::text);
 
-        let lines: Vec<&str> = content.lines().collect();
+        let lines: Vec<&str> = shown.lines().collect();
         let total_lines = lines.len();
 
         let (start, end) = Self::window_bounds(&args, &lines, offset, effective_limit);
@@ -181,6 +186,11 @@ impl ReadTool {
         let visible_end_line = displayed_line_range(&result)
             .map(|(_start, end)| end)
             .or_else(|| (end > start).then_some(end));
+
+        let result = match &notebook {
+            Some(notebook) => result + &notebook.hint(),
+            None => result,
+        };
 
         // The model-visible display covers the whole file only when the window
         // spans every line and no output cap hid any content.
@@ -274,7 +284,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read a project file, directory, image, or PDF. Text is line-numbered; pass offset and limit for a range of a large file. For a PDF they count pages."
+        "Read a project file, directory, image, PDF or notebook (.ipynb). Text is line-numbered; offset and limit select a range (pages in a PDF)."
     }
 
     fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
@@ -396,7 +406,7 @@ impl Tool for ReadTool {
                 .with_context(|| format!("Failed to read {}", args.path))?;
                 return Ok(ToolOutput::Text(text.render()));
             }
-            ReadInput::Text { .. } => {}
+            ReadInput::Notebook | ReadInput::Text { .. } => {}
         }
 
         check_line_window(args.offset, args.limit)?;
@@ -406,7 +416,13 @@ impl Tool for ReadTool {
 
         // Files above the slurp ceiling are paged from disk one line at a time
         // (bounded memory) rather than rejected — offset/limit pick the window.
-        if metadata.len() > MAX_READ_BYTES {
+        // A notebook is large because of its images, which are never shown.
+        let max_bytes = if crate::tool::notebook::is_notebook(canonical_path) {
+            MAX_NOTEBOOK_BYTES
+        } else {
+            MAX_READ_BYTES
+        };
+        if metadata.len() > max_bytes {
             return self
                 .read_large_file_window(
                     canonical_path,
@@ -1024,7 +1040,12 @@ fn directory_display_name(path: &std::path::Path) -> String {
 pub(super) enum ReadInput {
     Image,
     Pdf,
-    Text { prefix: Vec<u8>, file: fs::File },
+    /// Its text form has other lines than the file, see [`Notebook`].
+    Notebook,
+    Text {
+        prefix: Vec<u8>,
+        file: fs::File,
+    },
 }
 
 /// Classify a regular file after path and credential checks. Text reads must
@@ -1053,6 +1074,9 @@ pub(super) async fn read_input(path: &Path, display_path: &str, len: u64) -> Res
         !prefix.contains(&0),
         "Binary file detected: {display_path} ({len} bytes)"
     );
+    if crate::tool::notebook::is_notebook(path) {
+        return Ok(ReadInput::Notebook);
+    }
     Ok(ReadInput::Text { prefix, file })
 }
 

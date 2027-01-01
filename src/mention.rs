@@ -485,14 +485,21 @@ async fn expand_file_mention(
         );
         return Ok((section, None));
     }
-    let file = tokio::fs::File::open(&mention_path.canonical_path)
-        .await
-        .map_err(|err| format!("{}: failed to open file ({err})", mention.raw))?;
-    let mut bytes = Vec::with_capacity(limit.saturating_add(1));
-    file.take(limit.saturating_add(1) as u64)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|err| format!("{}: failed to read file ({err})", mention.raw))?;
+    let notebook = notebook_text(&mention_path.canonical_path).await;
+    let is_notebook = notebook.is_some();
+    let mut bytes = if let Some(text) = notebook {
+        text.into_bytes()
+    } else {
+        let file = tokio::fs::File::open(&mention_path.canonical_path)
+            .await
+            .map_err(|err| format!("{}: failed to open file ({err})", mention.raw))?;
+        let mut bytes = Vec::with_capacity(limit.saturating_add(1));
+        file.take(limit.saturating_add(1) as u64)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|err| format!("{}: failed to read file ({err})", mention.raw))?;
+        bytes
+    };
     let truncated = bytes.len() > limit;
     bytes.truncate(limit);
     if truncated {
@@ -517,7 +524,9 @@ async fn expand_file_mention(
         .await
         .map_err(|err| format!("{}: failed to stat file ({err})", mention.raw))?;
     let visible_line_count = content.lines().count();
-    let file_digest = (!truncated).then(|| digest_content(&bytes));
+    // The text of a notebook is not the file, so it only counts as a part.
+    let whole_file = !truncated && !is_notebook;
+    let file_digest = whole_file.then(|| digest_content(&bytes));
     let evidence = ReadEvidence::new(
         mention_path.display_path.clone(),
         mention_path.canonical_path.clone(),
@@ -528,10 +537,10 @@ async fn expand_file_mention(
             end_line: (visible_line_count > 0).then_some(visible_line_count),
             total_lines: (!truncated).then_some(visible_line_count),
         },
-        if truncated {
-            ReadCoverage::Partial
-        } else {
+        if whole_file {
             ReadCoverage::Full
+        } else {
+            ReadCoverage::Partial
         },
         &section,
         crate::tool::read_evidence::ReadFileVersion {
@@ -543,6 +552,19 @@ async fn expand_file_mention(
 
     Ok((section, Some(evidence)))
 }
+
+/// A notebook as cells, without its images. `None` for any other file.
+async fn notebook_text(path: &Path) -> Option<String> {
+    use crate::tool::notebook::{MAX_NOTEBOOK_BYTES, Notebook, is_notebook};
+
+    if !is_notebook(path) || tokio::fs::metadata(path).await.ok()?.len() > MAX_NOTEBOOK_BYTES {
+        return None;
+    }
+    let raw = tokio::fs::read_to_string(path).await.ok()?;
+    let notebook = Notebook::parse(&raw)?;
+    Some(format!("{}{}", notebook.text(), notebook.hint()))
+}
+
 fn file_mention_section(
     mention: &ParsedMention,
     mention_path: &MentionPath,

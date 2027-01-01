@@ -112,8 +112,10 @@ fn comment_markers(lang: &str) -> &'static [&'static str] {
     match lang {
         "rust" | "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "js" | "jsx" | "ts" | "tsx" | "java"
         | "kt" | "kotlin" | "swift" | "go" | "scala" | "cs" | "zig" | "dart" => &["//"],
-        "py" | "python" | "sh" | "bash" | "shell" | "zsh" | "fish" | "yaml" | "yml" | "toml"
-        | "rb" | "ruby" | "make" | "makefile" | "dockerfile" | "conf" | "ini" | "cfg" => &["#"],
+        "py" | "python" | "ipynb" | "sh" | "bash" | "shell" | "zsh" | "fish" | "yaml" | "yml"
+        | "toml" | "rb" | "ruby" | "make" | "makefile" | "dockerfile" | "conf" | "ini" | "cfg" => {
+            &["#"]
+        }
         "sql" | "lua" | "hs" | "haskell" | "elm" => &["--"],
         _ => &["//", "#"],
     }

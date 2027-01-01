@@ -643,7 +643,7 @@ async fn read_files_rejects_non_text_members_without_disclosure_or_read_credit()
     let output = |index: usize| rows[index]["output"].as_str().unwrap();
     assert!(output(0).contains("Binary file detected"));
     for index in [1, 2] {
-        assert!(output(index).contains("Use read separately for images and PDFs"));
+        assert!(output(index).contains("Use read separately for images, PDFs and notebooks"));
     }
     assert!(output(3).contains("1: print('hello')"));
     assert!(!wire.to_string().contains("PRIVATE_"));

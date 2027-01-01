@@ -418,7 +418,7 @@ async fn read_file_region(
     let ReadInput::Text { prefix, file } =
         read_input(canonical_path, display_path, metadata.len()).await?
     else {
-        anyhow::bail!("Use read separately for images and PDFs: {display_path}");
+        anyhow::bail!("Use read separately for images, PDFs and notebooks: {display_path}");
     };
     let modified = metadata.modified().ok();
     let requested_line_count = region

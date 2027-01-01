@@ -11,6 +11,7 @@ use crate::tool::file_mutation::{
     WriteContentContext, WritePrecondition, build_mutation_output, file_mutation_tool_ctors,
     noop_mutation_output, reject_replayed_elision_marker, write_effects,
 };
+use crate::tool::notebook::{EditableText, stored_file, whole_file_diff};
 use crate::tool::schema::{
     array_property, boolean_property, object, parse_args_with_schema, path_property,
     string_property,
@@ -477,8 +478,8 @@ impl Tool for EditTool {
     }
 
     fn description(&self) -> &str {
-        "Replace exact text in a previously read file. Use old_string/new_string for one change \
-or edits for atomic multiple changes; empty new_string deletes. Use write for new files."
+        "Replace exact text in a file you have read: old_string/new_string for one change, edits for \
+several at once; empty new_string deletes. Edit notebooks as read shows them. Use write for new files."
     }
 
     fn batch_writer_description(&self, parameter: Option<&str>) -> Option<&'static str> {
@@ -520,18 +521,9 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
                         "Atomic ordered {old_string,new_string} replacements",
                         object(
                             [
-                                (
-                                    "old_string",
-                                    string_property("Exact text to find (required)"),
-                                ),
-                                (
-                                    "new_string",
-                                    string_property("Replacement text, empty to delete (required)"),
-                                ),
-                                (
-                                    "replace_all",
-                                    boolean_property("Replace all occurrences (default: false)"),
-                                ),
+                                ("old_string", string_property("Exact text to find")),
+                                ("new_string", string_property("Replacement text")),
+                                ("replace_all", boolean_property("Replace every occurrence")),
                             ],
                             &["old_string", "new_string"],
                         ),
@@ -597,13 +589,18 @@ impl EditTool {
 
         let old_content = guard.read_existing_content(canonical, &args.path).await?;
 
-        let new_content = apply_edit_mode(
-            &old_content,
+        let editable = EditableText::new(canonical, &old_content);
+        let new_text = apply_edit_mode(
+            editable.text(),
             &args.path,
             mode,
             args.replace_all,
             OnAmbiguous::from_yolo(yolo_enabled),
         )?;
+        // A notebook is edited and shown as cells, and stored as JSON.
+        let diff = build_file_diff(args.path.clone(), Some(editable.text()), &new_text);
+        let new_content = editable.stored(&new_text)?;
+        let note = editable.note(&new_text);
 
         if old_content == new_content {
             return Ok(noop_mutation_output(&args.path));
@@ -615,7 +612,6 @@ impl EditTool {
             std::iter::once(&resolved_path.mutation_target),
             effects,
         );
-        let diff = build_file_diff(args.path.clone(), Some(&old_content), &new_content);
         guard.authorize(&plan, Some(&diff)).await?;
 
         let write = FileWriteRequest::new(
@@ -632,7 +628,12 @@ impl EditTool {
             .write_content("edit", &args.path, &diff, write)
             .await?;
 
-        Ok(Self::edit_result(diff, mode, &args.path, &new_content))
+        let mut output = Self::edit_result(diff, mode, &args.path, &new_content);
+        if let (Some(note), ToolOutput::Edit { summary, .. }) = (note, &mut output) {
+            summary.push_str("\n\n");
+            summary.push_str(&note);
+        }
+        Ok(output)
     }
 }
 
@@ -1082,10 +1083,12 @@ impl EditTool {
         } else {
             ParentDirs::Keep
         };
+        let content = stored_file(write_path, old_content.as_deref(), content)?;
+        let content = content.as_ref();
         let effects = write_effects(old_content.as_deref(), content);
         let plan =
             ActionPlan::file_mutation("edit", std::iter::once(target.mutation_target), effects);
-        let diff = build_file_diff(args_path.to_string(), old_content.as_deref(), content);
+        let diff = whole_file_diff(write_path, args_path, old_content.as_deref(), content);
         guard.authorize(&plan, Some(&diff)).await?;
         let write = FileWriteRequest::new(
             write_path,

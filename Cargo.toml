@@ -87,7 +87,7 @@ http = "1"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "process", "signal", "net", "io-std"] }
 tokio-util = { version = "0.7", features = ["io", "compat"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 same-file = "1.0.6"
 agent-client-protocol = { version = "5.6.1", default-features = false }
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
