@@ -166,7 +166,7 @@ async fn goal_status(app: &AppState, goal: &GoalService) -> Option<String> {
     let progress = app.latest_context_report.as_ref().map(|report| format!(
                         "\nSession usage: {} input + {} output tokens; cost {}.\nProgress: {} pending todo item(s). See /ctx, /cost and /tasks for evidence and limits.",
                         report.session_prompt_tokens, report.session_completion_tokens,
-                        crate::tui::widgets::sidebar::optional_cost_micros(report.session_cost_micros),
+                        crate::context_view::telemetry::optional_cost_micros(report.session_cost_micros),
                         app.todo.iter().filter(|item| !matches!(item.status, crate::todo::TodoStatus::Completed | crate::todo::TodoStatus::Cancelled)).count(),
                     )).unwrap_or_default();
     let budget = app.run_budget;

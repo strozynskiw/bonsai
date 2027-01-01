@@ -40,11 +40,11 @@ pub(in crate::tui::run) fn session_end_usage_summary(
 
     let prompt_tokens = format_token_count(totals.prompt_tokens);
     let completion_tokens = format_token_count(totals.completion_tokens);
-    let cost = crate::tui::widgets::sidebar::optional_cost_micros(totals.cost_micros);
+    let cost = crate::context_view::telemetry::optional_cost_micros(totals.cost_micros);
     let saved = match saved_micros {
         Some(micros) if micros > 0 => format!(
             " · saved {}",
-            crate::tui::widgets::sidebar::format_cost_micros(micros)
+            crate::context_view::telemetry::format_cost_micros(micros)
         ),
         _ => String::new(),
     };

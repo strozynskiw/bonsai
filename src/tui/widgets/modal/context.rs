@@ -221,7 +221,7 @@ fn context_last_turn_line(report: &ContextReport) -> Option<Line<'static>> {
     actual.push_str(" · ");
     actual.push_str(&input_cache_label(report.last_input_cache));
     actual.push_str(" · ");
-    actual.push_str(&crate::tui::widgets::sidebar::optional_cost_micros(
+    actual.push_str(&crate::context_view::telemetry::optional_cost_micros(
         report.last_turn_cost_micros,
     ));
     actual.push_str(&cache_savings_suffix(report.last_turn_savings_micros));
@@ -970,7 +970,7 @@ pub(super) fn cache_savings_suffix(savings_micros: Option<u64>) -> String {
     match savings_micros {
         Some(micros) if micros > 0 => format!(
             " · saved {}",
-            crate::tui::widgets::sidebar::format_cost_micros(micros)
+            crate::context_view::telemetry::format_cost_micros(micros)
         ),
         _ => String::new(),
     }

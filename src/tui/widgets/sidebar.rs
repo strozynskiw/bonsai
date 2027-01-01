@@ -206,26 +206,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     render_todo(f, area, app);
 }
 
-pub(crate) fn optional_cost_micros(cost_micros: Option<u64>) -> String {
-    cost_micros
-        .map(format_cost_micros)
-        .unwrap_or_else(|| "n/a".to_string())
-}
-
-pub(crate) fn format_cost_micros(cost_micros: u64) -> String {
-    if cost_micros == 0 {
-        return "$0".to_string();
-    }
-    let dollars = cost_micros as f64 / 1_000_000.0;
-    if cost_micros >= 1_000_000 {
-        format!("${dollars:.2}")
-    } else if cost_micros >= 1_000 {
-        format!("${dollars:.4}")
-    } else {
-        format!("${dollars:.6}")
-    }
-}
-
 fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     if sidebar_bonsai_active(app) {
         render_bonsai_todo(f, area, app);
