@@ -5760,6 +5760,21 @@ mod tests {
             )))
         ));
 
+        for (ch, background) in [
+            ('l', crate::tui::theme::auto::Background::Light),
+            ('d', crate::tui::theme::auto::Background::Dark),
+        ] {
+            let side = map_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), &app);
+            assert!(matches!(
+                side,
+                KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                    ModalControlAction::ThemePicker(
+                        crate::tui::event::ThemePickerAction::UseFor(chosen)
+                    )
+                ))) if chosen == background
+            ));
+        }
+
         let q = map_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &app);
         assert!(matches!(
             q,

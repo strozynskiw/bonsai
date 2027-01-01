@@ -128,7 +128,7 @@ fn append_display_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
     rows.push(SettingsRow::Action {
         id: SettingId::Theme,
         key: "theme",
-        value: crate::tui::theme::current_theme_name().to_string(),
+        value: crate::tui::theme::auto::label(),
     });
 
     rows.push(SettingsRow::Header("Chats"));

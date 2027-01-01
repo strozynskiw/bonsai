@@ -260,9 +260,10 @@ fn clamp_open_cursor(kind: &mut ModalKind) {
             cursor,
             crate::agent::ReviewScope::all().len().saturating_sub(1),
         ),
-        ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { cursor, .. }) => {
-            (cursor, crate::tui::theme::theme_count().saturating_sub(1))
-        }
+        ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { cursor, .. }) => (
+            cursor,
+            crate::tui::theme::auto::picker_len().saturating_sub(1),
+        ),
         ModalKind::Detail(crate::tui::event::DetailModal::BusyCommand { rows, cursor, .. }) => {
             (cursor, rows.len().saturating_sub(1))
         }

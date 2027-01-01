@@ -7,6 +7,8 @@ use crossterm::event::{
     MouseEvent, MouseEventKind,
 };
 
+use super::terminal_background;
+
 /// Crossterm resolves a lone `ESC` byte as an Escape key when it is the final
 /// byte in one terminal read. If an SGR mouse report is split at exactly that
 /// boundary, its remaining `[<...M` bytes become ordinary key events and leak
@@ -14,6 +16,10 @@ use crossterm::event::{
 /// terminal report; a genuine Escape key remains responsive.
 const SPLIT_MOUSE_GRACE: Duration = Duration::from_millis(8);
 const MAX_SGR_MOUSE_TAIL_LEN: usize = 32;
+/// An answer that came after its time limit reaches crossterm as letters,
+/// such as `11;rgb:ffff/ffff/ffff`. Drop them instead of typing them.
+const MAX_LATE_ANSWER_LEN: usize = 40;
+const LATE_ANSWER_GAP: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Default)]
 pub(super) struct TerminalInput {
@@ -21,6 +27,11 @@ pub(super) struct TerminalInput {
 }
 
 impl TerminalInput {
+    /// Adds keys that were read while waiting for an answer of the terminal.
+    pub(super) fn put_back(&mut self, events: Vec<Event>) {
+        self.pending.extend(events);
+    }
+
     pub(super) fn poll(&self, timeout: Duration) -> io::Result<bool> {
         if self.pending.is_empty() {
             event::poll(timeout)
@@ -42,6 +53,15 @@ impl TerminalInput {
             Some(event) => event,
             None => read()?,
         };
+        if terminal_background::starts_late_answer(&first) {
+            for _ in 0..MAX_LATE_ANSWER_LEN {
+                if !poll(LATE_ANSWER_GAP)? || terminal_background::ends_late_answer(&read()?) {
+                    break;
+                }
+            }
+            // An event nothing reacts to.
+            return Ok(Event::FocusGained);
+        }
         if !is_plain_escape_press(&first) {
             return Ok(first);
         }
@@ -274,6 +294,34 @@ mod tests {
             read_from(&mut input, &source).unwrap(),
             key(KeyCode::Char('x'), KeyModifiers::NONE)
         );
+    }
+
+    #[test]
+    fn a_late_terminal_answer_is_dropped_and_waiting_keys_come_first() {
+        let late = [key(KeyCode::Char(']'), KeyModifiers::ALT)]
+            .into_iter()
+            .chain(
+                "11;rgb:ffff/fafa/f0f0"
+                    .chars()
+                    .map(|ch| key(KeyCode::Char(ch), KeyModifiers::NONE)),
+            )
+            .chain([key(KeyCode::Char('\\'), KeyModifiers::ALT)])
+            .chain([key(KeyCode::Char('x'), KeyModifiers::NONE)]);
+        let source = source(late);
+        let mut input = TerminalInput::default();
+        input.put_back(vec![key(KeyCode::Char('a'), KeyModifiers::NONE)]);
+
+        terminal_background::with_overdue_answer(|| {
+            assert_eq!(
+                read_from(&mut input, &source).unwrap(),
+                key(KeyCode::Char('a'), KeyModifiers::NONE)
+            );
+            assert_eq!(read_from(&mut input, &source).unwrap(), Event::FocusGained);
+            assert_eq!(
+                read_from(&mut input, &source).unwrap(),
+                key(KeyCode::Char('x'), KeyModifiers::NONE)
+            );
+        });
     }
 
     #[test]

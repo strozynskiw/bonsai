@@ -98,7 +98,18 @@ impl TerminalSession {
         // Probe before enabling mouse reporting. A click interleaved with the
         // keyboard query can be consumed as part of its reply, leaving the SGR
         // mouse bytes to surface later as literal composer input.
-        match crossterm::terminal::supports_keyboard_enhancement() {
+        //
+        // A theme that follows the terminal needs its background color. That is
+        // one more question in the same round trip, which then replaces
+        // crossterm's.
+        let asked = crate::tui::theme::auto::following()
+            .then(terminal_background::ask_at_start)
+            .flatten();
+        let supported = asked.map_or_else(
+            crossterm::terminal::supports_keyboard_enhancement,
+            Ok::<bool, io::Error>,
+        );
+        match supported {
             Ok(true) => match execute!(
                 stdout,
                 PushKeyboardEnhancementFlags(

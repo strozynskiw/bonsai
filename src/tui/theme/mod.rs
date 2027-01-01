@@ -16,6 +16,7 @@ use ratatui::widgets::{
     Block as UiBlock, BorderType, Borders, Padding, Scrollbar, ScrollbarOrientation,
 };
 
+pub(crate) mod auto;
 pub(crate) mod capability;
 pub(crate) mod spec;
 
@@ -1297,11 +1298,6 @@ pub fn current_theme_name() -> &'static str {
     palette().name
 }
 
-pub fn current_theme_index() -> usize {
-    let reg = registry();
-    CURRENT.load(Ordering::Relaxed) % reg.len()
-}
-
 /// Number of registered themes (built-in + custom).
 pub fn theme_count() -> usize {
     registry().len()
@@ -1366,6 +1362,7 @@ pub fn set_theme(name: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) fn reset_registry_for_tests() {
+    auto::reset_for_tests();
     *REGISTRY.write().unwrap_or_else(PoisonError::into_inner) = builtin_entries();
     CURRENT.store(0, Ordering::Relaxed);
     bump_generation();

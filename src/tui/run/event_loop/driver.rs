@@ -780,6 +780,8 @@ impl TuiLoop {
 
     /// Polls for terminal input, recording poll health.
     async fn poll_terminal(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
+        self.terminal_input
+            .put_back(super::super::terminal_background::take_typed());
         let poll_started_at = Instant::now();
         // CPU-time bracket around the blocking poll (no await between the two
         // readings, so both observe the same OS thread).
@@ -812,6 +814,13 @@ impl TuiLoop {
             self.tasks.abort();
             prepare_termination_shutdown(&mut self.app);
             return Ok(Some(Flow::Exit));
+        }
+        // An open popup may be the theme picker, which shows a preview.
+        if !frame.has_terminal_event
+            && self.app.modal.is_none()
+            && super::super::terminal_background::ask_again(self.last_typed)
+        {
+            self.redraw_requested = true;
         }
 
         Ok(None)

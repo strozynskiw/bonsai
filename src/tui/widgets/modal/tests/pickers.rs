@@ -633,18 +633,26 @@ fn picker_selection_is_arrow_only_without_row_highlight() {
 fn theme_picker_renders_themes_with_arrow_selection() {
     let _guard = theme::TEST_LOCK.blocking_lock();
     theme::reset_registry_for_tests();
+    // Moving the cursor shows a preview; the chosen theme stays marked.
+    theme::auto::preview(2);
     let area = Rect::new(0, 0, 96, 14);
-    let buffer = render_theme_picker_to_buffer(area, 1);
+    let buffer = render_theme_picker_to_buffer(area, 2);
     let text = buffer_text(&buffer);
 
     assert!(text.contains("Themes"));
     assert!(text.contains("forest"));
-    assert!(text.contains("warm mossy dark"));
+    assert!(
+        text.contains("warm mossy dark (default) · current"),
+        "{text}"
+    );
+    assert!(text.contains("match the terminal: forest when dark, paper when light"));
+    assert!(text.contains("L/D use when light/dark"));
     assert!(text.contains("> ocean"));
     assert!(text.contains("paper"));
     assert!(text.contains("Enter save"));
     assert!(text.contains("Esc cancel"));
     assert!(!text.contains(">>"));
+    theme::reset_registry_for_tests();
 }
 
 #[test]
@@ -654,7 +662,7 @@ fn theme_picker_labels_custom_theme_provenance() {
     theme::install_custom_theme_for_tests("mytheme", theme::ThemeSource::Project);
     // The custom theme is appended last; put the cursor on it so it scrolls into
     // the visible window (there are more built-ins than fit at once).
-    let cursor = theme::theme_count() - 1;
+    let cursor = theme::theme_count();
     let area = Rect::new(0, 0, 96, 22);
     let buffer = render_theme_picker_to_buffer(area, cursor);
     let text = buffer_text(&buffer);

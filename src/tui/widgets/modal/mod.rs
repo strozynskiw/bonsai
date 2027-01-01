@@ -434,7 +434,10 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
             let layout = fork_layout(checkpoints, *cursor, *isolated, width);
             render_decision_popup(f, modal, app, "Fork", layout);
         }
-        PickerModal::ThemePicker { cursor, .. } => render_theme_picker(f, modal, *cursor),
+        PickerModal::ThemePicker {
+            cursor,
+            original_theme,
+        } => render_theme_picker(f, modal, *cursor, original_theme),
         PickerModal::ModePicker { rows, cursor } => render_mode_picker(f, modal, rows, *cursor),
     }
 }

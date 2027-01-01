@@ -40,11 +40,13 @@ pub(super) fn handle(app: &mut AppState, action: ModalControlAction) {
                 ..
             })) = &mut app.modal
             {
-                let max = crate::tui::theme::theme_count().saturating_sub(1);
+                let max = crate::tui::theme::auto::picker_len().saturating_sub(1);
                 *cursor = move_index(*cursor, delta, max);
             }
         }
-        ModalControlAction::ThemePicker(ThemePickerAction::Submit | ThemePickerAction::Cancel) => {
+        ModalControlAction::ThemePicker(
+            ThemePickerAction::UseFor(_) | ThemePickerAction::Submit | ThemePickerAction::Cancel,
+        ) => {
             // Runtime effect: preview persistence / cancel restore is handled by
             // `tui::runtime_actions`.
         }

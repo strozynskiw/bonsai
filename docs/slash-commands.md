@@ -221,7 +221,7 @@ Review pull request $ARGUMENTS. Check correctness first, then tests.
 
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
-| `/theme` | `[<name> \| export <name>]` | theme picker / switch / export ([Theming](theming.md)) | no |
+| `/theme` | `[<name> \| auto \| light <name> \| dark <name> \| export <name>]` | theme picker / switch / match the terminal / export ([Theming](theming.md)) | no |
 | `/bonsai` | — | regrow the decorative tree | no |
 
 ## Behavior while the agent is running

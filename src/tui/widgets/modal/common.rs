@@ -337,8 +337,7 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
         }
         PickerModal::ThemePicker { .. } => {
-            let rows_height =
-                (theme::theme_count().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
+            let rows_height = (theme::auto::picker_len() as u16).saturating_add(MODAL_CHROME_ROWS);
             ModalFootprint::Picker.area(area, Some(rows_height))
         }
         PickerModal::ModePicker { rows, .. } => {

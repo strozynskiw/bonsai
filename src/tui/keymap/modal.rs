@@ -8,6 +8,7 @@
 use crate::tui::event::{
     ContextAction, EffectAction, ModalAction, PickerAction, ScrollAction, TranscriptAction,
 };
+use crate::tui::theme::auto::Background;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -1357,6 +1358,12 @@ pub(super) fn map_theme_picker_key(key: KeyEvent) -> KeyIntent {
         KeyCode::Esc => modal_action(ThemePickerAction::Cancel),
         KeyCode::Char('q') | KeyCode::Char('Q') => modal_action(ThemePickerAction::Cancel),
         KeyCode::Enter => modal_action(ThemePickerAction::Submit),
+        KeyCode::Char('l') | KeyCode::Char('L') => {
+            modal_action(ThemePickerAction::UseFor(Background::Light))
+        }
+        KeyCode::Char('d') | KeyCode::Char('D') => {
+            modal_action(ThemePickerAction::UseFor(Background::Dark))
+        }
         KeyCode::Up => modal_action(ThemePickerAction::Move(-1)),
         KeyCode::Down => modal_action(ThemePickerAction::Move(1)),
         KeyCode::PageUp => modal_action(ThemePickerAction::Move(-8)),

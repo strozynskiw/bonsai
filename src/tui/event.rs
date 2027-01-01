@@ -1344,6 +1344,8 @@ pub enum SandboxAction {
 #[derive(Debug, Clone)]
 pub enum ThemePickerAction {
     Move(i16),
+    /// Use the selected theme while the terminal has this background.
+    UseFor(crate::tui::theme::auto::Background),
     Submit,
     Cancel,
 }

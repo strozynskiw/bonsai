@@ -64,6 +64,9 @@ mod event_loop;
 mod goal;
 mod persistence;
 mod setup;
+// Only a Unix terminal can be asked, so elsewhere nothing reads an answer.
+#[cfg_attr(not(unix), allow(dead_code))]
+mod terminal_background;
 mod terminal_input;
 
 use commands::*;
@@ -80,8 +83,9 @@ pub(super) use commands::{
     implement_plan_with_context, mark_started_saved_plan, non_empty_trimmed,
     open_cached_model_picker, open_context_modal_with_preview, open_context_size_picker,
     open_start_plan_choice, open_theme_picker, persist_current_theme, push_command_message,
-    push_transient_notice, review_changes, run_build_profile, run_plan_in_parallel,
-    run_test_profile, set_work_modes, switch_model_selection, undo_context_edit,
+    push_transient_notice, report_auto_theme, review_changes, run_build_profile,
+    run_plan_in_parallel, run_test_profile, set_work_modes, switch_model_selection,
+    undo_context_edit,
 };
 pub(super) use event_loop::{
     local_model_wizard_state_for_input, open_background_task_list,

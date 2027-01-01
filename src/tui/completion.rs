@@ -452,14 +452,33 @@ fn model_arg_completion(app: &AppState, cmd: &str, lower: &str) -> Option<Comple
 }
 
 fn theme_arg_completion(cmd: &str, lower: &str) -> Option<Completion> {
-    // The `export` subcommand plus every theme name.
-    let export = std::iter::once("export")
-        .filter(|name| name.contains(lower))
-        .map(|name| ArgumentCandidate {
-            label: name.to_string(),
-            detail: "write current palette to a file".to_string(),
-            replacement: format!("{cmd} {name}"),
-        });
+    // `light` and `dark` take a theme name of their own.
+    if let Some((side @ ("light" | "dark"), name)) = lower.split_once(' ') {
+        return argument_completion(
+            crate::tui::theme::theme_names()
+                .into_iter()
+                .filter(|theme| theme.contains(name.trim()))
+                .map(|theme| ArgumentCandidate {
+                    label: theme.to_string(),
+                    detail: format!("when the terminal is {side}"),
+                    replacement: format!("{cmd} {side} {theme}"),
+                }),
+        );
+    }
+    // The subcommands plus every theme name.
+    let words = [
+        ("auto", "match the terminal's background"),
+        ("light", "theme for a light terminal"),
+        ("dark", "theme for a dark terminal"),
+        ("export", "write current palette to a file"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| name.contains(lower))
+    .map(|(name, detail)| ArgumentCandidate {
+        label: name.to_string(),
+        detail: detail.to_string(),
+        replacement: format!("{cmd} {name}"),
+    });
     let names = crate::tui::theme::theme_names()
         .into_iter()
         .filter(|name| name.contains(lower))
@@ -471,7 +490,7 @@ fn theme_arg_completion(cmd: &str, lower: &str) -> Option<Completion> {
                 replacement: format!("{cmd} {value}"),
             }
         });
-    argument_completion(export.chain(names))
+    argument_completion(words.chain(names))
 }
 
 fn literal_arg_completion<const N: usize>(

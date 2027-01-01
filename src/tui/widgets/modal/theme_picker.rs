@@ -12,33 +12,36 @@ fn theme_source_suffix(source: ThemeSource) -> &'static str {
     }
 }
 
-pub(super) fn render_theme_picker(f: &mut Frame, area: Rect, cursor: usize) {
+pub(super) fn render_theme_picker(f: &mut Frame, area: Rect, cursor: usize, original_theme: &str) {
     let footer = vec![
         Line::from(Span::styled("Preview updates while moving.", theme::dim())),
         footer_hint_line(THEME_HINTS),
     ];
     render_list_picker(f, area, "Themes", &[], &footer, |body_area| {
         let themes = theme::theme_overview();
-        let cursor = cursor.min(themes.len().saturating_sub(1));
-        let current = theme::current_theme_index();
+        let cursor = cursor.min(themes.len());
+        let current = theme::auto::picker_cursor(original_theme);
         let name_width = column_width(
             &themes,
             "",
             body_area.width.saturating_sub(23) as usize,
             |theme| theme.name.to_string(),
         );
-        let rows = themes
-            .iter()
+        let automatic = ("auto", theme::auto::description());
+        let themes = themes.iter().map(|option| {
+            let source = theme_source_suffix(option.source);
+            (option.name, format!("{}{source}", option.blurb))
+        });
+        let rows = std::iter::once(automatic)
+            .chain(themes)
             .enumerate()
-            .map(|(idx, option)| {
-                let mut detail = option.blurb.to_string();
-                detail.push_str(theme_source_suffix(option.source));
+            .map(|(idx, (name, mut detail))| {
                 if idx == current {
                     detail.push_str(" · current");
                 }
                 row_line(
                     idx == cursor,
-                    pad_ascii(option.name, name_width),
+                    pad_ascii(name, name_width),
                     Some(detail),
                     true,
                 )

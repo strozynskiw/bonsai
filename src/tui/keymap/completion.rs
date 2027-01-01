@@ -101,11 +101,12 @@ pub(super) fn complete_command_arg_from_state(buffer: &str, app: &AppState) -> O
                 .collect()
         }
         "/theme" => {
-            // The `export` subcommand plus every theme name — mirrors the inline
+            // The subcommands plus every theme name — mirrors the inline
             // completion popover (`completion::arg_completion`) so Tab and the
             // popover propose the same candidates.
             let lower = arg.to_lowercase();
-            std::iter::once("export")
+            ["auto", "light", "dark", "export"]
+                .into_iter()
                 .chain(crate::tui::theme::theme_names())
                 .filter(|name| name.starts_with(&lower))
                 .map(str::to_string)

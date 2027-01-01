@@ -872,7 +872,7 @@ pub(super) fn render_theme_picker_to_buffer(area: Rect, cursor: usize) -> ratatu
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     terminal
         .draw(|frame| {
-            render_theme_picker(frame, area, cursor);
+            render_theme_picker(frame, area, cursor, "forest");
         })
         .expect("theme picker should render");
     terminal.backend().buffer().clone()

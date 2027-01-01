@@ -168,9 +168,7 @@ impl driver::TuiLoop {
         ) {
             tracing::warn!(%error, "skipping invalid theme file");
         }
-        if !theme.is_empty() {
-            crate::tui::theme::set_theme(&theme);
-        }
+        crate::tui::theme::auto::restore(&theme);
         self.app.notices.project_reload_pending = false;
         push_startup_notices(
             &mut self.app,

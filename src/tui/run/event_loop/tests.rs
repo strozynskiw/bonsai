@@ -5335,7 +5335,7 @@ async fn theme_picker_move_previews_and_cancel_restores_original_theme() {
     let mut app = app();
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::ThemePicker {
-            cursor: 0,
+            cursor: 1,
             original_theme: "forest".to_string(),
         },
     ))));
@@ -5362,7 +5362,7 @@ async fn theme_picker_move_previews_and_cancel_restores_original_theme() {
     assert!(matches!(
         app.modal,
         Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::ThemePicker { cursor: 1, .. }
+            crate::tui::event::PickerModal::ThemePicker { cursor: 2, .. }
         ))
     ));
 
@@ -5418,7 +5418,7 @@ async fn theme_picker_submit_persists_selected_theme() {
     let mut app = app();
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::ThemePicker {
-            cursor: 2,
+            cursor: 3,
             original_theme: "forest".to_string(),
         },
     ))));
@@ -5451,6 +5451,126 @@ async fn theme_picker_submit_persists_selected_theme() {
         .expect("session store should persist");
     assert_eq!(persisted.theme, "paper");
     crate::tui::theme::set_theme("forest");
+}
+
+#[tokio::test]
+async fn theme_picker_follows_the_terminal_with_a_theme_for_each_side() {
+    use crate::tui::event::{PickerModal, ThemePickerAction};
+    use crate::tui::theme::auto::{self, Background};
+
+    let _theme_guard = crate::tui::theme::TEST_LOCK.lock().await;
+    crate::tui::theme::reset_registry_for_tests();
+    auto::set_background(Some(Background::Light));
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let (storage, session_id) = storage_with_active_session(temp_dir.path()).await;
+    let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(runtime_tx.clone());
+    let mut current = session_id;
+    let mut signatures = zero_signatures();
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut current,
+        signatures: &mut signatures,
+    };
+    let session_store = Arc::new(Mutex::new(SessionStore::default()));
+    let mut app = app();
+    let dawn = crate::tui::theme::theme_index("dawn").unwrap() + 1;
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+        PickerModal::ThemePicker {
+            cursor: dawn,
+            original_theme: "forest".to_string(),
+        },
+    ))));
+
+    for (action, shown, saved) in [
+        (
+            ThemePickerAction::UseFor(Background::Light),
+            "dawn",
+            "@auto:forest/dawn",
+        ),
+        (
+            ThemePickerAction::Move(i16::MIN),
+            "dawn",
+            "@auto:forest/dawn",
+        ),
+        (ThemePickerAction::Move(1), "forest", "@auto:forest/dawn"),
+        (ThemePickerAction::Move(-1), "dawn", "@auto:forest/dawn"),
+        (ThemePickerAction::Submit, "dawn", "@auto:forest/dawn"),
+    ] {
+        handle_runtime_action(
+            AppAction::Modal(ModalAction::Controls(ModalControlAction::ThemePicker(
+                action.clone(),
+            ))),
+            &mut app,
+            &mut tasks,
+            runtime_action_deps(
+                &storage,
+                temp_dir.path(),
+                session_id,
+                session_store.clone(),
+                runtime_tx.clone(),
+            ),
+            &mut state,
+        )
+        .await;
+        assert_eq!(
+            crate::tui::theme::current_theme_name(),
+            shown,
+            "after {action:?}"
+        );
+        assert_eq!(session_store.lock().await.theme, saved, "after {action:?}");
+    }
+
+    assert!(app.modal.is_none());
+    assert!(auto::set_background(Some(Background::Dark)));
+    assert_eq!(crate::tui::theme::current_theme_name(), "forest");
+    crate::tui::theme::reset_registry_for_tests();
+}
+
+#[tokio::test]
+async fn theme_command_follows_the_terminal() {
+    use crate::tui::theme::auto::{self, Background};
+
+    let _theme_guard = crate::tui::theme::TEST_LOCK.lock().await;
+    crate::tui::theme::reset_registry_for_tests();
+    auto::set_background(Some(Background::Light));
+    let project = tempfile::TempDir::new().unwrap();
+    let session_store = Arc::new(Mutex::new(SessionStore::default()));
+    let mut app = app();
+
+    for (argument, shown, saved) in [
+        ("auto", "paper", "@auto:forest/paper"),
+        (
+            "light solarized-light",
+            "solarized-light",
+            "@auto:forest/solarized-light",
+        ),
+        ("Dark nord", "solarized-light", "@auto:nord/solarized-light"),
+        ("dark", "solarized-light", "@auto:nord/solarized-light"),
+        ("dark neon", "solarized-light", "@auto:nord/solarized-light"),
+        ("ember", "ember", "ember"),
+    ] {
+        apply_theme_command(argument, &mut app, project.path(), session_store.clone()).await;
+        assert_eq!(crate::tui::theme::current_theme_name(), shown, "{argument}");
+        assert_eq!(auto::saved(), saved, "{argument}");
+        assert_eq!(session_store.lock().await.theme, saved, "{argument}");
+    }
+    let errors = app
+        .transcript
+        .iter()
+        .map(|item| format!("{item:?}"))
+        .collect::<String>();
+    assert!(errors.contains("Usage: /theme dark <name>"), "{errors}");
+    assert!(errors.contains("Unknown theme 'neon'"), "{errors}");
+
+    // A theme file called `auto` keeps the name it had.
+    crate::tui::theme::install_custom_theme_for_tests(
+        "auto",
+        crate::tui::theme::ThemeSource::Project,
+    );
+    assert!(auto::choose("auto"));
+    assert!(!auto::following());
+    assert_eq!(auto::saved(), "auto");
+    crate::tui::theme::reset_registry_for_tests();
 }
 
 #[tokio::test]

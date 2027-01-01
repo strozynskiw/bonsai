@@ -443,8 +443,12 @@ pub(super) const PLAN_OPEN_CHOICE_HINTS: &[(&str, &str)] = &[("Enter", "open"), 
 pub(super) const START_PLAN_CHOICE_HINTS: &[(&str, &str)] =
     &[("Enter", "start"), ("Esc", "cancel")];
 pub(super) const BUDGET_WARNING_HINTS: &[(&str, &str)] = &[("Enter", "choose"), ("Esc", "go back")];
-pub(super) const THEME_HINTS: &[(&str, &str)] =
-    &[("Up/Down", "move"), ("Enter", "save"), ("Esc", "cancel")];
+pub(super) const THEME_HINTS: &[(&str, &str)] = &[
+    ("Up/Down", "move"),
+    ("Enter", "save"),
+    ("L/D", "use when light/dark"),
+    ("Esc", "cancel"),
+];
 pub(super) const MODE_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "move"),
     ("Left/Right", "cycle"),

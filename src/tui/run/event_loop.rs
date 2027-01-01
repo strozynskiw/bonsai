@@ -2560,6 +2560,9 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
     let tty_hangup_watch = TtyHangupWatch::open();
     #[cfg(unix)]
     let watchdog = tty_hangup_watch.spawn_watchdog_thread();
+    // Restore the persisted theme before the first frame renders, and before
+    // the terminal is set up, which asks for its background when needed.
+    crate::tui::theme::auto::restore(&session_store.lock().await.theme);
     let terminal = TerminalSession::enter(accessibility.screen_reader)?;
     #[cfg(unix)]
     let _ = watchdog.send(TTY_WATCHDOG_INTERVAL);
@@ -2576,15 +2579,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<Option<SessionId>> {
             None
         }
     };
-
-    // Restore the persisted theme before the first frame renders.
-    let theme = {
-        let session_store = session_store.lock().await;
-        session_store.theme.clone()
-    };
-    if !theme.is_empty() {
-        crate::tui::theme::set_theme(&theme);
-    }
 
     let (ui_sender, ui_receiver) = mpsc::unbounded_channel();
     let (runtime_sender, runtime_receiver) = mpsc::unbounded_channel();

@@ -5797,7 +5797,7 @@ mod tests {
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { cursor, .. }))
-                if cursor == crate::tui::theme::theme_count().saturating_sub(1)
+                if cursor == crate::tui::theme::auto::picker_len().saturating_sub(1)
         ));
 
         app.reduce(AppAction::Modal(ModalAction::Controls(
@@ -5816,7 +5816,7 @@ mod tests {
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { cursor, .. }))
-                if cursor == crate::tui::theme::theme_count().saturating_sub(1)
+                if cursor == crate::tui::theme::auto::picker_len().saturating_sub(1)
         ));
     }
 

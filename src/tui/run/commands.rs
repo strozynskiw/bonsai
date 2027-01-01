@@ -50,10 +50,11 @@ pub(in crate::tui::run) fn spawn_update_command(
 
 pub(in crate::tui) fn open_theme_picker(app: &mut AppState) {
     rescan_themes_and_report(app);
+    terminal_background::ask_if_unknown();
     let original_theme = crate::tui::theme::current_theme_name().to_string();
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::ThemePicker {
-            cursor: crate::tui::theme::current_theme_index(),
+            cursor: crate::tui::theme::auto::picker_cursor(&original_theme),
             original_theme,
         },
     ))));
@@ -78,7 +79,7 @@ pub(in crate::tui) async fn persist_current_theme(
 ) -> anyhow::Result<()> {
     let session_snapshot = {
         let mut guard = session_store.lock().await;
-        guard.theme = crate::tui::theme::current_theme_name().to_string();
+        guard.theme = crate::tui::theme::auto::saved();
         guard.clone()
     };
     session_snapshot.save_async().await
@@ -104,8 +105,11 @@ pub(in crate::tui::run) async fn apply_theme_command(
     }
 
     rescan_themes_and_report(app);
-    let result = if crate::tui::theme::set_theme(arg) {
+    // Words with a meaning of their own, unless a theme file has that name.
+    let result = if crate::tui::theme::auto::choose(arg) {
         Ok(())
+    } else if let Some(result) = apply_auto_theme(arg, app) {
+        result
     } else {
         let names = crate::tui::theme::theme_names();
         Err(format!(
@@ -128,6 +132,54 @@ pub(in crate::tui::run) async fn apply_theme_command(
             text,
         }));
     }
+}
+
+/// Handles `/theme auto`, `/theme light <name>` and `/theme dark <name>`.
+/// `None` when `arg` is none of them.
+fn apply_auto_theme(arg: &str, app: &mut AppState) -> Option<Result<(), String>> {
+    use crate::tui::theme::auto::{self, Background};
+
+    let (word, name) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+    let name = name.trim();
+    let side = match word.to_ascii_lowercase().as_str() {
+        "auto" if name.is_empty() => None,
+        "light" => Some(Background::Light),
+        "dark" => Some(Background::Dark),
+        _ => return None,
+    };
+    terminal_background::ask_if_unknown();
+    match side {
+        None => auto::follow(),
+        Some(side) if name.is_empty() => {
+            let word = side.label();
+            return Some(Err(format!(
+                "Usage: /theme {word} <name>, the theme for a {word} terminal."
+            )));
+        }
+        Some(side) => {
+            if !auto::use_for(side, name) {
+                return Some(Err(format!(
+                    "Unknown theme '{name}'. Available: {}.",
+                    crate::tui::theme::theme_names().join(", ")
+                )));
+            }
+        }
+    }
+    report_auto_theme(app);
+    Some(Ok(()))
+}
+
+/// Says which theme following the terminal gave, which is hard to guess when
+/// the terminal keeps its background to itself.
+pub(in crate::tui) fn report_auto_theme(app: &mut AppState) {
+    use crate::tui::theme::{auto, current_theme_name};
+
+    let theme = current_theme_name();
+    let text = match auto::background() {
+        Some(background) => format!("The terminal is {}: using {theme}.", background.label()),
+        None => format!("This terminal does not tell its background: using {theme}."),
+    };
+    push_transient_notice(app, &text);
 }
 
 /// Writes the active theme's (pre-adaptation) palette to

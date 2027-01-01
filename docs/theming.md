@@ -12,11 +12,33 @@ contract, where custom themes load from, and how colors adapt to your terminal.
   theme you started on.
 - `/theme <name>` — switch directly by name (tab-completes built-in and custom
   names).
+- `/theme auto` — [match the terminal](#match-the-terminal).
 - `/theme export <name>` — write the active palette to
   `.bonsai/themes/<name>.toml` as a fully-commented starter file.
 
 The chosen theme is remembered and restored before the first frame on the next
 launch.
+
+## Match the terminal
+
+`/theme auto`, or the first row of the picker, uses one theme while the terminal
+has a dark background and another while it has a light one. The default pair is
+`forest` and `paper`. Choose your own:
+
+- `/theme dark <name>` and `/theme light <name>`, or
+- in the picker, **D** or **L** on the theme you want. The picker stays open so
+  you can choose the other one too.
+
+Each of these also turns matching on. Choosing a single theme turns it off.
+
+bonsai asks the terminal for its background color at startup and, while you are
+not typing, about once a minute. So the theme follows a terminal that switches
+with the system, also in a chat that stays open. A terminal that does not answer
+gets the dark theme, unless it sets `COLORFGBG`. That includes every terminal on
+Windows, where bonsai cannot read the answer.
+
+If one of your theme files is called `auto`, `/theme auto` selects that file; use
+the picker to match the terminal.
 
 ## Built-in themes
 
