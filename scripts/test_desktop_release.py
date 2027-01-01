@@ -40,6 +40,14 @@ def write_bundles(dist: Path, skip: str | None = None) -> None:
 
 
 class DesktopManifestTests(unittest.TestCase):
+    def test_site_offers_the_documented_standalone_installer_first(self) -> None:
+        command = "curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh"
+        site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")
+        self.assertIn(command, (HERE.parent / "README.md").read_text(encoding="utf-8"))
+        cli = site.split('<section id="cli"', 1)[1].split("</section>", 1)[0]
+        self.assertIn(f"<code>{command}</code>", cli.split("<details>", 1)[0])
+        self.assertEqual(re.findall(r'data-copy="([^"]+)"', cli)[0], command)
+
     def test_site_displays_and_copies_a_working_cargo_fallback(self) -> None:
         # A release commit can exist before its tag is published. Keep the
         # default branch available until the website discovers a published tag.

@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Parallel agents · Bonsai</title>
+    <meta
+      name="description"
+      content="Split a change across agents. Follow their progress in Mission Control and review each patch before it joins your branch."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://bonsaicode.ai/features/parallel-agents/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Parallel agents · Bonsai" />
+    <meta
+      property="og:description"
+      content="Split a change across agents. Follow their progress in Mission Control and review each patch before it joins your branch."
+    />
+    <meta property="og:url" content="https://bonsaicode.ai/features/parallel-agents/" />
+    <link rel="icon" href="../../bonsai.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../site.css" />
+    <script src="../../site.js" defer></script>
+    <script src="../../landscape.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a aria-current="page" href="../../features/parallel-agents/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
+              Parallel agents
+            </a>
+            <a href="../../features/code-review/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+              Code review
+            </a>
+            <a href="../../features/models/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+              Models
+            </a>
+            <a href="../../features/sessions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
+              Sessions
+            </a>
+            <a href="../../features/permissions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+              Permissions
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sun" /></svg>
+        </button>
+        <a class="cta" href="../../#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
+          Parallel agents
+        </div>
+        <h1>Give each agent its own worktree.</h1>
+        <p>
+          Split a change across agents. Follow their progress in Mission Control and review each patch before it
+          joins your branch.
+        </p>
+        <div class="work">
+          <div class="repo">
+            <div class="repo-top">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
+              <strong>orchard</strong>
+              <span>/</span>
+              main
+              <small>Interactive example</small>
+            </div>
+            <div class="branches">
+              <div class="paths" role="group" aria-label="Example worktrees">
+                <button aria-pressed="true">
+                  <b>Fix empty exports</b>
+                  <span>Needs you</span>
+                </button>
+                <button aria-pressed="false">
+                  <b>Update the guide</b>
+                  <span>Review next</span>
+                </button>
+                <button aria-pressed="false">
+                  <b>Improve CLI help</b>
+                  <span>Running</span>
+                </button>
+              </div>
+              <div class="decision" aria-live="polite">
+                <h3>Run the export tests?</h3>
+                <code>npm test -- export</code>
+                <p>The export task is waiting for approval.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <a class="cta" href="#setup">Start parallel work</a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Choose the tasks that can run together.</h2>
+            <p>
+              The export fix and the guide can move independently. A final integration check needs both results.
+            </p>
+            <div class="choices" role="group" aria-label="Choose the tasks that can run together.">
+              <button data-choice="0" aria-pressed="true">Desktop</button>
+              <button data-choice="1" aria-pressed="false">Terminal</button>
+            </div>
+            <div class="setup-note" aria-live="polite">
+              <div data-panel="0">
+                <p>
+                  Open Mission Control in your project. Select an agent to answer a request, or choose
+                  <strong>Review changes</strong> for an idle worktree.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/desktop.html#mission-control">
+                  Mission Control guide
+                </a>
+              </div>
+              <div data-panel="1">
+                <p>
+                  With experimental <code>/batch</code>, review the proposed tasks and their dependencies before
+                  you approve the run.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/agents.html#split-a-goal-with-batch">
+                  How batches work
+                </a>
+              </div>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              bonsai / terminal
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>orchard / Mission Control</strong>
+                <em>Needs you</em>
+                <div>Fix empty exports</div>
+                <strong>Review next</strong>
+                <div>Update the guide</div>
+                <span>Open patch and checks</span>
+              </div>
+              <div data-panel="1">
+                <strong>› /batch Fix empty CSV exports and update the guide</strong>
+                <div>1. Patch src/export.ts</div>
+                <div>2. Document empty exports</div>
+                <span>Then run the combined checks</span>
+                <em>Waiting for your approval</em>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="block tinted">
+        <div class="width split faq">
+          <div>
+            <h2>Bring changes together.</h2>
+            <p>
+              A worktree gives each writer a separate checkout. You still decide which changes belong in your
+              branch.
+            </p>
+            <a class="textlink" href="https://docs.bonsaicode.ai/recovery.html">Read the recovery guide</a>
+          </div>
+          <div>
+            <details open>
+              <summary>What if two agents edit the same lines?</summary>
+              <p>
+                Bonsai flags conflicts when you bring the changes back. Open <strong>Resolve conflicts</strong> and
+                review the result before finishing.
+              </p>
+            </details>
+            <details>
+              <summary>Can I keep a finished worktree?</summary>
+              <p>
+                Yes. You can leave the result for later, inspect the changes, or discard the worktree when you no
+                longer need it.
+              </p>
+            </details>
+            <details>
+              <summary>Does every task need a worktree?</summary>
+              <p>
+                Read-only agents can explore the same checkout together. Agents that make changes in parallel use
+                separate worktrees.
+              </p>
+            </details>
+            <details>
+              <summary>When should I use one agent?</summary>
+              <p>
+                Keep a small or tightly coupled change in one session. Parallel tasks add coordination work and
+                consume the shared session budget.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="../../#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="../../#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>Explore <a class="textlink" href="../../features/code-review/">Code review</a></p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="../../">Home</a>
+          <a href="../../#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

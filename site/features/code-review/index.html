@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Code review · Bonsai</title>
+    <meta
+      name="description"
+      content="Follow a change from the first diff to a draft pull request. Read the checks and confirm the destination before anything leaves your branch."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://bonsaicode.ai/features/code-review/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Code review · Bonsai" />
+    <meta
+      property="og:description"
+      content="Follow a change from the first diff to a draft pull request. Read the checks and confirm the destination before anything leaves your branch."
+    />
+    <meta property="og:url" content="https://bonsaicode.ai/features/code-review/" />
+    <link rel="icon" href="../../bonsai.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../site.css" />
+    <script src="../../site.js" defer></script>
+    <script src="../../landscape.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="../../features/parallel-agents/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
+              Parallel agents
+            </a>
+            <a aria-current="page" href="../../features/code-review/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+              Code review
+            </a>
+            <a href="../../features/models/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+              Models
+            </a>
+            <a href="../../features/sessions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
+              Sessions
+            </a>
+            <a href="../../features/permissions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+              Permissions
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sun" /></svg>
+        </button>
+        <a class="cta" href="../../#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+          Code review
+        </div>
+        <h1>Know what you’re about to push.</h1>
+        <p>
+          Follow a change from the first diff to a draft pull request. Read the checks and confirm the destination
+          before anything leaves your branch.
+        </p>
+        <div class="demo" data-switch>
+          <div class="choices" role="group" aria-label="Inspect the example change">
+            <button data-choice="0" aria-pressed="true">Patch</button>
+            <button data-choice="1" aria-pressed="false">Checks</button>
+            <button data-choice="2" aria-pressed="false">Draft PR</button>
+          </div>
+          <div class="sample" aria-live="polite">
+            <div data-panel="0">
+              <strong>src/export.ts</strong>
+              <div class="sample-diff">
+                <code>− if (!rows.length) return '';</code>
+                <code>+ if (!rows.length) return header;</code>
+              </div>
+              <p>Keep the header when the export is empty.</p>
+            </div>
+            <div data-panel="1">
+              <code>npm test -- export</code>
+              <strong>✓ 12 passed, 0 failed</strong>
+              <p>The empty CSV test now checks the header.</p>
+            </div>
+            <div data-panel="2">
+              <strong>Keep headers in empty CSV exports</strong>
+              <code>fix-empty-export → orchard/main</code>
+              <p>Waiting for your approval to push and open a draft.</p>
+            </div>
+          </div>
+          <small>Interactive example · No changes to your project</small>
+        </div>
+        <a class="cta" href="#setup">Review a change</a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Start with a patch or an issue.</h2>
+            <p>Review uncommitted changes in the terminal or start a separate worktree from a GitHub issue.</p>
+            <div class="choices" role="group" aria-label="Start with a patch or an issue.">
+              <button data-choice="0" aria-pressed="true">Local changes</button>
+              <button data-choice="1" aria-pressed="false">GitHub issue</button>
+            </div>
+            <div class="setup-note" aria-live="polite">
+              <div data-panel="0">
+                <p>
+                  Run the project checks, read the diff and ask the read-only reviewer to look for missed cases.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/agents.html#self-review">Review modes</a>
+              </div>
+              <div data-panel="1">
+                <p>
+                  Sign in to GitHub CLI and pass an issue number or URL from your project. Bonsai reads the
+                  discussion and starts in a worktree by default.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/sessions.html#work-on-an-issue">
+                  Start from an issue
+                </a>
+              </div>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              bonsai / terminal
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>› /test</strong>
+                <span>12 passed</span>
+                <strong>› /changes</strong>
+                <span>src/export.ts</span>
+                <strong>› /review</strong>
+                <div>Reviewing uncommitted changes</div>
+              </div>
+              <div data-panel="1">
+                <strong>$ bonsai work issue 30</strong>
+                <span>Read issue and comments</span>
+                <div>Reproduce the empty export</div>
+                <div>Patch the early return</div>
+                <em>Run project checks</em>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="block tinted">
+        <div class="width split faq">
+          <div>
+            <h2>Decide what ships.</h2>
+            <p>
+              Use <code>/finish</code> to select files and commit, then <code>/pr</code> to preview the branch and
+              destination.
+            </p>
+            <a class="textlink" href="https://docs.bonsaicode.ai/sessions.html#review-a-pull-request">
+              Review a pull request
+            </a>
+          </div>
+          <div>
+            <details open>
+              <summary>What happens to my own edits?</summary>
+              <p>
+                The commit preview preselects files changed by the session. Inspect the diff, especially if you
+                also edited one of those files, and adjust the selection before committing.
+              </p>
+            </details>
+            <details>
+              <summary>Can I verify the result in a clean checkout?</summary>
+              <p>
+                Use <code>bonsai recheck</code> to run the project checks again on a clean copy of the committed
+                change.
+              </p>
+            </details>
+            <details>
+              <summary>Does a review post comments?</summary>
+              <p>
+                A <code>/review</code> in your session doesn’t post comments to GitHub. For a GitHub pull request,
+                Bonsai asks for confirmation before posting findings.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="../../#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="../../#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>Explore <a class="textlink" href="../../features/models/">Models</a></p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="../../">Home</a>
+          <a href="../../#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

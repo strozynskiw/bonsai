@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Permissions · Bonsai</title>
+    <meta
+      name="description"
+      content="See the proposed command and working directory. Allow a specific action once or decline it and leave the check outstanding."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://bonsaicode.ai/features/permissions/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Permissions · Bonsai" />
+    <meta
+      property="og:description"
+      content="See the proposed command and working directory. Allow a specific action once or decline it and leave the check outstanding."
+    />
+    <meta property="og:url" content="https://bonsaicode.ai/features/permissions/" />
+    <link rel="icon" href="../../bonsai.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../site.css" />
+    <script src="../../site.js" defer></script>
+    <script src="../../landscape.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="../../features/parallel-agents/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
+              Parallel agents
+            </a>
+            <a href="../../features/code-review/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+              Code review
+            </a>
+            <a href="../../features/models/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+              Models
+            </a>
+            <a href="../../features/sessions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
+              Sessions
+            </a>
+            <a aria-current="page" href="../../features/permissions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+              Permissions
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sun" /></svg>
+        </button>
+        <a class="cta" href="../../#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+          Permissions
+        </div>
+        <h1>Decide what can run.</h1>
+        <p>
+          See the proposed command and working directory. Allow a specific action once or decline it and leave the
+          check outstanding.
+        </p>
+        <div class="demo" data-switch>
+          <div class="sample" aria-live="polite">
+            <strong>Run the export tests?</strong>
+            <code>npm test -- export</code>
+            <p>orchard / fix-empty-export</p>
+            <div data-panel="0">Waiting for your decision</div>
+            <div data-panel="1">Allowed once. Future requests still follow your rules.</div>
+            <div data-panel="2">Declined. The patch remains unverified.</div>
+          </div>
+          <div class="choices" role="group" aria-label="Simulated permission">
+            <button data-choice="1" aria-pressed="false">Allow once</button>
+            <button data-choice="2" aria-pressed="false">Decline</button>
+            <button data-choice="0" aria-pressed="true">Reset</button>
+          </div>
+          <small>Interactive example · No commands run</small>
+        </div>
+        <a class="cta" href="#setup">Choose your settings</a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Start with workspace trust.</h2>
+            <p>
+              Opening a project and allowing a command are separate decisions. Review the folder before letting
+              Bonsai use project configuration.
+            </p>
+            <div class="choices" role="group" aria-label="Start with workspace trust.">
+              <button data-choice="0" aria-pressed="true">Desktop</button>
+              <button data-choice="1" aria-pressed="false">Terminal</button>
+            </div>
+            <div class="setup-note" aria-live="polite">
+              <div data-panel="0">
+                <p>
+                  Choose <strong>Keep restricted</strong> if you’re unsure about a folder. You can revisit trust in
+                  the project settings.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/desktop.html#workspace-trust">
+                  Workspace trust guide
+                </a>
+              </div>
+              <div data-panel="1">
+                <p>
+                  Check the effective policy with <code>/autonomy status</code>. Use <code>/permissions</code> to
+                  review saved rules.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/autonomy-and-permissions.html">
+                  Permission rules
+                </a>
+              </div>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              bonsai / terminal
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>Settings</strong>
+                <div>Project</div>
+                <div>&gt; Manage workspace trust</div>
+                <span>Review the project folder</span>
+                <em>Keep restricted</em>
+              </div>
+              <div data-panel="1">
+                <strong>› /autonomy status</strong>
+                <div>Balanced</div>
+                <span>Check the effective sandbox settings</span>
+                <strong>› /permissions</strong>
+                <div>Review saved rules</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="block tinted">
+        <div class="width split faq">
+          <div>
+            <h2>Set the limits for each project.</h2>
+            <p>
+              Autonomy controls which actions can run without a prompt. The operating system sandbox limits what a
+              command can access.
+            </p>
+            <a class="textlink" href="https://docs.bonsaicode.ai/sandbox.html">How sandboxing works</a>
+          </div>
+          <div>
+            <details open>
+              <summary>What does “Allow once” change?</summary>
+              <p>
+                It approves the current request without adding a standing rule. Where available, session or project
+                rules are separate choices.
+              </p>
+            </details>
+            <details>
+              <summary>Will Bonsai always ask before tests?</summary>
+              <p>
+                No. The example shows a command that needs approval. Routine tests can run automatically under
+                balanced settings. Select <code>/autonomy ask</code> for more prompts.
+              </p>
+            </details>
+            <details>
+              <summary>What if a command needs more access?</summary>
+              <p>
+                A sandbox exception requires its own approval. Read the requested access and decline if it goes
+                beyond your task.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="../../#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="../../#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>Explore <a class="textlink" href="../../features/parallel-agents/">Parallel agents</a></p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="../../">Home</a>
+          <a href="../../#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

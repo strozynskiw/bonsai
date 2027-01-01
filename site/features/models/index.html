@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Models · Bonsai</title>
+    <meta
+      name="description"
+      content="Use one model to plan the change and another to write the code. Both work from the same conversation."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://bonsaicode.ai/features/models/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Models · Bonsai" />
+    <meta
+      property="og:description"
+      content="Use one model to plan the change and another to write the code. Both work from the same conversation."
+    />
+    <meta property="og:url" content="https://bonsaicode.ai/features/models/" />
+    <link rel="icon" href="../../bonsai.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../site.css" />
+    <script src="../../site.js" defer></script>
+    <script src="../../landscape.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="../../features/parallel-agents/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
+              Parallel agents
+            </a>
+            <a href="../../features/code-review/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+              Code review
+            </a>
+            <a aria-current="page" href="../../features/models/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+              Models
+            </a>
+            <a href="../../features/sessions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
+              Sessions
+            </a>
+            <a href="../../features/permissions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+              Permissions
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sun" /></svg>
+        </button>
+        <a class="cta" href="../../#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+          Models
+        </div>
+        <h1>Pick a model for each step.</h1>
+        <p>
+          Use one model to plan the change and another to write the code. Both work from the same conversation.
+        </p>
+        <div class="handoff">
+          <div class="prompt">
+            <span>›</span>
+            Keep the CSV header when there are no rows.
+          </div>
+          <div class="phases">
+            <div>
+              <label>
+                Plan with
+                <select aria-label="Planning model">
+                  <option>Claude</option>
+                  <option>GPT</option>
+                  <option>Gemini</option>
+                </select>
+              </label>
+              <p>
+                In <code>export.ts</code>, the early return drops the header. Return the header even when there are
+                no rows.
+              </p>
+            </div>
+            <div>
+              <label>
+                Code with
+                <select aria-label="Coding model">
+                  <option>GPT</option>
+                  <option>Gemini</option>
+                  <option>Claude</option>
+                </select>
+              </label>
+              <div class="sample-diff">
+                <code>− if (!rows.length) return '';</code>
+                <code>+ if (!rows.length) return header;</code>
+              </div>
+            </div>
+          </div>
+          <div class="handoff-note" aria-live="polite">
+            <b>Claude plans, GPT edits</b>
+            <span>Sample session · No model calls</span>
+          </div>
+        </div>
+
+        <a class="cta" href="#setup">Set up your models</a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Bring your own models.</h2>
+            <p>Use an existing provider account or connect to a model server on your machine.</p>
+            <div class="choices" role="group" aria-label="Bring your own models.">
+              <button data-choice="0" aria-pressed="true">Hosted</button>
+              <button data-choice="1" aria-pressed="false">Local</button>
+            </div>
+            <div class="setup-note" aria-live="polite">
+              <div data-panel="0">
+                <p>
+                  Run <code>/authorize</code> and connect your account. Then use <code>/model</code> to pick from
+                  that provider’s available models.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/providers.html">See supported providers</a>
+              </div>
+              <div data-panel="1">
+                <p>
+                  Start your local server, then run <code>/providers add</code>. Choose a preset such as Ollama, LM
+                  Studio or llama.cpp.
+                </p>
+                <a class="textlink" href="https://docs.bonsaicode.ai/models.html#local-models">
+                  Local setup guide
+                </a>
+              </div>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              bonsai / terminal
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>› /authorize</strong>
+                <div>Choose a provider</div>
+                <strong>&gt; Anthropic API</strong>
+                <span>
+                    OpenAI API
+                  <br />
+                    Google Gemini
+                  <br />
+                    OpenRouter
+                </span>
+                <em>Enter to select</em>
+              </div>
+              <div data-panel="1">
+                <strong>› /providers add</strong>
+                <div>Choose a server preset</div>
+                <strong>&gt; Ollama</strong>
+                <span>
+                    LM Studio
+                  <br />
+                    llama.cpp
+                  <br />
+                    vLLM
+                </span>
+                <em>Next · Model selection</em>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="block tinted">
+        <div class="width split faq">
+          <div>
+            <h2>One conversation across modes.</h2>
+            <p>
+              Use <code>/model</code> to change the model for the active mode. Bonsai saves both choices with your
+              session.
+            </p>
+            <a class="textlink" href="https://docs.bonsaicode.ai/models.html#per-mode-models">
+              Read the model guide
+            </a>
+          </div>
+          <div>
+            <details open>
+              <summary>How do I hand off a plan?</summary>
+              <p>
+                In the terminal, press <kbd>Shift</kbd> + <kbd>Tab</kbd> to switch modes. Choose a model in each
+                with <code>/model</code>. When the plan is ready, run <code>/start</code> to give it to the coding
+                agent.
+              </p>
+            </details>
+            <details>
+              <summary>Can I use the same model for both?</summary>
+              <p>
+                Yes. Pick the same model for both modes. You can change one later without starting a new
+                conversation.
+              </p>
+            </details>
+            <details>
+              <summary>How can I give a small model more room for code?</summary>
+              <p>
+                Try <code>/smol</code> for a shorter prompt. For a very small model, <code>/tiny</code> keeps
+                just four tools and skips project instructions. Include any rules you need in your message.
+                <a href="https://docs.bonsaicode.ai/context.html#work-modes">Compare work modes</a>.
+              </p>
+            </details>
+            <details>
+              <summary>Where does my code go?</summary>
+              <p>
+                The agent runs locally. A hosted provider may receive messages, file contents and tool results used
+                in a request. Check the provider before you switch, or connect a local model.
+              </p>
+            </details>
+            <details>
+              <summary>What happens when I reconnect?</summary>
+              <p>
+                Reopening the session restores its saved choices. Changing providers through
+                <code>/authorize</code> resets the pair, so use <code>/model</code> for a change to just one mode.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="../../#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="../../#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>Explore <a class="textlink" href="../../features/sessions/">Sessions</a></p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="../../">Home</a>
+          <a href="../../#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
