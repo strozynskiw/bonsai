@@ -851,7 +851,10 @@ impl TerminalRegistry {
                 .clone()
                 .with_context(|| format!("Interactive terminal {id} has no resize handle"))?
         };
-        tokio::task::spawn_blocking(move || {
+        // The new size comes first here. The child redraws for it at once, and
+        // Windows draws the whole screen: read at the old size, it loses lines.
+        let previous = self.set_screen_size(id, rows, cols).await?;
+        let resized = tokio::task::spawn_blocking(move || {
             master
                 .lock()
                 .map_err(|_| anyhow::anyhow!("interactive terminal resize lock was poisoned"))?
@@ -863,7 +866,12 @@ impl TerminalRegistry {
                 })
         })
         .await
-        .context("Interactive terminal resize task failed")??;
+        .context("Interactive terminal resize task failed")
+        .flatten();
+        if let Err(error) = resized {
+            self.set_screen_size(id, previous.0, previous.1).await?;
+            return Err(error);
+        }
         // Programs of Git for Windows can lose a letter typed right after this.
         #[cfg(windows)]
         tokio::time::sleep(RESIZE_SETTLE).await;
@@ -876,10 +884,6 @@ impl TerminalRegistry {
         record.snapshot.rows = rows;
         record.snapshot.cols = cols;
         record.snapshot.version = record.snapshot.version.saturating_add(1);
-        record
-            .parser
-            .screen_mut()
-            .set_size(non_zero_dimension(rows), non_zero_dimension(cols));
         record.snapshot.screen = record.parser.screen().contents();
         crate::redact::redact_in_place(&mut record.snapshot.screen);
         record.semantic_screen_digest = semantic_screen_digest(&record.snapshot.screen);
@@ -890,6 +894,20 @@ impl TerminalRegistry {
             version: snapshot.version,
         });
         Ok(snapshot)
+    }
+
+    /// Sizes our copy of the screen and returns its size before.
+    async fn set_screen_size(&self, id: &str, rows: u16, cols: u16) -> Result<(u16, u16)> {
+        let mut inner = self.inner.lock().await;
+        let screen = inner
+            .terminals
+            .get_mut(id)
+            .with_context(|| format!("Unknown interactive terminal: {id}"))?
+            .parser
+            .screen_mut();
+        let previous = screen.size();
+        screen.set_size(non_zero_dimension(rows), non_zero_dimension(cols));
+        Ok((previous.0.get(), previous.1.get()))
     }
 
     /// Deliver Ctrl-C through the PTY without requiring authorization.
