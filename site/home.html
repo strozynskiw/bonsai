@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bonsai — A coding agent for your repo</title>
+    <meta
+      name="description"
+      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://bonsaicode.ai/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Bonsai — A coding agent for your repo" />
+    <meta
+      property="og:description"
+      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux."
+    />
+    <meta property="og:url" content="https://bonsaicode.ai/" />
+    <link rel="icon" href="bonsai.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="site.css" />
+    <script src="site.js" defer></script>
+    <script src="landscape.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene landscape">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="features/parallel-agents/">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#parallel-agents" /></svg>
+              Parallel agents
+            </a>
+            <a href="features/code-review/">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#code-review" /></svg>
+              Code review
+            </a>
+            <a href="features/models/">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#models" /></svg>
+              Models
+            </a>
+            <a href="features/sessions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#sessions" /></svg>
+              Sessions
+            </a>
+            <a href="features/permissions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#permissions" /></svg>
+              Permissions
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#sun" /></svg>
+        </button>
+        <a class="cta" href="#install">Install</a>
+      </header>
+      <div class="hero wrap" id="main" tabindex="-1">
+        <div class="intro">
+          <h1>
+            A coding agent
+            <br />
+            for your repo.
+          </h1>
+          <p>
+            Bonsai edits files and runs tests on your machine. Work with several agents at once and review each
+            change before you commit.
+          </p>
+          <div class="get">
+            <a class="cta" href="#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <small>
+            macOS and Linux · <a href="https://docs.bonsaicode.ai/getting-started.html#windows-preview">Windows CLI preview</a>
+          </small>
+        </div>
+      </div>
+    </div>
+    <nav id="features" aria-label="Features">
+      <div class="wrap">
+        <a href="features/parallel-agents/">
+          <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#parallel-agents" /></svg>
+          Parallel agents
+        </a>
+        <a href="features/code-review/">
+          <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#code-review" /></svg>
+          Code review
+        </a>
+        <a href="features/models/">
+          <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#models" /></svg>
+          Models
+        </a>
+        <a href="features/sessions/">
+          <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#sessions" /></svg>
+          Sessions
+        </a>
+        <a href="features/permissions/">
+          <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#permissions" /></svg>
+          Permissions
+        </a>
+      </div>
+    </nav>
+    <main>
+      <section class="block tinted" id="collaboration">
+        <div class="width work">
+          <div class="center">
+            <h2>Three agents. One repo.</h2>
+            <p>
+              Each agent edits its own Git worktree. In Mission Control, you can answer a request while the other
+              agents keep working.
+            </p>
+          </div>
+          <div class="repo">
+            <div class="repo-top">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#parallel-agents" /></svg>
+              <strong>orchard</strong>
+              <span>/</span>
+              main
+              <small>Interactive example</small>
+            </div>
+            <div class="branches">
+              <div class="paths" role="group" aria-label="Example worktrees">
+                <button aria-pressed="true">
+                  <b>Fix empty exports</b>
+                  <span>Needs you</span>
+                </button>
+                <button aria-pressed="false">
+                  <b>Update the guide</b>
+                  <span>Review next</span>
+                </button>
+                <button aria-pressed="false">
+                  <b>Improve CLI help</b>
+                  <span>Running</span>
+                </button>
+              </div>
+              <div class="decision" aria-live="polite">
+                <h3>Run the export tests?</h3>
+                <code>npm test -- export</code>
+                <p>The export task is waiting for approval.</p>
+              </div>
+            </div>
+          </div>
+          <div class="under">
+            <small>Try a decision in this sample project.</small>
+            <a class="textlink" href="features/parallel-agents/">Explore parallel agents</a>
+          </div>
+        </div>
+      </section>
+      <section class="scene night switch-call">
+        <canvas aria-hidden="true"></canvas>
+        <div class="width split">
+          <div class="orbit" aria-hidden="true">
+            <svg viewBox="0 0 310 144" fill="none">
+              <g stroke="currentColor" stroke-width="1.8">
+                <path d="M56 70h52c20 0 19-44 39-44h35c24 0 18 44 42 44h30" stroke-dasharray="4 5" />
+                <path d="M56 70h52c20 0 19 44 39 44h35c24 0 18-44 42-44h30" />
+                <path d="M43 70h213" stroke-dasharray="2 5" />
+              </g>
+              <g fill="#e1ee9c">
+                <rect x="102" y="67" width="7" height="7" />
+                <rect x="218" y="67" width="7" height="7" />
+              </g>
+            </svg>
+            <div class="seed one">
+              <img src="bonsai.svg" alt="" />
+              Claude
+            </div>
+            <div class="seed two">
+              <img src="bonsai.svg" alt="" />
+              GPT
+            </div>
+            <div class="seed three">
+              <img src="bonsai.svg" alt="" />
+              Gemini
+            </div>
+          </div>
+          <div>
+            <h2>
+              Switch models.
+              <br />
+              Keep the thread.
+            </h2>
+            <p>
+              Ask one model to plan the export fix and another to make the edit. The file, the plan and your
+              earlier messages stay together.
+            </p>
+            <a class="cta" href="features/models/">
+              Explore Models
+              <span aria-hidden="true">›</span>
+            </a>
+          </div>
+        </div>
+      </section>
+      <section class="block" id="workflow">
+        <div class="width split" data-switch>
+          <div>
+            <h2>From the first edit to a draft PR.</h2>
+            <div class="topics" role="group" aria-label="Explore a session">
+              <button data-choice="0" aria-pressed="false">
+                <span>
+                  <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#sessions" /></svg>
+                  Resume a goal
+                </span>
+                <small>Reopen a saved session to see the last change and the next check.</small>
+              </button>
+              <button data-choice="1" aria-pressed="false">
+                <span>
+                  <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#permissions" /></svg>
+                  Approve a command
+                </span>
+                <small>Check what will run and where. Allow it once or decline.</small>
+              </button>
+              <button data-choice="2" aria-pressed="true">
+                <span>
+                  <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#code-review" /></svg>
+                  Review the patch
+                </span>
+                <small>Check the diff and the destination. Bonsai waits for your approval before pushing.</small>
+              </button>
+            </div>
+          </div>
+          <div>
+            <div class="terminal">
+              <div class="bar">
+                <span class="dots"></span>
+                orchard / fix-empty-export
+              </div>
+              <div class="transcript" aria-live="polite">
+                <div data-panel="0">
+                  <strong>› /goal status</strong>
+                  <div>Keep CSV headers in empty exports</div>
+                  <span>Paused after editing src/export.ts</span>
+                  <em>Next · Run the export tests</em>
+                  <strong>› /goal resume</strong>
+                </div>
+                <div data-panel="1">
+                  <em>Permission requested</em>
+                  <div>$ npm test -- export</div>
+                  <span>orchard / fix-empty-export</span>
+                  <div>Run this command?</div>
+                  <strong>&gt; Allow once</strong>
+                  <span>  Decline</span>
+                </div>
+                <div data-panel="2">
+                  <strong>› /review</strong>
+                  <div>src/export.ts</div>
+                  <div class="sample-diff">
+                    <code>− if (!rows.length) return '';</code>
+                    <code>+ if (!rows.length) return header;</code>
+                  </div>
+                  <strong>✓ 12 tests passed</strong>
+                  <div>
+                    › /pr
+                    <span>· orchard/main</span>
+                  </div>
+                  <em>Push and open draft? [y/N]</em>
+                </div>
+              </div>
+            </div>
+            <div data-panel="0"><a class="textlink" href="features/sessions/">Explore sessions</a></div>
+            <div data-panel="1"><a class="textlink" href="features/permissions/">Explore permissions</a></div>
+            <div data-panel="2"><a class="textlink" href="features/code-review/">Explore code review</a></div>
+          </div>
+        </div>
+      </section>
+      <section class="block install tinted" id="install" aria-labelledby="install-title">
+        <div class="width">
+          <h2 id="install-title">Install Bonsai</h2>
+          <p>
+            Desktop and the CLI run the agent on your machine and share project history. If you connect a hosted
+            model, its provider may receive code and tool results.
+          </p>
+          <div class="choices" role="group" aria-label="Install options">
+            <a href="#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#cli" /></svg>
+              CLI
+            </a>
+            <a href="#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="icons.svg#desktop" /></svg>
+              Desktop
+            </a>
+          </div>
+          <section id="cli" aria-labelledby="cli-title">
+            <h3 id="cli-title">Bonsai CLI</h3>
+            <p>
+              The installer verifies the release signature and checksums, then puts <code>bonsai</code> in
+              <code>~/.local/bin</code>. You don’t need Rust.
+            </p>
+            <div class="install-options">
+              <strong>Standalone installer · macOS and Linux</strong>
+              <div class="install-option">
+                <code>curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh</code>
+                <button
+                  class="copy"
+                  type="button"
+                  aria-label="Copy CLI installer command"
+                  data-copy="curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh"
+                >
+                  Copy
+                </button>
+              </div>
+              <a class="textlink" href="https://github.com/strozynskiw/bonsai/blob/master/install.sh">
+                Read install.sh
+              </a>
+              <ul class="install-targets" aria-label="CLI platforms">
+                <li>macOS · Apple Silicon</li>
+                <li>macOS · Intel</li>
+                <li>Linux · x86_64 (glibc)</li>
+                <li>Linux · arm64 (glibc)</li>
+              </ul>
+              <details>
+                <summary>Homebrew and Cargo</summary>
+                <strong>Homebrew · macOS and Linux</strong>
+                <div class="install-option">
+                  <code>brew install strozynskiw/bonsai/bonsai</code>
+                  <button
+                    class="copy"
+                    type="button"
+                    aria-label="Copy CLI Homebrew command"
+                    data-copy="brew install strozynskiw/bonsai/bonsai"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <strong id="cargo-source-title">Build the default branch with Rust</strong>
+                <div id="cargo-source" class="install-option">
+                  <code>cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai</code>
+                  <button
+                    class="copy"
+                    type="button"
+                    aria-label="Copy Cargo install command"
+                    data-copy="cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </details>
+            </div>
+            <p class="install-guide">
+              Open a new terminal in your project. Run <code>bonsai</code> or open the browser UI with
+              <code>bonsai web</code>.
+              <br />
+              <a href="https://docs.bonsaicode.ai/getting-started.html#install-the-cli">CLI guide</a> ·
+              <a href="https://docs.bonsaicode.ai/ssh-workspace.html">Linux over SSH</a> ·
+              <a href="https://docs.bonsaicode.ai/getting-started.html#windows-preview">Windows preview guide</a>
+            </p>
+          </section>
+          <section id="desktop" aria-labelledby="desktop-title">
+            <h3 id="desktop-title">Bonsai Desktop</h3>
+            <p>
+              Open a folder, choose whether to trust it and connect a provider. The app starts the agent in the
+              background. No terminal setup required.
+            </p>
+            <ul id="desktop-packages" aria-label="Desktop installers">
+              <li data-suffix="aarch64-apple-darwin.dmg"><span>macOS · Apple Silicon · DMG</span></li>
+              <li data-suffix="x86_64-apple-darwin.dmg"><span>macOS · Intel · DMG</span></li>
+              <li data-suffix="x86_64-unknown-linux-gnu.deb"><span>Debian / Ubuntu · x86_64 · DEB</span></li>
+              <li data-suffix="aarch64-unknown-linux-gnu.deb"><span>Debian / Ubuntu · arm64 · DEB</span></li>
+            </ul>
+            <div class="install-options">
+              <strong>Homebrew · macOS 13+</strong>
+              <div class="install-option">
+                <code>brew install --cask strozynskiw/bonsai/bonsai-desktop</code>
+                <button
+                  class="copy"
+                  type="button"
+                  aria-label="Copy Desktop Homebrew command"
+                  data-copy="brew install --cask strozynskiw/bonsai/bonsai-desktop"
+                >
+                  Copy
+                </button>
+              </div>
+              <p class="mac-notice">
+                The cask and DMG install the same app. Gatekeeper may block it because it lacks Apple notarization.
+              </p>
+            </div>
+            <p id="desktop-status">
+              Check <a href="https://github.com/strozynskiw/bonsai/releases">GitHub Releases</a> for available
+              installers.
+            </p>
+            <p class="install-guide">
+              <a href="https://docs.bonsaicode.ai/desktop.html#install">Desktop guide</a> ·
+              <a href="https://github.com/strozynskiw/bonsai#install-bonsai-desktop">README</a>
+            </p>
+          </section>
+          <section id="apt" aria-labelledby="apt-title" hidden>
+            <h3 id="apt-title">Debian and Ubuntu</h3>
+            <p>
+              <a href="https://docs.bonsaicode.ai/apt.html#add-the-repository">Add the Bonsai repository once</a>,
+              then choose a package below. APT handles future updates.
+            </p>
+            <div class="install-options">
+              <div class="install-option">
+                <code>sudo apt install bonsai-desktop</code>
+                <button
+                  class="copy"
+                  type="button"
+                  aria-label="Copy Desktop package command"
+                  data-copy="sudo apt install bonsai-desktop"
+                >
+                  Copy
+                </button>
+              </div>
+              <div class="install-option">
+                <code>sudo apt install bonsai-cli</code>
+                <button
+                  class="copy"
+                  type="button"
+                  aria-label="Copy CLI package command"
+                  data-copy="sudo apt install bonsai-cli"
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+          </section>
+          <small>Pre-1.0 software. Review changes and keep backups.</small>
+        </div>
+      </section>
+      <section class="resources width" aria-label="More about Bonsai">
+        <details id="best-practices">
+          <summary>Best practices</summary>
+          <ol class="practice-steps">
+            <li>
+              <h3>Set the project up once</h3>
+              <p>
+                <code>/init</code> writes a starter <code>AGENTS.md</code>. Add what the code doesn’t say, such as
+                conventions and files to leave alone. Name your checks in <code>.bonsai/config.toml</code>.
+              </p>
+              <pre>
+[verification]
+test = ["npm test"]</pre>
+            </li>
+            <li>
+              <h3>Ask for one result</h3>
+              <p>
+                At the terminal welcome screen, type a task or resume one with <code>/sessions</code>. Say what
+                should change, point to a file with <code>@</code> and name the check that proves it.
+              </p>
+              <pre>Wait between retries in @src/client.ts. Prove it with npm test -- retry.</pre>
+            </li>
+            <li>
+              <h3>Plan bigger changes first</h3>
+              <p>
+                <code>Shift+Tab</code> switches to the plan agent, which can’t change your files. Fix mistakes
+                while they are still one line in a plan, then hand it over.
+              </p>
+              <pre>/start</pre>
+            </li>
+            <li>
+              <h3>Correct it early</h3>
+              <p>
+                You can type while Bonsai works. If it went the wrong way, go back to before that prompt instead of
+                adding corrections. Files and chat can both be restored.
+              </p>
+              <pre>/rewind</pre>
+            </li>
+            <li>
+              <h3>Check, then read</h3>
+              <p>
+                Run your checks, walk through the edits, and ask for a second look from a reviewer that can’t edit.
+                It starts with a list of callers, packages and files that your change may affect. With
+                <code>after_edit = "on"</code>, checks run after each turn that changed files. In a Cargo
+                workspace, the tests of the affected packages come first. A check known to fail now and then is
+                repeated before anything is repaired.
+              </p>
+              <pre>
+/test
+/changes
+/review</pre>
+            </li>
+            <li>
+              <h3>Finish and start fresh</h3>
+              <p>
+                Commit, open a draft pull request if you want one, and begin the next task in a new session. Old
+                context costs tokens and distracts the model.
+              </p>
+              <pre>
+/finish
+/pr
+/new</pre>
+            </li>
+          </ol>
+
+          <h3 class="practice-title">Faster and cheaper</h3>
+          <ul class="practice-tips">
+            <li>
+              <h3>Keep one model per task</h3>
+              <p>
+                Most providers charge less for a conversation they have already read. A new model has to read all
+                of it again, so switch between tasks or once a plan is ready. <code>/usage</code> shows how much
+                came from the cache.
+              </p>
+            </li>
+            <li>
+              <h3>Plan with a strong model, code with a fast one</h3>
+              <p>
+                The plan and coding agents each remember their own model. In <code>/model</code>, press a letter in
+                the Reasoning list to save a model with its effort, then switch with <code>/f</code> or whichever
+                letter you chose.
+              </p>
+            </li>
+            <li>
+              <h3>Lower the reasoning for routine work</h3>
+              <p>
+                Renames, small fixes and test runs rarely need the highest effort. Save it for debugging and
+                design. Set the effort in the third list in <code>/model</code>. Bonsai keeps your choice when it
+                runs checks and reports a pass.
+              </p>
+            </li>
+            <li>
+              <h3>Let subagents do the searching</h3>
+              <p>
+                Ask Bonsai to “use the explore subagent” for questions about a large codebase. It reads the files
+                in its own conversation and returns only the answer. Up to five can run at once.
+              </p>
+            </li>
+            <li>
+              <h3>Look before you compact</h3>
+              <p>
+                <code>/ctx</code> shows what fills the context window. Press <code>s</code> to shorten one large
+                result or <code>d</code> to drop it. <code>/compact preview</code> shows what compacting would
+                save.
+              </p>
+            </li>
+            <li>
+              <h3>Turn off MCP servers you don’t need</h3>
+              <p>
+                The descriptions of their tools go to the model with your requests. Use
+                <code>/mcp disable &lt;server&gt;</code>, or list only the tools you use in
+                <code>allow_tools</code>. Try the
+                <a href="https://docs.bonsaicode.ai/browser-check.html">Playwright example</a> to check a local UI.
+              </p>
+            </li>
+            <li>
+              <h3>Answer fewer questions, safely</h3>
+              <p>
+                With <code>/autonomy balanced</code>, builds, tests and commits run without asking. Keep
+                <code>/sandbox on</code>, so commands can’t write outside approved folders or use the network
+                unless you allow it.
+              </p>
+            </li>
+            <li>
+              <h3>Leave more room for code on small models</h3>
+              <p>
+                <code>/smol</code> shortens the prompt and leaves out recalled memories.
+                <code>/tiny</code> starts with four tools and fewer than 800 tokens. It skips project instructions
+                such as <code>AGENTS.md</code>, so include important rules in your message.
+                <a href="https://docs.bonsaicode.ai/context.html#work-modes">Compare work modes</a>.
+              </p>
+            </li>
+            <li>
+              <h3>Give long jobs a worktree and a limit</h3>
+              <p>
+                <code>bonsai -p "…" --isolation auto --max-turns 30</code> works in a separate copy and stops at
+                the limit. Your files stay as they are until you merge the result.
+              </p>
+            </li>
+            <li>
+              <h3>Open the other repository too</h3>
+              <p>
+                When the answer lives next door, start with <code>bonsai --add-dir../api</code> or type
+                <code>/add-dir../api</code>. Bonsai can search and read there. If you trust that repository too, an
+                agent can prepare the matching change in a copy, and you decide when to apply it.
+              </p>
+            </li>
+            <li>
+              <h3>Run separate tasks side by side</h3>
+              <p>
+                Start another Bonsai session in the same project for unrelated work. Sessions see which files the
+                others changed. To split one goal across agents, try <code>/batch</code>.
+              </p>
+            </li>
+          </ul>
+          <p class="practice-more">
+            Read more about <a href="https://docs.bonsaicode.ai/context.html">context</a>,
+            <a href="https://docs.bonsaicode.ai/models.html">models</a>,
+            <a href="https://docs.bonsaicode.ai/agents.html">agents</a> and
+            <a href="https://docs.bonsaicode.ai/configuration.html">configuration</a>.
+          </p>
+        </details>
+        <details id="examples">
+          <summary>More ways to use Bonsai</summary>
+          <p>
+            Choose from <a href="https://docs.bonsaicode.ai/providers.html">24 connections</a>,
+            <a href="https://docs.bonsaicode.ai/theming.html">18 themes</a> and
+            <a id="safety" href="features/permissions/">5 levels of autonomy</a>.
+          </p>
+          <p id="editors">
+            Run <code>bonsai web</code> for the <a href="https://docs.bonsaicode.ai/desktop.html">browser UI</a>,
+            try the <a href="https://docs.bonsaicode.ai/acp.html">editor preview for Zed and VS Code</a> or build
+            your own client with the <a href="https://docs.bonsaicode.ai/server.html">local server API preview</a>.
+          </p>
+          <p>
+            Run <code>bonsai -p "Summarize the staged changes"</code> from a script. See the
+            <a href="https://docs.bonsaicode.ai/headless.html">headless and CI guide</a>,
+            <a href="https://docs.bonsaicode.ai/recovery.html">recovery worktrees</a> and
+            <a href="https://docs.bonsaicode.ai/external-review.html">external reviews</a>.
+          </p>
+          <p id="context">
+            Manage <a href="https://docs.bonsaicode.ai/context.html">context</a> and
+            <a href="https://docs.bonsaicode.ai/memory.html">memory</a>, or extend your setup with
+            <a href="https://docs.bonsaicode.ai/skills.html">skills</a>,
+            <a href="https://docs.bonsaicode.ai/mcp.html">MCP servers</a> and
+            <a href="https://docs.bonsaicode.ai/hooks.html">hooks</a>.
+          </p>
+        </details>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="./">Home</a>
+          <a href="#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+    <script>
+      // The latest CLI tag can predate Desktop. Keep the installation guide
+      // usable offline, when rate limited and until public installers exist.
+      async function showReleaseDownloads() {
+        const repository = "strozynskiw/bonsai";
+        const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=30`, {
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+        });
+        if (!response.ok) return;
+        const releases = (await response.json()).filter(
+          (release) =>
+            release.draft === false &&
+            typeof release.tag_name === "string" &&
+            /^v\d+\.\d+\.\d+$/.test(release.tag_name),
+        );
+        if (!releases.length) return;
+
+        const tag = releases[0].tag_name;
+        const command = `cargo install --git https://github.com/${repository}.git --tag ${tag} --locked bonsai`;
+        const cargo = document.querySelector("#cargo-source");
+        cargo.querySelector("code").textContent = command;
+        cargo.querySelector("button").dataset.copy = command;
+        document.querySelector("#cargo-source-title").textContent = "Build from source with Rust";
+
+        const rows = [...document.querySelectorAll("#desktop-packages li")];
+        for (const { tag_name: tag, assets } of releases) {
+          const names = new Set(assets.filter((asset) => asset.state === "uploaded").map((asset) => asset.name));
+          const files = rows.map((row) => `bonsai-desktop-${tag}-${row.dataset.suffix}`);
+          if (
+            ![
+              "SHA256SUMS",
+              "SHA256SUMS.sig",
+              "desktop-manifest.json",
+              "desktop-manifest.json.sig",
+              ...files,
+            ].every((file) => names.has(file))
+          )
+            continue;
+          rows.forEach((row, i) => {
+            const link = document.createElement("a");
+            link.href = `https://github.com/${repository}/releases/download/${tag}/${files[i]}`;
+            link.textContent = row.textContent + " ↓";
+            row.replaceChildren(link);
+          });
+          document.querySelector("#desktop-title").textContent = `Bonsai Desktop ${tag}`;
+          const notes = document.createElement("a");
+          notes.href = `https://github.com/${repository}/releases/tag/${tag}`;
+          notes.textContent = "release notes and checksums";
+          document.querySelector("#desktop-status").replaceChildren("Before installing, see the ", notes, ".");
+          break;
+        }
+      }
+
+      // Only show apt commands after the live source file matches the pinned key and URL.
+      async function showAptPackages() {
+        const response = await fetch("https://docs.bonsaicode.ai/apt/bonsai.sources", {
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+        });
+        if (!response.ok) return;
+        const hash = await crypto.subtle.digest("SHA-256", await response.arrayBuffer());
+        const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+        if (digest === "5556aafa4df21301cee600ec0bc297545d88f8c503aadf093390969ac9e2495e") {
+          document.querySelector("#apt").hidden = false;
+        }
+      }
+
+      function loadInstallOptions() {
+        // Keep the static guide available if either host is unreachable.
+        showAptPackages().catch(() => {});
+        showReleaseDownloads().catch(() => {});
+      }
+      if ("IntersectionObserver" in window) {
+        const downloads = new IntersectionObserver(([entry]) => {
+          if (!entry.isIntersecting) return;
+          downloads.disconnect();
+          loadInstallOptions();
+        });
+        downloads.observe(document.querySelector("#install"));
+      } else {
+        loadInstallOptions();
+      }
+    </script>
+  </body>
+</html>

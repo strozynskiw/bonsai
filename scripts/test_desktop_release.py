@@ -40,6 +40,17 @@ def write_bundles(dist: Path, skip: str | None = None) -> None:
 
 
 class DesktopManifestTests(unittest.TestCase):
+    def test_published_site_is_self_contained_and_current(self) -> None:
+        # The production host only publishes index.html, including on feature URLs.
+        builder = load("build_site", "build_site.py")
+        site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")
+        self.assertTrue(site == builder.build(), "Regenerate the site with python3 scripts/build_site.py")
+        for ref in re.findall(r'(?:src|href)="([^"]+)"', site):
+            self.assertTrue(ref == "./" or ref.startswith(("https://", "data:", "#", "?", "./#")), ref[:80])
+        views = set(re.findall(r'<template data-feature="([^"]+)"', site))
+        self.assertTrue(views)
+        self.assertEqual(set(re.findall(r'href="\?feature=([^"]+)"', site)), views)
+
     def test_site_offers_the_documented_standalone_installer_first(self) -> None:
         command = "curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh"
         site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")
