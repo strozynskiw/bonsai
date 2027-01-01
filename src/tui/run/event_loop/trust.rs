@@ -170,7 +170,7 @@ impl driver::TuiLoop {
         }
         crate::tui::theme::auto::restore(&theme);
         self.app.notices.project_reload_pending = false;
-        push_startup_notices(
+        startup::push_startup_notices(
             &mut self.app,
             &self.registry,
             &self.session_store,
