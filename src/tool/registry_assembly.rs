@@ -205,6 +205,30 @@ impl TrackedReads {
 }
 
 impl ReadOnlyCore {
+    fn new(deps: &ToolRegistryDeps, policy: &ActionPolicy) -> Self {
+        let root = &deps.project_root;
+        Self {
+            glob: Arc::new(
+                GlobTool::new(root.clone())
+                    .with_path_evidence(deps.path_evidence.clone())
+                    .with_folders(deps.read_folders.clone()),
+            ),
+            symbol: Arc::new(
+                SymbolSearchTool::new(root.clone())
+                    .with_path_evidence(deps.path_evidence.clone())
+                    .with_folders(deps.read_folders.clone()),
+            ),
+            git: Arc::new(
+                if deps.path_evidence.allows_git_inspection() {
+                    GitTool::new(root.clone())
+                } else {
+                    GitTool::restricted(root.clone())
+                }
+                .with_credential_gate(CredentialGate::new(policy.clone())),
+            ),
+        }
+    }
+
     fn insert_into(
         &self,
         instances: &mut ToolInstances,
@@ -222,86 +246,72 @@ impl ReadOnlyCore {
     }
 }
 
-/// Shared policy and resources for file mutations across registries.
-/// Each lane supplies its own read tracker.
-struct MutationTools<'a> {
-    project_root: &'a Path,
-    yolo_mode: &'a crate::yolo::YoloMode,
-    hooks: &'a Arc<crate::hooks::HookEngine>,
-    workspace_locks: &'a crate::tool::WorkspaceLockContext,
-    action_policy: &'a ActionPolicy,
-    memory: Option<&'a Arc<crate::memory::MemoryService>>,
-}
-impl MutationTools<'_> {
-    fn insert(&self, instances: &mut ToolInstances, read_tracker: &ReadTracker) {
-        let Self {
-            project_root,
-            yolo_mode,
-            hooks,
-            workspace_locks,
-            action_policy,
-            memory,
-        } = *self;
-        instances.insert(
-            ToolFactoryKey::Write,
-            Arc::new(
-                WriteTool::with_hooks_and_locks(
-                    project_root.to_path_buf(),
-                    read_tracker.clone(),
-                    yolo_mode.clone(),
-                    hooks.clone(),
-                    workspace_locks.clone(),
-                    action_policy.clone(),
-                )
-                .with_memory(memory.cloned()),
-            ),
-        );
-        instances.insert(
-            ToolFactoryKey::ApplyPatch,
-            Arc::new(
-                ApplyPatchTool::with_hooks_and_locks(
-                    project_root.to_path_buf(),
-                    read_tracker.clone(),
-                    yolo_mode.clone(),
-                    hooks.clone(),
-                    workspace_locks.clone(),
-                    action_policy.clone(),
-                )
-                .with_memory(memory.cloned()),
-            ),
-        );
-        instances.insert(
-            ToolFactoryKey::Edit,
-            Arc::new(
-                EditTool::with_hooks_and_locks(
-                    project_root.to_path_buf(),
-                    read_tracker.clone(),
-                    yolo_mode.clone(),
-                    hooks.clone(),
-                    workspace_locks.clone(),
-                    action_policy.clone(),
-                )
-                .with_memory(memory.cloned()),
-            ),
-        );
-    }
+/// The file-changing tools of one lane, which reads with its own tracker.
+fn mutation_tools(
+    deps: &ToolRegistryDeps,
+    policy: &ActionPolicy,
+    read_tracker: &ReadTracker,
+) -> ToolInstances {
+    let mut instances = ToolInstances::default();
+    instances.insert(
+        ToolFactoryKey::Write,
+        Arc::new(
+            WriteTool::with_hooks_and_locks(
+                deps.project_root.clone(),
+                read_tracker.clone(),
+                deps.yolo_mode.clone(),
+                deps.hooks.clone(),
+                deps.workspace_locks.clone(),
+                policy.clone(),
+            )
+            .with_memory(deps.memory.clone()),
+        ),
+    );
+    instances.insert(
+        ToolFactoryKey::ApplyPatch,
+        Arc::new(
+            ApplyPatchTool::with_hooks_and_locks(
+                deps.project_root.clone(),
+                read_tracker.clone(),
+                deps.yolo_mode.clone(),
+                deps.hooks.clone(),
+                deps.workspace_locks.clone(),
+                policy.clone(),
+            )
+            .with_memory(deps.memory.clone()),
+        ),
+    );
+    instances.insert(
+        ToolFactoryKey::Edit,
+        Arc::new(
+            EditTool::with_hooks_and_locks(
+                deps.project_root.clone(),
+                read_tracker.clone(),
+                deps.yolo_mode.clone(),
+                deps.hooks.clone(),
+                deps.workspace_locks.clone(),
+                policy.clone(),
+            )
+            .with_memory(deps.memory.clone()),
+        ),
+    );
+    instances
 }
 
 /// The plan-canvas mutation tools, planning-registry only. `session_title` is
 /// threaded in so `plan_replace_draft` can mirror the new title onto the active
-/// session; it's cloned out before `SetSessionTitleTool` is built above so the
-/// same storage and active-session handle are reused.
+/// session.
 fn insert_plan_tools(
     instances: &mut ToolInstances,
     plan_store: crate::plan::SharedPlanStore,
-    session_title: SessionTitleToolDeps,
+    session_title: &SessionTitleToolDeps,
 ) {
     instances.insert(
         ToolFactoryKey::PlanReplaceDraft,
         Arc::new(PlanReplaceDraftTool::new(
             plan_store.clone(),
             session_title.storage.clone(),
-            session_title.active_session_id,
+            session_title.active_session_id.clone(),
         )),
     );
     instances.insert(
@@ -326,252 +336,11 @@ pub(crate) fn build_tool_registries(
     Arc<ToolRegistry>,
     Option<SubagentRunner>,
 ) {
-    let ToolRegistryDeps {
-        project_root,
-        config,
-        read_tracker,
-        path_evidence,
-        read_folders,
-        project_info_runtime,
-        permissions,
-        domain_permissions,
-        interaction,
-        todo_store,
-        plan_store,
-        background_tasks,
-        terminals,
-        waits,
-        yolo_mode,
-        sandbox,
-        workspace_locks,
-        verification_scheduler,
-        session_title,
-        skills,
-        subagent_provider_factory,
-        subagent_background_wake,
-        subagents,
-        custom_agents,
-        builtin_subagent_settings,
-        peer_bus,
-        memory,
-        mcp_tools,
-        deferred_mcp,
-        extensions,
-        hooks,
-        authorization_ledger,
-        episode_store,
-    } = deps;
-
-    let exclusive = config
-        .as_ref()
-        .map(|config| {
-            ExclusiveResources::new(
-                session_title.storage.home_dir(),
-                project_root.clone(),
-                &config.worktree,
-            )
-        })
-        .unwrap_or_default();
-    let action_policy = ActionPolicy::with_ledger(
-        permissions.clone(),
-        interaction.clone(),
-        yolo_mode.clone(),
-        authorization_ledger.clone(),
-    );
-    let reads = TrackedReads::new(
-        &project_root,
-        &read_tracker,
-        &path_evidence,
-        &read_folders,
-        &action_policy,
-    );
-    let skill_tool = Arc::new(SkillTool::new(skills.clone()));
-    let project_info_tool = Arc::new(ProjectInfoTool::new(
-        project_root.clone(),
-        project_info_runtime.clone(),
-    ));
-    let core = ReadOnlyCore {
-        glob: Arc::new(
-            GlobTool::new(project_root.clone())
-                .with_path_evidence(path_evidence.clone())
-                .with_folders(read_folders.clone()),
-        ),
-        symbol: Arc::new(
-            SymbolSearchTool::new(project_root.clone())
-                .with_path_evidence(path_evidence.clone())
-                .with_folders(read_folders.clone()),
-        ),
-        git: Arc::new(
-            if path_evidence.allows_git_inspection() {
-                GitTool::new(project_root.clone())
-            } else {
-                GitTool::restricted(project_root.clone())
-            }
-            .with_credential_gate(CredentialGate::new(action_policy.clone())),
-        ),
-    };
-    let question_tool = Arc::new(QuestionTool::new(interaction.clone()));
-    let terminal_tool = Arc::new(TerminalTool::new(
-        terminals.clone(),
-        action_policy.clone(),
-        waits.clone(),
-    ));
-    // WebFetch: one shared instance across the coding/planning/subagent
-    // registries so the per-domain allowlist is consistent wherever it's granted.
-    let webfetch_tool = Arc::new(crate::tool::WebFetchTool::new(
-        domain_permissions,
-        interaction.clone(),
-        yolo_mode.clone(),
-        sandbox.clone(),
-        authorization_ledger.clone(),
-    ));
-    let websearch_tool = Arc::new(WebSearchTool::new(webfetch_tool.clone()));
-
-    let mutation_tools = MutationTools {
-        project_root: &project_root,
-        yolo_mode: &yolo_mode,
-        hooks: &hooks,
-        workspace_locks: &workspace_locks,
-        action_policy: &action_policy,
-        memory: memory.as_ref(),
-    };
-    // The `agent` tool runs nested subagents. Built-ins use a read-only
-    // subset and custom agents scope from the grantable template registry. Both
-    // omit the `agent` tool itself, so a subagent cannot spawn subagents.
-    let subagent_runner = subagent_provider_factory.map(|provider_factory| {
-        let subagent_read_tracker = ReadTracker::new();
-        // A separate project_info runtime, so a subagent's `project_info`
-        // advertises its own read-only toolset rather than the parent's
-        // (which includes write/edit/bash/agent the subagent does not have).
-        let subagent_info_runtime = Arc::new(project_info_runtime.fork(None));
-        // Read-only tools that must bind the subagent's *own* read tracker /
-        // project-info runtime (the rest are shared clones of the parent's).
-        let sub_project_info: Arc<dyn Tool> = Arc::new(ProjectInfoTool::new(
-            project_root.clone(),
-            subagent_info_runtime.clone(),
-        ));
-        let sub_reads = TrackedReads::new(
-            &project_root,
-            &subagent_read_tracker,
-            &path_evidence,
-            &read_folders,
-            &action_policy,
-        );
-        // The read-only set built-in subagents run with (and a custom agent's
-        // default when it declares no `tools:`).
-        let mut subagent_instances = ToolInstances::default();
-        core.insert_into(&mut subagent_instances, sub_project_info, sub_reads);
-        subagent_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
-        subagent_instances.insert(ToolFactoryKey::Question, question_tool.clone());
-        // The full grantable set a *custom* subagent's `tools:` scopes from:
-        // the read-only set plus mutating tools and web fetch. These template
-        // tools supply names/schemas for scoping;
-        // the runner replaces tracker-bound tools with fresh instances for each
-        // nested run before execution.
-        let mut full_sub_instances = subagent_instances.clone();
-        mutation_tools.insert(&mut full_sub_instances, &subagent_read_tracker);
-        full_sub_instances.insert(
-            ToolFactoryKey::Bash,
-            Arc::new(BashTool::from_runtime(BashRuntimeDeps::new(
-                project_root.clone(),
-                permissions.clone(),
-                subagent_read_tracker.clone(),
-                interaction.clone(),
-                background_tasks.clone(),
-                terminals.clone(),
-                BashExecutionPolicy::new(
-                    yolo_mode.clone(),
-                    sandbox.clone(),
-                    hooks.clone(),
-                    authorization_ledger.clone(),
-                )
-                .with_verification_scheduler(verification_scheduler.clone())
-                .with_exclusive(exclusive.clone()),
-            ))),
-        );
-        full_sub_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
-        full_sub_instances.insert(ToolFactoryKey::WebFetch, webfetch_tool.clone());
-        let mut subagent_registry = ToolRegistry::new();
-        subagent_registry.set_authorization_ledger(authorization_ledger.clone());
-        subagent_instances.register_stage(
-            &mut subagent_registry,
-            ToolProfile::BuiltinSubagent,
-            RegistrationStage::Standard,
-        );
-        let mut full_sub_registry = ToolRegistry::new();
-        full_sub_registry.set_authorization_ledger(authorization_ledger.clone());
-        full_sub_instances.register_stage(
-            &mut full_sub_registry,
-            ToolProfile::CustomSubagent,
-            RegistrationStage::Standard,
-        );
-        // MCP effects are not an enforced read-only contract. Keep built-ins
-        // and unscoped custom agents read-only; explicit custom tool grants may
-        // opt into MCP through the full registry and retain the ExtensionGate.
-        crate::mcp::register_mcp_tools(&mut full_sub_registry, &mcp_tools, &extensions);
-        if let Some(deferred) = &deferred_mcp {
-            full_sub_registry.set_deferred_tools(deferred.clone());
-        }
-        let run_deps = SubagentToolRunDeps {
-            place: Place::Project,
-            exclusive: exclusive.clone(),
-            path_evidence: path_evidence.clone(),
-            read_folders: read_folders.clone(),
-            skills: None,
-            project_root: project_root.clone(),
-            permissions: permissions.clone(),
-            interaction: interaction.clone(),
-            background_tasks: background_tasks.clone(),
-            terminals: terminals.clone(),
-            yolo_mode: yolo_mode.clone(),
-            sandbox: sandbox.clone(),
-            hooks: hooks.clone(),
-            workspace_locks: workspace_locks.clone(),
-            authorization_ledger: authorization_ledger.clone(),
-            memory: memory.clone(),
-        };
-        let registry_factory = subagent_tool_registry_factory(run_deps.clone());
-        let runner = SubagentRunner::new_with_registry_factory(
-            provider_factory,
-            Arc::new(subagent_registry),
-            Arc::new(full_sub_registry),
-            registry_factory,
-            subagent_info_runtime,
-            subagents.clone(),
-            project_root.clone(),
-        )
-        .skills(skills.clone())
-        .read_folders(read_folders.clone())
-        .policy(ToolPolicy {
-            yolo_mode: yolo_mode.clone(),
-            sandbox: sandbox.clone(),
-            interaction: interaction.clone(),
-        });
-        let runner = match config {
-            Some(config) => runner.with_checkouts(CheckoutHost::new(
-                session_title.storage.clone(),
-                session_title.active_session_id.clone(),
-                config,
-                {
-                    let run_deps = run_deps.clone();
-                    Arc::new(move |access| run_deps.for_checkout(access))
-                },
-                {
-                    let storage = session_title.storage.clone();
-                    Arc::new(move |folder| {
-                        let (run_deps, storage) = (run_deps.clone(), storage.clone());
-                        Box::pin(async move { run_deps.for_folder(&storage, folder).await })
-                    })
-                },
-            )),
-            None => runner,
-        };
-        if subagent_background_wake {
-            runner.with_background_wake()
-        } else {
-            runner
-        }
-    });
+    let shared = SharedTools::new(&deps);
+    let subagent_runner = deps
+        .subagent_provider_factory
+        .clone()
+        .map(|provider_factory| build_subagent_runner(&deps, &shared, provider_factory));
     // The same runner backs the `agent` tool and the parent's self-review pass,
     // so both share one `/subagents` registry and concurrency cap. `agent` is
     // the single delegation tool in the schema; models that reach for the
@@ -580,209 +349,421 @@ pub(crate) fn build_tool_registries(
     let agent_tool = subagent_runner.clone().map(|runner| {
         Arc::new(AgentTool::new_with_settings(
             runner,
-            custom_agents.clone(),
-            builtin_subagent_settings.clone(),
+            deps.custom_agents.clone(),
+            deps.builtin_subagent_settings.clone(),
         ))
     });
-
-    let bash_tool = Arc::new(
-        BashTool::from_runtime(BashRuntimeDeps::new(
-            project_root.clone(),
-            permissions,
-            read_tracker.clone(),
-            interaction.clone(),
-            background_tasks.clone(),
-            terminals.clone(),
-            BashExecutionPolicy::new(
-                yolo_mode.clone(),
-                sandbox.clone(),
-                hooks.clone(),
-                authorization_ledger.clone(),
-            )
-            .with_verification_scheduler(verification_scheduler)
-            .with_exclusive(exclusive),
-        ))
-        .with_scoped_http(webfetch_tool.clone()),
-    );
-    let mut coding_instances = ToolInstances::default();
-    coding_instances.insert(ToolFactoryKey::Read, reads.read.clone());
-    mutation_tools.insert(&mut coding_instances, &read_tracker);
-    coding_instances.insert(ToolFactoryKey::Bash, bash_tool.clone());
-    coding_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
-    coding_instances.insert(ToolFactoryKey::Glob, core.glob.clone());
-    coding_instances.insert(ToolFactoryKey::Grep, reads.grep.clone());
-    coding_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
-    coding_instances.insert(
-        ToolFactoryKey::StartNewPlan,
-        Arc::new(StartNewPlanTool::new(interaction.clone())),
-    );
-    if let Some(agent_tool) = &agent_tool {
-        coding_instances.insert(ToolFactoryKey::Agent, agent_tool.clone());
-    }
-    let todo_write_tool = Arc::new(TodoWriteTool::new(todo_store));
-    coding_instances.insert(ToolFactoryKey::TodoWrite, todo_write_tool.clone());
-    let set_session_title_tool = Arc::new(SetSessionTitleTool::new(
-        session_title.storage.clone(),
-        session_title.active_session_id.clone(),
-    ));
-    coding_instances.insert(
-        ToolFactoryKey::SetSessionTitle,
-        set_session_title_tool.clone(),
-    );
-    coding_instances.insert(
-        ToolFactoryKey::Tasks,
-        Arc::new(TasksTool::with_subagents_and_terminals(
-            background_tasks.clone(),
-            subagents.clone(),
-            terminals.clone(),
-            waits.clone(),
-        )),
-    );
-    // Inter-agent messaging (peers P2): coding only — planning/review are
-    // read-only surfaces, subagents stay off the bus, and eval passes `None`.
-    if let Some(peer_bus) = &peer_bus {
-        coding_instances.insert(
-            ToolFactoryKey::Peers,
-            Arc::new(PeersTool::new(peer_bus.clone(), waits.can_park())),
-        );
-    }
-    coding_instances.insert(ToolFactoryKey::Question, question_tool);
-    // Memory capture: one shared instance for the two write surfaces,
-    // coding and planning. Appended last in each so the existing tool arrays
-    // stay byte-stable for prompt caching. Ungated like `todowrite` (confined
-    // to the two memory dirs; the rendered diff is the transparency).
-    let memory_write_tool = memory
-        .as_ref()
-        .map(|memory| Arc::new(MemoryWriteTool::new(memory.clone())));
-    if let Some(memory_write_tool) = &memory_write_tool {
-        coding_instances.insert(ToolFactoryKey::MemoryWrite, memory_write_tool.clone());
-    }
-    // WebFetch: appended last so the existing tool array stays byte-stable
-    // for prompt caching. Not in SMOL (kept tiny).
-    coding_instances.insert(ToolFactoryKey::WebFetch, webfetch_tool.clone());
-    // WebSearch follows WebFetch so existing prompt prefixes remain stable. It
-    // shares WebFetch's network authorization and never enters SMOL.
-    if websearch_tool.is_configured() {
-        coding_instances.insert(ToolFactoryKey::WebSearch, websearch_tool.clone());
-    }
-    let recall_tool = episode_store.as_ref().map(|episode_store| {
-        Arc::new(RecallTool::new(
-            episode_store.clone(),
-            session_title.storage.clone(),
-            session_title.active_session_id.clone(),
-        ))
-    });
-    if let Some(recall_tool) = &recall_tool {
-        coding_instances.insert(ToolFactoryKey::Recall, recall_tool.clone());
-    }
-    let mut coding = ToolRegistry::new();
-    coding.set_authorization_ledger(authorization_ledger.clone());
-    coding_instances.register_stage(
-        &mut coding,
-        ToolProfile::Coding,
-        RegistrationStage::Standard,
-    );
-    // MCP tools: appended after the built-in web tools, in the (server, tool) sorted
-    // order `McpHub::connect_and_discover` already produced — the next
-    // byte-stable seam, ahead of any `AfterExtensions` registration (episode
-    // recall) so that tail keeps its own stability. Every agent profile
-    // registers them (see the planning, SMOL and subagent registries above) so
-    // no agent is missing an extension surface the parent has. A wire-name
-    // collision degrades that server visibly instead of shadowing the builtin.
-    crate::mcp::register_mcp_tools(&mut coding, &mcp_tools, &extensions);
-    if let Some(deferred) = &deferred_mcp {
-        coding.set_deferred_tools(deferred.clone());
-    }
-    // Episode recall: appended after every
-    // existing builtin/MCP registration so the disabled path preserves the
-    // existing tool arrays byte-for-byte. Deliberately absent from SMOL and
-    // the subagent registries in v1.
-    coding_instances.register_stage(
-        &mut coding,
-        ToolProfile::Coding,
-        RegistrationStage::AfterExtensions,
-    );
-    let mut smol_instances = ToolInstances::default();
-    // read/write/edit are the same instances the coding registry binds, so
-    // SMOL mutations share the coding read tracker, hooks, and action policy;
-    // exact-string edits replace the fragile scripted-sed rewrites small
-    // models were previously steered toward.
-    smol_instances.insert(ToolFactoryKey::Read, reads.read.clone());
-    for key in [ToolFactoryKey::Write, ToolFactoryKey::Edit] {
-        let tool = coding_instances
-            .get(key)
-            .expect("coding instances bind write/edit");
-        smol_instances.insert(key, tool);
-    }
-    smol_instances.insert(
-        ToolFactoryKey::Bash,
-        Arc::new(
-            bash_tool.with_shared_session_and_output_budget(crate::tool::BashOutputBudget::smol()),
-        ),
-    );
-    smol_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
-    smol_instances.insert(ToolFactoryKey::TodoWrite, todo_write_tool);
-    smol_instances.insert(ToolFactoryKey::SetSessionTitle, set_session_title_tool);
-    if crate::resource::skill::snapshot(&skills).has_user_skills() {
-        smol_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
-    }
-    let mut smol = ToolRegistry::new();
-    smol.set_authorization_ledger(authorization_ledger.clone());
-    smol_instances.register_stage(&mut smol, ToolProfile::Smol, RegistrationStage::Standard);
-    crate::mcp::register_mcp_tools(&mut smol, &mcp_tools, &extensions);
-    if let Some(deferred) = &deferred_mcp {
-        smol.set_deferred_tools(deferred.clone());
-    }
-
-    let mut planning_instances = ToolInstances::default();
-    core.insert_into(&mut planning_instances, project_info_tool, reads);
-    planning_instances.insert(ToolFactoryKey::Bash, Arc::new(bash_tool.for_planning()));
-    planning_instances.insert(
-        ToolFactoryKey::Question,
-        Arc::new(QuestionTool::new(interaction.clone()).waiting()),
-    );
-    planning_instances.insert(ToolFactoryKey::Skill, skill_tool);
-    if let Some(agent_tool) = agent_tool {
-        planning_instances.insert(ToolFactoryKey::Agent, agent_tool);
-    }
-    insert_plan_tools(&mut planning_instances, plan_store, session_title);
-    #[cfg(unix)]
-    planning_instances.insert(
-        ToolFactoryKey::ReadDocs,
-        Arc::new(super::read_docs::ReadDocsTool),
-    );
-    planning_instances.insert(ToolFactoryKey::WebFetch, webfetch_tool);
-    if websearch_tool.is_configured() {
-        planning_instances.insert(ToolFactoryKey::WebSearch, websearch_tool);
-    }
-    if let Some(memory_write_tool) = memory_write_tool {
-        planning_instances.insert(ToolFactoryKey::MemoryWrite, memory_write_tool);
-    }
-    if let Some(recall_tool) = recall_tool {
-        planning_instances.insert(ToolFactoryKey::Recall, recall_tool);
-    }
-    let mut planning = ToolRegistry::new();
-    planning.set_authorization_ledger(authorization_ledger.clone());
-    planning_instances.register_stage(
-        &mut planning,
-        ToolProfile::Planning,
-        RegistrationStage::Standard,
-    );
-    crate::mcp::register_mcp_tools(&mut planning, &mcp_tools, &extensions);
-    if let Some(deferred) = &deferred_mcp {
-        planning.set_deferred_tools(deferred.clone());
-    }
-    planning_instances.register_stage(
-        &mut planning,
-        ToolProfile::Planning,
-        RegistrationStage::AfterExtensions,
-    );
-
+    let coding = coding_registry(&deps, &shared, agent_tool.as_ref());
+    let smol = smol_registry(&deps, &shared);
+    let planning = planning_registry(&deps, shared, agent_tool);
     (
         Arc::new(coding),
         Arc::new(planning),
         Arc::new(smol),
         subagent_runner,
+    )
+}
+
+/// Tools and policy that more than one registry uses. Each tool is one
+/// instance, so what the user allowed or the agent read counts in all of them.
+struct SharedTools {
+    policy: ActionPolicy,
+    exclusive: ExclusiveResources,
+    /// The parent's tracked reads and the edits that depend on them.
+    reads: TrackedReads,
+    mutations: ToolInstances,
+    core: ReadOnlyCore,
+    bash: Arc<BashTool>,
+    terminal: Arc<TerminalTool>,
+    question: Arc<QuestionTool>,
+    skill: Arc<SkillTool>,
+    todo_write: Arc<TodoWriteTool>,
+    set_session_title: Arc<SetSessionTitleTool>,
+    webfetch: Arc<crate::tool::WebFetchTool>,
+    websearch: Arc<WebSearchTool>,
+    memory_write: Option<Arc<MemoryWriteTool>>,
+    recall: Option<Arc<RecallTool>>,
+}
+
+impl SharedTools {
+    fn new(deps: &ToolRegistryDeps) -> Self {
+        let exclusive = deps
+            .config
+            .as_ref()
+            .map(|config| {
+                ExclusiveResources::new(
+                    deps.session_title.storage.home_dir(),
+                    deps.project_root.clone(),
+                    &config.worktree,
+                )
+            })
+            .unwrap_or_default();
+        let policy = ActionPolicy::with_ledger(
+            deps.permissions.clone(),
+            deps.interaction.clone(),
+            deps.yolo_mode.clone(),
+            deps.authorization_ledger.clone(),
+        );
+        // WebFetch: one shared instance across the coding/planning/subagent
+        // registries so the per-domain allowlist is consistent wherever it's granted.
+        let webfetch = Arc::new(crate::tool::WebFetchTool::new(
+            deps.domain_permissions.clone(),
+            deps.interaction.clone(),
+            deps.yolo_mode.clone(),
+            deps.sandbox.clone(),
+            deps.authorization_ledger.clone(),
+        ));
+        Self {
+            reads: TrackedReads::new(
+                &deps.project_root,
+                &deps.read_tracker,
+                &deps.path_evidence,
+                &deps.read_folders,
+                &policy,
+            ),
+            mutations: mutation_tools(deps, &policy, &deps.read_tracker),
+            core: ReadOnlyCore::new(deps, &policy),
+            bash: Arc::new(
+                BashTool::from_runtime(bash_runtime(deps, &deps.read_tracker, &exclusive))
+                    .with_scoped_http(webfetch.clone()),
+            ),
+            terminal: Arc::new(TerminalTool::new(
+                deps.terminals.clone(),
+                policy.clone(),
+                deps.waits.clone(),
+            )),
+            question: Arc::new(QuestionTool::new(deps.interaction.clone())),
+            skill: Arc::new(SkillTool::new(deps.skills.clone())),
+            todo_write: Arc::new(TodoWriteTool::new(deps.todo_store.clone())),
+            set_session_title: Arc::new(SetSessionTitleTool::new(
+                deps.session_title.storage.clone(),
+                deps.session_title.active_session_id.clone(),
+            )),
+            websearch: Arc::new(WebSearchTool::new(webfetch.clone())),
+            webfetch,
+            memory_write: deps
+                .memory
+                .as_ref()
+                .map(|memory| Arc::new(MemoryWriteTool::new(memory.clone()))),
+            recall: deps.episode_store.as_ref().map(|episode_store| {
+                Arc::new(RecallTool::new(
+                    episode_store.clone(),
+                    deps.session_title.storage.clone(),
+                    deps.session_title.active_session_id.clone(),
+                ))
+            }),
+            policy,
+            exclusive,
+        }
+    }
+}
+
+/// What Bash needs in the project folder, for the lane with this tracker.
+fn bash_runtime(
+    deps: &ToolRegistryDeps,
+    read_tracker: &ReadTracker,
+    exclusive: &ExclusiveResources,
+) -> BashRuntimeDeps {
+    BashRuntimeDeps::new(
+        deps.project_root.clone(),
+        deps.permissions.clone(),
+        read_tracker.clone(),
+        deps.interaction.clone(),
+        deps.background_tasks.clone(),
+        deps.terminals.clone(),
+        BashExecutionPolicy::new(
+            deps.yolo_mode.clone(),
+            deps.sandbox.clone(),
+            deps.hooks.clone(),
+            deps.authorization_ledger.clone(),
+        )
+        .with_verification_scheduler(deps.verification_scheduler.clone())
+        .with_exclusive(exclusive.clone()),
+    )
+}
+
+/// Register a profile's built-in tools and nothing from extensions.
+fn builtin_registry(
+    deps: &ToolRegistryDeps,
+    instances: &ToolInstances,
+    profile: ToolProfile,
+) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.set_authorization_ledger(deps.authorization_ledger.clone());
+    instances.register_stage(&mut registry, profile, RegistrationStage::Standard);
+    registry
+}
+
+/// Register a profile's built-in tools, then the MCP tools, then what comes
+/// after extensions.
+fn extended_registry(
+    deps: &ToolRegistryDeps,
+    instances: &ToolInstances,
+    profile: ToolProfile,
+) -> ToolRegistry {
+    let mut registry = builtin_registry(deps, instances, profile);
+    // MCP tools: appended after the built-in web tools, in the (server, tool) sorted
+    // order `McpHub::connect_and_discover` already produced — the next
+    // byte-stable seam, ahead of any `AfterExtensions` registration (episode
+    // recall) so that tail keeps its own stability. Every agent profile
+    // registers them so no agent is missing an extension surface the parent
+    // has. A wire-name collision degrades that server visibly instead of
+    // shadowing the builtin.
+    crate::mcp::register_mcp_tools(&mut registry, &deps.mcp_tools, &deps.extensions);
+    if let Some(deferred) = &deps.deferred_mcp {
+        registry.set_deferred_tools(deferred.clone());
+    }
+    // Episode recall: appended after every
+    // existing builtin/MCP registration so the disabled path preserves the
+    // existing tool arrays byte-for-byte. Deliberately absent from SMOL and
+    // the subagent registries in v1.
+    instances.register_stage(&mut registry, profile, RegistrationStage::AfterExtensions);
+    registry
+}
+
+fn coding_registry(
+    deps: &ToolRegistryDeps,
+    shared: &SharedTools,
+    agent_tool: Option<&Arc<AgentTool>>,
+) -> ToolRegistry {
+    let mut instances = shared.mutations.clone();
+    instances.insert(ToolFactoryKey::Read, shared.reads.read.clone());
+    instances.insert(ToolFactoryKey::Bash, shared.bash.clone());
+    instances.insert(ToolFactoryKey::Terminal, shared.terminal.clone());
+    instances.insert(ToolFactoryKey::Glob, shared.core.glob.clone());
+    instances.insert(ToolFactoryKey::Grep, shared.reads.grep.clone());
+    instances.insert(ToolFactoryKey::Skill, shared.skill.clone());
+    instances.insert(
+        ToolFactoryKey::StartNewPlan,
+        Arc::new(StartNewPlanTool::new(deps.interaction.clone())),
+    );
+    if let Some(agent_tool) = agent_tool {
+        instances.insert(ToolFactoryKey::Agent, agent_tool.clone());
+    }
+    instances.insert(ToolFactoryKey::TodoWrite, shared.todo_write.clone());
+    instances.insert(
+        ToolFactoryKey::SetSessionTitle,
+        shared.set_session_title.clone(),
+    );
+    instances.insert(
+        ToolFactoryKey::Tasks,
+        Arc::new(TasksTool::with_subagents_and_terminals(
+            deps.background_tasks.clone(),
+            deps.subagents.clone(),
+            deps.terminals.clone(),
+            deps.waits.clone(),
+        )),
+    );
+    // Inter-agent messaging (peers P2): coding only — planning/review are
+    // read-only surfaces, subagents stay off the bus, and eval passes `None`.
+    if let Some(peer_bus) = &deps.peer_bus {
+        instances.insert(
+            ToolFactoryKey::Peers,
+            Arc::new(PeersTool::new(peer_bus.clone(), deps.waits.can_park())),
+        );
+    }
+    instances.insert(ToolFactoryKey::Question, shared.question.clone());
+    insert_memory_web_and_recall(&mut instances, shared);
+    extended_registry(deps, &instances, ToolProfile::Coding)
+}
+
+/// What both conversational registries, coding and planning, can write, look
+/// up on the web and recall. SMOL has none of it, to stay tiny.
+fn insert_memory_web_and_recall(instances: &mut ToolInstances, shared: &SharedTools) {
+    // Ungated like `todowrite` (confined to the two memory dirs; the rendered
+    // diff is the transparency).
+    if let Some(memory_write) = &shared.memory_write {
+        instances.insert(ToolFactoryKey::MemoryWrite, memory_write.clone());
+    }
+    instances.insert(ToolFactoryKey::WebFetch, shared.webfetch.clone());
+    // WebSearch shares WebFetch's network authorization.
+    if shared.websearch.is_configured() {
+        instances.insert(ToolFactoryKey::WebSearch, shared.websearch.clone());
+    }
+    if let Some(recall) = &shared.recall {
+        instances.insert(ToolFactoryKey::Recall, recall.clone());
+    }
+}
+
+fn smol_registry(deps: &ToolRegistryDeps, shared: &SharedTools) -> ToolRegistry {
+    let mut instances = ToolInstances::default();
+    // read/write/edit are the same instances the coding registry binds, so
+    // SMOL mutations share the coding read tracker, hooks, and action policy;
+    // exact-string edits replace the fragile scripted-sed rewrites small
+    // models were previously steered toward.
+    instances.insert(ToolFactoryKey::Read, shared.reads.read.clone());
+    for key in [ToolFactoryKey::Write, ToolFactoryKey::Edit] {
+        let tool = shared
+            .mutations
+            .get(key)
+            .expect("mutation tools bind write/edit");
+        instances.insert(key, tool);
+    }
+    instances.insert(
+        ToolFactoryKey::Bash,
+        Arc::new(
+            shared
+                .bash
+                .with_shared_session_and_output_budget(crate::tool::BashOutputBudget::smol()),
+        ),
+    );
+    instances.insert(ToolFactoryKey::Terminal, shared.terminal.clone());
+    instances.insert(ToolFactoryKey::TodoWrite, shared.todo_write.clone());
+    instances.insert(
+        ToolFactoryKey::SetSessionTitle,
+        shared.set_session_title.clone(),
+    );
+    if crate::resource::skill::snapshot(&deps.skills).has_user_skills() {
+        instances.insert(ToolFactoryKey::Skill, shared.skill.clone());
+    }
+    extended_registry(deps, &instances, ToolProfile::Smol)
+}
+
+fn planning_registry(
+    deps: &ToolRegistryDeps,
+    shared: SharedTools,
+    agent_tool: Option<Arc<AgentTool>>,
+) -> ToolRegistry {
+    let mut instances = ToolInstances::default();
+    insert_memory_web_and_recall(&mut instances, &shared);
+    instances.insert(ToolFactoryKey::Bash, Arc::new(shared.bash.for_planning()));
+    instances.insert(
+        ToolFactoryKey::Question,
+        Arc::new(QuestionTool::new(deps.interaction.clone()).waiting()),
+    );
+    instances.insert(ToolFactoryKey::Skill, shared.skill);
+    let project_info = Arc::new(ProjectInfoTool::new(
+        deps.project_root.clone(),
+        deps.project_info_runtime.clone(),
+    ));
+    shared
+        .core
+        .insert_into(&mut instances, project_info, shared.reads);
+    if let Some(agent_tool) = agent_tool {
+        instances.insert(ToolFactoryKey::Agent, agent_tool);
+    }
+    insert_plan_tools(&mut instances, deps.plan_store.clone(), &deps.session_title);
+    #[cfg(unix)]
+    instances.insert(
+        ToolFactoryKey::ReadDocs,
+        Arc::new(super::read_docs::ReadDocsTool),
+    );
+    extended_registry(deps, &instances, ToolProfile::Planning)
+}
+
+/// The `agent` tool runs nested subagents. Built-ins use a read-only
+/// subset and custom agents scope from the grantable template registry. Both
+/// omit the `agent` tool itself, so a subagent cannot spawn subagents.
+fn build_subagent_runner(
+    deps: &ToolRegistryDeps,
+    shared: &SharedTools,
+    provider_factory: crate::tool::SubagentProviderFactory,
+) -> SubagentRunner {
+    // A separate project_info runtime, so a subagent's `project_info`
+    // advertises its own read-only toolset rather than the parent's
+    // (which includes write/edit/bash/agent the subagent does not have).
+    let info_runtime = Arc::new(deps.project_info_runtime.fork(None));
+    let (read_only, full) = subagent_registries(deps, shared, &info_runtime);
+    let run_deps = SubagentToolRunDeps::in_project(deps, &shared.exclusive);
+    let runner = SubagentRunner::new_with_registry_factory(
+        provider_factory,
+        Arc::new(read_only),
+        Arc::new(full),
+        subagent_tool_registry_factory(run_deps.clone()),
+        info_runtime,
+        deps.subagents.clone(),
+        deps.project_root.clone(),
+    )
+    .skills(deps.skills.clone())
+    .read_folders(deps.read_folders.clone())
+    .policy(ToolPolicy {
+        yolo_mode: deps.yolo_mode.clone(),
+        sandbox: deps.sandbox.clone(),
+        interaction: deps.interaction.clone(),
+    });
+    let runner = match &deps.config {
+        Some(config) => runner.with_checkouts(checkout_host(deps, config.clone(), run_deps)),
+        None => runner,
+    };
+    if deps.subagent_background_wake {
+        runner.with_background_wake()
+    } else {
+        runner
+    }
+}
+
+/// The read-only set built-in subagents run with (and a custom agent's
+/// default when it declares no `tools:`), and the full grantable set a
+/// *custom* subagent's `tools:` scopes from: the read-only set plus mutating
+/// tools and web fetch. These template tools supply names/schemas for scoping;
+/// the runner replaces tracker-bound tools with fresh instances for each
+/// nested run before execution.
+fn subagent_registries(
+    deps: &ToolRegistryDeps,
+    shared: &SharedTools,
+    info_runtime: &Arc<ProjectInfoRuntime>,
+) -> (ToolRegistry, ToolRegistry) {
+    // Read-only tools that must bind the subagent's *own* read tracker /
+    // project-info runtime (the rest are shared clones of the parent's).
+    let read_tracker = ReadTracker::new();
+    let project_info = Arc::new(ProjectInfoTool::new(
+        deps.project_root.clone(),
+        info_runtime.clone(),
+    ));
+    let reads = TrackedReads::new(
+        &deps.project_root,
+        &read_tracker,
+        &deps.path_evidence,
+        &deps.read_folders,
+        &shared.policy,
+    );
+    let mut read_only = ToolInstances::default();
+    shared.core.insert_into(&mut read_only, project_info, reads);
+    read_only.insert(ToolFactoryKey::Skill, shared.skill.clone());
+    read_only.insert(ToolFactoryKey::Question, shared.question.clone());
+
+    let mut full = mutation_tools(deps, &shared.policy, &read_tracker);
+    for (key, tool) in &read_only.tools {
+        full.insert(*key, tool.clone());
+    }
+    full.insert(
+        ToolFactoryKey::Bash,
+        Arc::new(BashTool::from_runtime(bash_runtime(
+            deps,
+            &read_tracker,
+            &shared.exclusive,
+        ))),
+    );
+    full.insert(ToolFactoryKey::Terminal, shared.terminal.clone());
+    full.insert(ToolFactoryKey::WebFetch, shared.webfetch.clone());
+    // MCP effects are not an enforced read-only contract. Keep built-ins
+    // and unscoped custom agents read-only; explicit custom tool grants may
+    // opt into MCP through the full registry and retain the ExtensionGate.
+    (
+        builtin_registry(deps, &read_only, ToolProfile::BuiltinSubagent),
+        extended_registry(deps, &full, ToolProfile::CustomSubagent),
+    )
+}
+
+/// What subagents need to work in a checkout of their own.
+fn checkout_host(
+    deps: &ToolRegistryDeps,
+    config: Arc<crate::config::Config>,
+    run_deps: SubagentToolRunDeps,
+) -> CheckoutHost {
+    let storage = deps.session_title.storage.clone();
+    CheckoutHost::new(
+        storage.clone(),
+        deps.session_title.active_session_id.clone(),
+        config,
+        {
+            let run_deps = run_deps.clone();
+            Arc::new(move |access| run_deps.for_checkout(access))
+        },
+        Arc::new(move |folder| {
+            let (run_deps, storage) = (run_deps.clone(), storage.clone());
+            Box::pin(async move { run_deps.for_folder(&storage, folder).await })
+        }),
     )
 }
 
@@ -823,6 +804,28 @@ struct SubagentToolRunDeps {
 }
 
 impl SubagentToolRunDeps {
+    /// The tools for work in the project folder itself.
+    fn in_project(deps: &ToolRegistryDeps, exclusive: &ExclusiveResources) -> Self {
+        Self {
+            place: Place::Project,
+            exclusive: exclusive.clone(),
+            path_evidence: deps.path_evidence.clone(),
+            read_folders: deps.read_folders.clone(),
+            skills: None,
+            project_root: deps.project_root.clone(),
+            permissions: deps.permissions.clone(),
+            interaction: deps.interaction.clone(),
+            background_tasks: deps.background_tasks.clone(),
+            terminals: deps.terminals.clone(),
+            yolo_mode: deps.yolo_mode.clone(),
+            sandbox: deps.sandbox.clone(),
+            hooks: deps.hooks.clone(),
+            workspace_locks: deps.workspace_locks.clone(),
+            authorization_ledger: deps.authorization_ledger.clone(),
+            memory: deps.memory.clone(),
+        }
+    }
+
     /// The same tools for work in a checkout: nothing they start, read or
     /// write is shared with the project folder.
     fn for_checkout(&self, access: CheckoutAccess) -> CheckoutTools {
