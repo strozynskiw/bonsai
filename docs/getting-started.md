@@ -112,12 +112,8 @@ Linux home folder rather than under `/mnt/c`.
 
 Other limits of the preview:
 
-- `/rewind` and `/fork` are missing in 0.13.1. Use Git to return to an earlier
-  state.
-- In 0.13.1, shell commands hang when you use Bonsai [in an editor](acp.md). Use
-  the terminal or the browser.
-- In 0.13.1, Bonsai cannot use programs that ask questions or fill the screen.
-  It starts them, but never sees their output.
+- Before 0.14.0, `/rewind`, `/fork`, shell commands [in an editor](acp.md) and
+  programs that ask questions do not work. Run `bonsai update`.
 - There is no Desktop app.
 - [Automatic web reads](sandbox.md#first-network-request) stay off, because
   they need a sandbox that blocks the network.
