@@ -509,7 +509,8 @@ async fn run_pre_tool_hook(
                 });
             }
             sink.status(&format!(
-                "[hooks] rewrote arguments for '{}'",
+                "{} rewrote arguments for '{}'",
+                crate::hooks::NOTICE_PREFIX,
                 tool_call.name
             ));
             Ok(rewritten)

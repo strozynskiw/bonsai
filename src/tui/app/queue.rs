@@ -862,6 +862,29 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_a_hook_stopped_can_be_edited_and_an_unfinished_one_cannot() {
+        use crate::agent::{CompletionFailureOutcome, CompletionGap, CompletionGuardFailure};
+        use crate::tui::event::{AgentRunOutcome, RunEvent, RuntimeEvent};
+        for (gap, editable) in [
+            (CompletionGap::PromptBlocked, true),
+            (CompletionGap::StopBlocked, false),
+        ] {
+            let mut app = app();
+            app.composer.set_text("Look up customer 7".into());
+            app.activity.submitted = Some(app.composer.content());
+            app.composer.clear_content();
+            app.apply_runtime_event(RuntimeEvent::Run(RunEvent::Finished(Ok(
+                AgentRunOutcome::Incomplete(CompletionGuardFailure {
+                    outcome: CompletionFailureOutcome::Blocked,
+                    gaps: vec![gap],
+                    detail: String::new(),
+                }),
+            ))));
+            assert_eq!(app.activity.rejected.is_some(), editable);
+        }
+    }
+
+    #[test]
     fn rejected_prompt_recovery_never_replaces_a_new_draft() {
         let mut app = app();
         assert!(app.composer.insert_text_chip("first\nsecond"));

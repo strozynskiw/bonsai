@@ -21,6 +21,10 @@ pub(super) struct HookInput<'a> {
     pub(super) exit_code: Option<i32>,
     pub(super) output_excerpt: Option<&'a str>,
     pub(super) diff: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) prompt: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) sent_back: Option<usize>,
 }
 
 impl<'a> HookInput<'a> {
@@ -41,6 +45,8 @@ impl<'a> HookInput<'a> {
             exit_code: ctx.exit_code,
             output_excerpt: ctx.output_excerpt,
             diff: ctx.diff,
+            prompt: ctx.prompt,
+            sent_back: ctx.sent_back,
         }
     }
 }

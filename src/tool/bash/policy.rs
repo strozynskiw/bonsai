@@ -212,7 +212,9 @@ fn reach_gate(
 pub(super) fn emit_hook_warnings(context: Option<&ToolExecutionContext>, warnings: &[String]) {
     for warning in warnings {
         match context {
-            Some(context) => context.sink().status(&format!("[hooks] {warning}")),
+            Some(context) => context
+                .sink()
+                .status(&format!("{} {warning}", crate::hooks::NOTICE_PREFIX)),
             None => tracing::warn!(%warning, "bash hook warning"),
         }
     }

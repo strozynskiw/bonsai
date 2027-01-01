@@ -35,8 +35,8 @@ pub(crate) fn format_hooks_view(extensions: &ExtensionRegistry) -> String {
         .filter(|status| matches!(status.id, ExtensionId::Hook(_)))
         .collect();
     if hooks.is_empty() {
-        return "No hooks yet. A hook runs your command around an edit, a shell command or a \
-                session, such as a formatter after each write.\n\nAsk bonsai to add one, or add \
+        return "No hooks yet. A hook runs your command around a message, an edit, a shell \
+                command or a session, such as a formatter after each write.\n\nAsk bonsai to add one, or add \
                 [[hooks]] to .bonsai/config.toml."
             .to_string();
     }

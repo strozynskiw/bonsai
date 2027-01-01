@@ -251,6 +251,8 @@ pub(crate) enum HookEvent {
     PostFileWrite,
     PreBash,
     PostBash,
+    UserPromptSubmit,
+    Stop,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

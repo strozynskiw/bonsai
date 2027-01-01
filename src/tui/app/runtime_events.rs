@@ -409,12 +409,14 @@ impl AppState {
             self.acknowledge_recovery();
         }
         let recovery = self.activity.submitted_recovery.take();
-        self.activity.rejected = if matches!(&result, Err(err) if err.title == UiError::INVALID_REQUEST)
-        {
-            submitted
-        } else {
-            None
+        let refused = match &result {
+            Err(err) => err.title == UiError::INVALID_REQUEST,
+            Ok(AgentRunOutcome::Incomplete(failure)) => failure
+                .gaps
+                .contains(&crate::agent::CompletionGap::PromptBlocked),
+            Ok(_) => false,
         };
+        self.activity.rejected = if refused { submitted } else { None };
         self.activity.rejected_recovery = self.activity.rejected.as_ref().and(recovery);
         let (check_summary, fallback) = match self.activity.check_summary.take() {
             Some(CheckNotice::Summary(

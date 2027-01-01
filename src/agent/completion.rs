@@ -360,6 +360,10 @@ pub enum CompletionGap {
     GoalWorkRemaining,
     GoalCompletionUnconfirmed,
     GoalAnswerMissing,
+    /// A `UserPromptSubmit` hook kept the message from the model.
+    PromptBlocked,
+    /// A `Stop` hook still objected after its last allowed return.
+    StopBlocked,
 }
 
 impl CompletionGap {
@@ -417,6 +421,8 @@ impl CompletionGap {
             Self::BackgroundTaskPending(_) => Some("A background task is still running."),
             Self::TerminalPending(_) => Some("A terminal command is still running."),
             Self::ExternalWaitPending(_) => Some("Bonsai is waiting for an external result."),
+            Self::PromptBlocked => Some("A hook stopped your message before the model saw it."),
+            Self::StopBlocked => Some("A Stop hook did not accept the answer."),
             _ => None,
         })
     }
@@ -497,6 +503,8 @@ impl CompletionGap {
             Self::GoalCompletionUnconfirmed => {
                 "goal completion has not been explicitly claimed".to_string()
             }
+            Self::PromptBlocked => "a hook stopped the message".to_string(),
+            Self::StopBlocked => "a Stop hook did not accept the answer".to_string(),
         }
     }
 
@@ -512,6 +520,8 @@ impl CompletionGap {
                 | Self::BackgroundTaskPending(_)
                 | Self::TerminalPending(_)
                 | Self::ExternalWaitPending(_)
+                | Self::PromptBlocked
+                | Self::StopBlocked
         )
     }
 }
@@ -619,6 +629,17 @@ impl CompletionGuardFailure {
 
     pub(crate) fn compact_detail(&self) -> &str {
         &self.detail
+    }
+
+    /// A hook of the user ended the run with `reason`.
+    pub(super) fn hook(gap: CompletionGap, reason: &str) -> Self {
+        let message = CompletionGap::blocker_message(std::slice::from_ref(&gap))
+            .unwrap_or("A hook ended the run.");
+        Self {
+            outcome: CompletionFailureOutcome::Blocked,
+            gaps: vec![gap],
+            detail: format!("{message} Reason: {reason}"),
+        }
     }
 
     pub(super) fn implementation_stall(turns: usize, evidence: &str) -> Self {

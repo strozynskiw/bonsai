@@ -89,7 +89,9 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         // Only an unsuccessful run produces a line; success is the reply itself.
         SessionEvent::Completion(_) => Carrier::Update("agent_message_chunk"),
         SessionEvent::Status(_) => Carrier::NotCarried,
-        SessionEvent::Notice(_) => Carrier::NotCarried,
+        // Only what the user's hooks decided: nothing else tells the editor
+        // why a message was stopped or an answer sent back.
+        SessionEvent::Notice(_) => Carrier::Update("agent_message_chunk"),
         // A local child of the user's own editor: show the secret-redacted
         // reason in the thread instead of ending the turn silently.
         SessionEvent::Error(_) => Carrier::Update("agent_message_chunk"),
@@ -185,8 +187,8 @@ impl Projector {
                         "**Run stopped:** the configured run budget is exhausted."
                     }
                     CompletionStatus::Blocked => {
-                        "**Run blocked:** bonsai is waiting on something ACP cannot carry; \
-                         continue in the TUI with `bonsai -c`."
+                        "**Run blocked.** The task is not complete. If there is no reason above, \
+                         continue in the terminal with `bonsai -c`."
                     }
                     CompletionStatus::Completed
                     | CompletionStatus::Unverified
@@ -194,6 +196,12 @@ impl Projector {
                 };
                 Some(SessionUpdate::AgentMessageChunk(ContentChunk::new(
                     text_block(&format!("\n\n{notice}\n")),
+                )))
+            }
+            SessionEvent::Notice(text) => {
+                let text = text.strip_prefix(crate::hooks::NOTICE_PREFIX)?;
+                Some(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                    text_block(&format!("\n\n**Hook:** {}\n\n", text.trim())),
                 )))
             }
             SessionEvent::Error(message) => Some(SessionUpdate::AgentMessageChunk(

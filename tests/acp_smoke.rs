@@ -685,6 +685,47 @@ async fn provider_failure_is_shown_and_the_session_recovers() -> Result<()> {
     acp.close().await
 }
 
+/// A hook that stops a message must say why in the editor too, and the message
+/// must not reach the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_message_and_the_editor_shows_why() -> Result<()> {
+    let (mock, _) = provider(|_| sse(DONE)).await;
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let state = home.path().join("state");
+    std::fs::create_dir_all(&state)?;
+    std::fs::write(
+        state.join("config.toml"),
+        r#"[[hooks]]
+name = "no-customers"
+event = "UserPromptSubmit"
+blocking = true
+action = { type = "shell", command = "if grep -q CUST-7; then echo 'Remove the number.' >&2; exit 2; fi" }
+"#,
+    )?;
+    let mut acp = Acp::spawn(home.path(), workspace.path(), &mock.uri())?;
+    acp.initialize().await?;
+    let session = acp.new_session(workspace.path()).await?;
+    acp.prompt(&session, "Look up CUST-7").await?;
+    let text = acp.agent_text();
+    assert!(
+        text.contains("**Hook:** This message was not sent"),
+        "{text}"
+    );
+    assert!(text.contains("Remove the number."), "{text}");
+    assert!(text.contains("**Run blocked.**"), "{text}");
+    let asked = mock.received_requests().await.unwrap_or_default();
+    assert!(
+        !asked
+            .iter()
+            .any(|request| String::from_utf8_lossy(&request.body).contains("CUST-7"))
+    );
+    acp.updates.clear();
+    acp.prompt(&session, "Again").await?;
+    assert_eq!(acp.agent_text(), "fixture complete");
+    acp.close().await
+}
+
 /// Editors multiplex threads over one process: two sessions stay usable side
 /// by side, and a cancel in one does not touch the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

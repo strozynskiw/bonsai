@@ -2,6 +2,7 @@ use super::deferred_output::DeferredAssistantSink;
 use super::model_call::RequestAttempt;
 use super::quick_checks::QuickChecks;
 use super::*;
+use crate::hooks::{HookDecision, NOTICE_PREFIX};
 use crate::tool::discovery::DiscoveryMode;
 use crate::tool::plan::DraftReview;
 
@@ -85,6 +86,7 @@ struct TurnPolicies {
     recovery: super::recovery::RecoveryAdvisory,
     empty_response_nudges: usize,
     truncated_response_nudges: usize,
+    stop_returns: usize,
 }
 
 impl TurnPolicies {
@@ -110,6 +112,7 @@ impl TurnPolicies {
         self.goal_reply = GoalReply::Ready;
         self.empty_response_nudges = 0;
         self.truncated_response_nudges = 0;
+        self.stop_returns = 0;
     }
 
     fn observe_tool_execution(&mut self, execution: &ToolExecutionOutcome) {
@@ -641,6 +644,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 &mut DeferredTurnMessages::default(),
             )
             .await?;
+        let queued = self.agent.admit_queued_messages(queued, &self.sink).await;
         self.agent.apply_queued_messages(queued, &self.sink).await?;
         self.state.policies.reset_for_user_steering();
         self.agent.set_planning_advisory(None);
@@ -706,15 +710,70 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             return Ok(TurnOutcome::Continue);
         }
         let verdict = self.agent.completion_guard_verdict(&response.content).await;
-        // Evidence collection can await storage or shared task state. Input
-        // accepted during that wait must take precedence over this verdict.
+        let stop = if matches!(verdict, CompletionGuardVerdict::Continue { .. }) {
+            HookDecision::Continue
+        } else {
+            let asked = self.agent.ask_stop_hooks(
+                &response.content,
+                self.state.policies.stop_returns,
+                &self.cancellation_token,
+                &self.sink,
+            );
+            match asked.await {
+                Some(decision) => decision,
+                None => {
+                    deferred_sink.discard();
+                    return Ok(TurnOutcome::interrupted());
+                }
+            }
+        };
+        // Evidence collection and hooks can take a while. Input accepted
+        // during that wait must take precedence over this verdict.
         if self
             .continue_for_queued_steering(&response, &response_id, deferred_sink)
             .await?
         {
             return Ok(TurnOutcome::Continue);
         }
+        if let HookDecision::Block { reason } = stop
+            && matches!(verdict, CompletionGuardVerdict::Accept)
+        {
+            return Ok(self.send_back(&reason, response, response_id, deferred_sink));
+        }
         self.apply_completion_verdict(verdict, response, response_id, deferred_sink)
+    }
+
+    /// A `Stop` hook did not accept the answer. Continue with its reason, or
+    /// end as unfinished once it has had its say often enough.
+    fn send_back(
+        &mut self,
+        reason: &str,
+        response: StreamedResponse,
+        response_id: crate::provider::ResponseId,
+        deferred_sink: &DeferredAssistantSink,
+    ) -> TurnOutcome {
+        deferred_sink.flush();
+        self.agent
+            .push_model_response_message(assistant_text_message(&response.content), response_id);
+        if self.state.policies.stop_returns == super::hooks::MAX_STOP_RETURNS {
+            self.agent.emit_context_updated(&self.sink);
+            self.sink.status(&format!(
+                "{NOTICE_PREFIX} A Stop hook still does not accept the answer: {reason}"
+            ));
+            return TurnOutcome::Finished(AgentRunResult::Incomplete {
+                output: response.content,
+                failure: CompletionGuardFailure::hook(CompletionGap::StopBlocked, reason),
+            });
+        }
+        self.state.policies.stop_returns += 1;
+        self.sink.status(&format!(
+            "{NOTICE_PREFIX} A Stop hook sent the answer back ({} of {}): {reason}",
+            self.state.policies.stop_returns,
+            super::hooks::MAX_STOP_RETURNS,
+        ));
+        self.agent.push_stop_hook_reason(reason);
+        self.agent.emit_context_updated(&self.sink);
+        TurnOutcome::Continue
     }
 
     /// Record the local choice in ordinary history before the next request.
@@ -922,6 +981,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             &mut self.pending_queued_messages,
             &mut self.cancelled_queued_message_ids,
         );
+        let queued = self.agent.admit_queued_messages(queued, &self.sink).await;
         if queued.is_empty() {
             return Ok(false);
         }

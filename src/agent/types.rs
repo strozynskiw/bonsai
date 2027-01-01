@@ -121,6 +121,8 @@ pub(crate) enum MessageProvenance {
     Terminal,
     ToolImage,
     Memory,
+    /// What a hook of the user asks for.
+    Hook,
     UntrustedData,
 }
 
@@ -136,6 +138,7 @@ impl MessageProvenance {
             Self::Terminal => Some("bonsai_terminal"),
             Self::ToolImage => Some("bonsai_tool_image"),
             Self::Memory => Some("bonsai_memory"),
+            Self::Hook => Some("bonsai_hook"),
             Self::UntrustedData => Some("bonsai_untrusted"),
         }
     }

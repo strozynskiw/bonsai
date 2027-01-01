@@ -8,6 +8,7 @@ mod context;
 mod coordinator;
 mod deferred_output;
 mod guards;
+mod hooks;
 use guards::*;
 #[cfg(test)]
 pub(crate) use guards::{ReadGuardBlocker, ReadGuardBlockerReason};
@@ -656,6 +657,22 @@ impl Agent {
             sink.assistant_done();
             return Ok(AgentRunResult::Completed(draft));
         }
+        let mut with_context = None;
+        if let Some(input) = input {
+            // Before anything of the message is recorded for the model.
+            let asked = Box::pin(self.ask_prompt_hooks(&input.text, Some(&foreground), &sink));
+            match asked.await {
+                None => return Ok(AgentRunResult::Interrupted(String::new())),
+                Some(crate::hooks::HookDecision::Block { reason }) => {
+                    return Ok(hooks::prompt_blocked(&reason, &sink));
+                }
+                Some(crate::hooks::HookDecision::AddContext { text }) => {
+                    with_context.insert(input.clone()).add_hook_context(text);
+                }
+                Some(_) => {}
+            }
+        }
+        let input = with_context.as_ref().or(input);
         self.input_cancellation = Some(foreground.clone());
         if input.is_some_and(|input| !crate::mention::qualified_mentions(&input.text).is_empty()) {
             sink.thinking("Loading MCP resources…");
@@ -769,6 +786,7 @@ impl Agent {
             pending_queued_messages,
             cancelled_queued_message_ids,
         );
+        let queued = self.admit_queued_messages(queued, sink).await;
         if queued.is_empty() {
             return Ok(false);
         }
@@ -1897,6 +1915,7 @@ impl Agent {
             .await?;
         match stop {
             BatchStop::Steering(queued) => {
+                let queued = self.admit_queued_messages(queued, sink).await;
                 self.apply_queued_messages(queued, sink).await?;
                 outcome.reset_loop_guards = true;
             }
@@ -2504,7 +2523,7 @@ fn tool_argument_string(arguments: &str, key: &str) -> Option<String> {
 /// status line rather than folded into the tool result.
 fn emit_hook_warnings(sink: &SharedSink, warnings: &[String]) {
     for warning in warnings {
-        sink.status(&format!("[hooks] {warning}"));
+        sink.status(&format!("{} {warning}", crate::hooks::NOTICE_PREFIX));
     }
 }
 

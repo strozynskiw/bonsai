@@ -114,12 +114,12 @@ timeout_secs = 30
 
 [[hooks]]                 # see docs/hooks.md for the full field reference
 name = "cargo-fmt"
-event = "PostFileWrite"   # SessionStart/SessionEnd/Pre|PostToolUse/Pre|PostFileWrite/Pre|PostBash
+event = "PostFileWrite"   # SessionStart/SessionEnd/UserPromptSubmit/Stop/Pre|PostToolUse/Pre|PostFileWrite/Pre|PostBash
 matcher = { path = "**/*.rs" }          # and/or { tool = "<glob>" }
 action = { type = "shell", command = "cargo fmt -- \"$BONSAI_FILE_PATH\"" }
 timeout_secs = 30
 blocking = false
-on_failure = "warn"       # or "block" (fail-closed, blocking pre-events only)
+on_failure = "warn"       # or "block" (fail-closed, blocking hooks that can veto)
 enabled = true
 ```
 

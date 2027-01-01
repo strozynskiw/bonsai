@@ -1,5 +1,5 @@
-//! The hooks engine: `SessionStart/End`, `Pre/PostToolUse`,
-//! `Pre/PostFileWrite`, `Pre/PostBash` — shell/HTTP/LLM-prompt actions fired
+//! The hooks engine: `SessionStart/End`, `UserPromptSubmit`, `Stop`,
+//! `Pre/PostToolUse`, `Pre/PostFileWrite`, `Pre/PostBash` — shell/HTTP/LLM-prompt actions fired
 //! at each lifecycle event, with blocking + conditional (tool/path glob)
 //! config, declared failure behavior, and load-time trust gating for
 //! project-config hooks (`src/hooks/trust.rs`).
@@ -47,16 +47,28 @@ impl HookEvent {
             Self::PostFileWrite => "PostFileWrite",
             Self::PreBash => "PreBash",
             Self::PostBash => "PostBash",
+            Self::UserPromptSubmit => "UserPromptSubmit",
+            Self::Stop => "Stop",
         }
     }
 
-    /// Whether this event can veto/modify the action it precedes. `SessionEnd`
-    /// and the `Post*` events are always non-veto regardless of a hook's own
-    /// `blocking` flag — there is nothing left to block.
-    fn is_pre(self) -> bool {
-        matches!(self, Self::PreToolUse | Self::PreFileWrite | Self::PreBash)
+    /// Whether a blocking hook can refuse what this event precedes: an action,
+    /// a message to the model or the end of a turn. The session and `Post*`
+    /// events never can, because there is nothing left to block.
+    fn can_block(self) -> bool {
+        matches!(
+            self,
+            Self::PreToolUse
+                | Self::PreFileWrite
+                | Self::PreBash
+                | Self::UserPromptSubmit
+                | Self::Stop
+        )
     }
 }
+
+/// Starts every line that tells the user what a hook did.
+pub(crate) const NOTICE_PREFIX: &str = "[hooks]";
 
 /// What one lifecycle event can tell a hook about the action it surrounds.
 /// Every field is optional: `SessionStart`/`SessionEnd` set none of them,
@@ -73,12 +85,17 @@ pub(crate) struct HookContext<'a> {
     pub(crate) output_excerpt: Option<&'a str>,
     /// Deterministic, redacted, and visibly bounded proposed/committed diff.
     pub(crate) diff: Option<&'a str>,
+    /// `UserPromptSubmit`: the whole message, redacted. A hook that looks for
+    /// something in it must not miss the end.
+    pub(crate) prompt: Option<&'a str>,
+    /// `Stop`: how often hooks have sent this answer back already.
+    pub(crate) sent_back: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum HookDecision {
     Continue,
-    /// Pre-events only.
+    /// Events that [`HookEvent::can_block`] only.
     Block {
         reason: String,
     },
@@ -593,7 +610,7 @@ impl HookEngine {
 
         let (vetoing, side_effect): (Vec<PreparedHook>, Vec<PreparedHook>) = matching
             .into_iter()
-            .partition(|hook| event.is_pre() && hook.def.blocking);
+            .partition(|hook| event.can_block() && hook.def.blocking);
 
         for hook in &vetoing {
             let (decision, warning) = self.run_and_interpret(hook, event, &cwd, &ctx).await;
@@ -648,7 +665,7 @@ impl HookEngine {
         cwd: &str,
         ctx: &HookContext<'_>,
     ) -> (HookDecision, Option<String>) {
-        let can_veto = event.is_pre() && hook.def.blocking;
+        let can_veto = event.can_block() && hook.def.blocking;
         let input = protocol::HookInput::new(event.wire_name(), &self.session_id, cwd, ctx);
         let timeout = std::time::Duration::from_secs(hook.def.timeout_secs.max(1));
         let plan = ActionPlan::new(
@@ -778,6 +795,15 @@ impl HookEngine {
             })
     }
 
+    /// Whether any loaded hook is for `event`.
+    pub(crate) fn listens_to(&self, event: HookEvent) -> bool {
+        self.hooks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|hook| hook.def.event == event)
+    }
+
     /// Includes hooks awaiting a trust decision. A request can still be
     /// in flight when an operator activates one of these hooks.
     pub(crate) fn has_configured_hooks(&self) -> bool {
@@ -843,6 +869,8 @@ impl HookEngine {
             command: Some("echo test"),
             output_excerpt: Some("test"),
             exit_code: Some(0),
+            prompt: Some("test"),
+            sent_back: Some(0),
             ..Default::default()
         };
         let (decision, warning) = self

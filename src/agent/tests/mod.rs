@@ -218,5 +218,6 @@ mod run_loop;
 mod side_question;
 mod stall_guard;
 mod tool_execution;
+mod turn_hooks;
 mod web_injection;
 mod work_modes;
