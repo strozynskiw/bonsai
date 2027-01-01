@@ -953,9 +953,15 @@ pub(crate) async fn wait_for_sigterm() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub(crate) async fn wait_for_sigterm() {
-    std::future::pending::<()>().await;
+    match crate::util::windows_stop::StopRequests::listen() {
+        Ok(mut requests) => requests.recv().await,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to listen for a closed console");
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 async fn resolve_resume_snapshot(

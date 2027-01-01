@@ -519,8 +519,19 @@ pub(super) fn install_termination_signal_handler(
     spawns: &mut tokio::task::JoinSet<()>,
 ) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
-    #[cfg(not(unix))]
-    let _ = spawns;
+    #[cfg(windows)]
+    match crate::util::windows_stop::StopRequests::listen() {
+        Ok(mut requests) => {
+            let flag = flag.clone();
+            spawns.spawn(async move {
+                requests.recv().await;
+                flag.store(true, Ordering::Relaxed);
+            });
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to listen for a closed console");
+        }
+    }
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

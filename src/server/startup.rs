@@ -106,6 +106,11 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
             signal(SignalKind::terminate())?,
         )
     };
+    #[cfg(windows)]
+    let (mut interrupt, mut terminate) = (
+        tokio::signal::windows::ctrl_c()?,
+        crate::util::windows_stop::StopRequests::listen()?,
+    );
     let epoch = super::auth::random_id()?;
     let artifacts = super::artifacts::Artifacts::new(storage.home_dir())?;
     if let Err(error) = super::auth::clean_expired_startups(&storage, root).await {
@@ -147,13 +152,10 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     let shutdown = handle.clone();
     let shutting_down = pool.clone();
     let signal = tokio::spawn(async move {
-        #[cfg(unix)]
         tokio::select! {
             _ = interrupt.recv() => {},
             _ = terminate.recv() => {},
         }
-        #[cfg(not(unix))]
-        let _ = tokio::signal::ctrl_c().await;
         shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
         shutting_down.shutdown(Duration::from_secs(30)).await
     });

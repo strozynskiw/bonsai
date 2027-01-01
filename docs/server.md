@@ -176,7 +176,7 @@ TTL is 1–86400 seconds (default 3600). Repeat `--scope` and `--session` to nar
 access; omitting scopes grants the four ordinary scopes; omitting sessions makes it workspace-wide.
 The startup token of `bonsai serve`, `bonsai web` and the desktop app stays valid
 while its server runs, including after sleep. Stopping the server with
-Ctrl+C or Unix SIGTERM revokes it and removes its startup file.
+Ctrl+C, Unix SIGTERM or closing the Windows console revokes it and removes its startup file.
 After a crash it expires within an hour. On Unix,
 the next start in that workspace after expiry removes the file if its identity
 still matches. Older startup files lack this ownership record and stay in
