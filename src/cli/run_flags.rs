@@ -14,6 +14,8 @@ use std::time::Duration;
 struct RunFlags<'a> {
     resume: Option<ResumeTarget>,
     print_prompt: Option<PromptSource>,
+    /// `-p` came without a prompt, which may still follow other flags.
+    prompt_may_follow: bool,
     interactive_prompt: Option<String>,
     output_format: Option<OutputFormat>,
     output_schema: Option<String>,
@@ -65,11 +67,13 @@ pub(super) fn parse(args: &[String]) -> anyhow::Result<CliMode> {
                 });
             }
             "-p" | "--print" => {
-                let prompt = match args.next_if(|next| *next == "-" || !next.starts_with('-')) {
+                let next = args.next_if(|next| *next == "-" || !next.starts_with('-'));
+                let prompt = match next {
                     None | Some("-") => PromptSource::Stdin,
                     Some(text) => PromptSource::Inline(text.to_owned()),
                 };
                 set_print_prompt(&mut flags.print_prompt, prompt)?;
+                flags.prompt_may_follow = next.is_none();
             }
             "--screen-reader" | "--reduced-motion" => {
                 let slot = if arg == "--screen-reader" {
@@ -206,6 +210,12 @@ impl<'a> RunFlags<'a> {
             }
             _ if arg.starts_with('-') => {
                 anyhow::bail!("Unknown argument: {arg}. Use --help for supported arguments.")
+            }
+            // `-p --autonomy balanced "the task"`: the flag had no prompt yet.
+            _ if self.prompt_may_follow => {
+                self.prompt_may_follow = false;
+                self.print_prompt = None;
+                set_print_prompt(&mut self.print_prompt, PromptSource::Inline(arg.to_owned()))?;
             }
             _ if self.print_prompt.is_some() => {
                 anyhow::bail!("Unexpected argument: {arg}. Put the whole prompt in quotes.")
@@ -481,6 +491,13 @@ mod tests {
             assert!(hint.contains("To send a prompt, use `bonsai -p"), "{hint}");
         }
         assert!(error(&["-p", "fix", "the", "tests"]).ends_with("Put the whole prompt in quotes."));
+        for args in [
+            &["-p", "--yolo", "fix", "the tests"][..],
+            &["-p", "-", "--yolo", "fix it"][..],
+        ] {
+            assert!(error(args).ends_with("Put the whole prompt in quotes."));
+        }
+        assert!(error(&["-p", "--yolo", " "]).ends_with("requires a non-empty prompt."));
         assert!(error(&["-c", "abc"]).starts_with("Not a session id: abc."));
         assert!(error(&["--nope"]).starts_with("Unknown argument: --nope."));
     }

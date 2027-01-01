@@ -738,6 +738,14 @@ mod tests {
             (&["--print", "-"][..], PromptSource::Stdin),
             (&["--print=-"][..], PromptSource::Inline("-".into())),
             (&["-p", "--continue"][..], PromptSource::Stdin),
+            (
+                &["-p", "--autonomy", "balanced", "fix the tests"][..],
+                PromptSource::Inline("fix the tests".into()),
+            ),
+            (
+                &["--print", "--yolo", "go"][..],
+                PromptSource::Inline("go".into()),
+            ),
         ] {
             let CliMode::Print { config } = parse(args).unwrap() else {
                 panic!("print")
