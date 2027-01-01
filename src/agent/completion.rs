@@ -2056,6 +2056,40 @@ fn push_check_gap(
     }
 }
 
+/// The response without its code blocks and quoted lines, which show text
+/// instead of saying it. A Markdown parser finds them, because an example can
+/// hold fences of its own and can stand in a list.
+fn without_examples(response: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let mut kept = String::with_capacity(response.len());
+    let mut position = 0;
+    for (event, range) in Parser::new(response).into_offset_iter() {
+        let quote = match event {
+            Event::Start(Tag::CodeBlock(_)) => false,
+            Event::Start(Tag::BlockQuote(_)) => true,
+            _ => continue,
+        };
+        if range.start < position {
+            continue;
+        }
+        kept.push_str(&response[position..range.start]);
+        kept.push('\n');
+        if quote {
+            // Markdown lets a quote run on into the next line. The writer
+            // rarely means that, so a line without the mark still counts.
+            let own = |line: &&str| !line.trim_start().starts_with('>');
+            for line in response[range.clone()].lines().filter(own) {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+        position = range.end;
+    }
+    kept.push_str(&response[position..]);
+    kept
+}
+
 // A positive admission of unfinished work is enough to keep a goal from
 // completing. Absence of this signal is not proof that the goal is complete.
 fn reports_unfinished_goal_work(response: &str, objective: &str) -> bool {
@@ -2071,14 +2105,8 @@ fn reports_unfinished_goal_work(response: &str, objective: &str) -> bool {
     ]
     .iter()
     .any(|prefix| directive.starts_with(prefix));
-    let mut in_fence = false;
-    response.lines().any(|line| {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            return false;
-        }
-        if in_fence || trimmed.starts_with('>') || line.contains("\\\"") {
+    without_examples(response).lines().any(|line| {
+        if line.contains("\\\"") {
             return false;
         }
         let mut plain = String::with_capacity(line.len());
@@ -2435,20 +2463,7 @@ fn names_verification_workflow(clause: &str) -> bool {
 /// An explicit success assertion creates an evidence obligation regardless
 /// of the user's wording. Never run commands based on answer text.
 fn claims_passing_tests(response: &str) -> bool {
-    let mut fenced = false;
-    let prose = response
-        .lines()
-        .filter(|line| {
-            let line = line.trim_start();
-            if line.starts_with("```") || line.starts_with("~~~") {
-                fenced = !fenced;
-                return false;
-            }
-            !fenced && !line.starts_with('>')
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    unquoted_prose(&prose)
+    unquoted_prose(&without_examples(response))
         .lines()
         .filter(|line| !line.ends_with('?'))
         .map(normalized_words)
@@ -3244,6 +3259,47 @@ mod tests {
         ] {
             assert!(!claims_passing_tests(text), "{text}");
         }
+    }
+
+    /// Examples that hold fences themselves must neither leak a claim nor
+    /// swallow the real one after them.
+    #[test]
+    fn nested_markdown_examples_do_not_confuse_response_checks() {
+        for example in [
+            "````markdown\n```text\n{}\n```\n{}\n````",
+            "~~~~\n~~~\n{}\n~~~\n~~~~",
+            "~~~markdown\n```\n{}\n~~~",
+            "```markdown\n~~~\n{}\n```",
+            "- Example:\n\n  ```text\n  {}\n  ```",
+            "1. ```\n   {}\n   ```",
+            "- > {}",
+            "> ```\n> {}\n> ```",
+            "```text\n``` not a closing fence\n{}\n```",
+        ] {
+            let claim = example.replace("{}", "All tests passed.");
+            assert!(!claims_passing_tests(&claim), "{claim}");
+            for after in ["All tests passed.", "Done.\n\n- All tests passed."] {
+                let real = format!("{claim}\n\n{after}");
+                assert!(claims_passing_tests(&real), "{real}");
+            }
+
+            let open = example.replace("{}", "Two tasks remain unfinished.");
+            assert!(
+                !reports_unfinished_goal_work(&open, "Fix the parser"),
+                "{open}"
+            );
+            let real = format!("{open}\n\nTwo tasks remain unfinished.");
+            assert!(
+                reports_unfinished_goal_work(&real, "Fix the parser"),
+                "{real}"
+            );
+        }
+        assert!(claims_passing_tests(
+            "> They asked for it.\nAll tests passed."
+        ));
+        assert!(claims_passing_tests(
+            "1. Fixed it.\n\n    All tests passed."
+        ));
     }
 
     #[test]
