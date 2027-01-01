@@ -7,7 +7,7 @@
 # comes with Git for Windows.
 #
 # Environment:
-#   BONSAI_VERSION      Tag to install (e.g. v0.13.0). Default: newest release.
+#   BONSAI_VERSION      Tag to install (e.g. v0.13.1). Default: newest release.
 #   BONSAI_INSTALL_DIR  Install directory. Default: $HOME/.local/bin
 #   BONSAI_NO_MODIFY_PATH=1
 #                       Never touch shell profiles. When the install directory
