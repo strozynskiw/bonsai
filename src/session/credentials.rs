@@ -952,6 +952,36 @@ mod tests {
         assert!(result.is_ok(), "keyring read held runtime shutdown");
     }
 
+    /// CI runs this with a Secret Service on Linux and on Windows. It uses the
+    /// real store of whoever runs it, so a normal test run leaves it out.
+    #[tokio::test]
+    #[ignore = "writes to the credential store of this account"]
+    async fn native_store_keeps_replaces_and_deletes_a_secret() {
+        let store = CredentialStore {
+            keyring: Arc::new(NativeCredentialBackend),
+            ..CredentialStore::memory()
+        };
+        let source = CredentialSource::Keyring;
+        let account = format!("bonsai-test-{}", std::process::id());
+
+        assert_eq!(store.get(&source, &account).await.unwrap(), None);
+        // The second one has the length of a long API key.
+        for secret in ["synthetic-first".to_string(), "synthetic-é".repeat(20)] {
+            store.set(&source, &account, &secret).await.unwrap();
+            let saved = store.get(&source, &account).await.unwrap();
+            assert_eq!(saved.as_deref(), Some(secret.as_str()));
+        }
+        assert_eq!(
+            store.delete(&source, &account).await.unwrap(),
+            CredentialDeleteOutcome::Deleted
+        );
+        assert_eq!(store.get(&source, &account).await.unwrap(), None);
+        assert_eq!(
+            store.delete(&source, &account).await.unwrap(),
+            CredentialDeleteOutcome::NotFound
+        );
+    }
+
     #[tokio::test]
     async fn isolated_verifier_disables_all_native_credential_operations() {
         crate::util::test_env::with_var_async("BONSAI_DISABLE_KEYRING", Some("1"), async {

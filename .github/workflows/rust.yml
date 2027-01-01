@@ -51,6 +51,13 @@ jobs:
         # Fail instead of skip when the Landlock break-out tests cannot run.
         BONSAI_REQUIRE_LANDLOCK: "1"
       run: cargo test --locked
+    - name: Save a key in a real Secret Service
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring
+        dbus-run-session -- bash -euo pipefail -c '
+          gnome-keyring-daemon --unlock --components=secrets --daemonize <<< synthetic
+          cargo test --locked --bin bonsai native_store_keeps -- --ignored'
     - name: Qualify interrupted cross-file recovery offline
       run: python3 -B eval/interrupted.py --binary target/debug/bonsai
     - name: Verify the isolated web launcher

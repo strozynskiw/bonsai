@@ -43,6 +43,12 @@ jobs:
         CARGO_INCREMENTAL: "0"
         RUST_MIN_STACK: "16777216"
       run: cargo test --locked --profile quick --no-fail-fast
+    - name: Save a key in Windows Credential Manager
+      if: ${{ !cancelled() }}
+      env:
+        CARGO_INCREMENTAL: "0"
+        RUST_MIN_STACK: "16777216"
+      run: cargo test --locked --profile quick --bin bonsai native_store_keeps -- --ignored
     # Integration tests build the program itself, which is what gets installed.
     - name: Install and upgrade the program
       if: ${{ !cancelled() }}
