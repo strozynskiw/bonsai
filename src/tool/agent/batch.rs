@@ -42,6 +42,11 @@ use crate::tool::schema::{array_property, object};
 use crate::tool::{StartedBy, ToolOutput, ToolRegistry, ToolWorkspaceEffect};
 use crate::verification::FinalResult;
 
+mod outcome;
+mod schedule;
+
+use schedule::{Batch, BatchCall};
+
 pub(super) const MAX_TASKS: usize = 16;
 /// As long as the id of a plan's task.
 const MAX_ID_CHARS: usize = 64;
@@ -1007,410 +1012,45 @@ async fn run_tasks(
     // Stopping every subagent must also stop the tasks that have not started.
     let cancellation = cancellation.child_token();
     let _group = runner.track_group(cancellation.clone());
-    let labels: Vec<(String, String)> = tasks
-        .iter()
-        .map(|task| (task.id.clone(), task.spec.label.clone()))
-        .collect();
-    let count = tasks.len();
-    let after: Vec<Vec<usize>> = tasks.iter().map(|task| task.after.clone()).collect();
-    let order = launch_order(&after, budget);
-    let mut work: Vec<Option<TaskWork>> = std::iter::repeat_with(|| None).take(count).collect();
-    let mut folders: Vec<Option<PathBuf>> = vec![None; count];
-    let mut passed: Vec<Vec<PassedCheck>> = vec![Vec::new(); count];
-    // What it takes to send a result back to the agent that wrote it.
-    let mut again: Vec<Option<(SubagentRunSpec, Option<Vec<String>>)>> = vec![None; count];
-    let limits: Vec<TaskLimits> = tasks.iter().map(|task| task.limits).collect();
-    let homes: Vec<Option<PathBuf>> = tasks.iter().map(|task| task.folder.clone()).collect();
-    let mut waiting: Vec<Option<PlannedTask>> = tasks.into_iter().map(Some).collect();
-    let mut outcomes: Vec<Option<Outcome>> = vec![None; count];
-    let mut spent: Vec<UsageTotals> = Vec::with_capacity(count);
-    let mut usage_turns = Vec::new();
-    let mut evidence = Vec::new();
-    let mut allowance = Allowance(budget);
+    let call = BatchCall {
+        runner,
+        sites: &sites,
+        results,
+        cancellation: &cancellation,
+        observer: observer.as_ref(),
+    };
     let mut combiner = sites
         .get(&None)
         .filter(|_| results == Results::Combined)
         .map(|grounds| Combiner::new(runner, grounds, &cancellation, observer.as_ref()));
+    let mut batch = Batch::new(call, tasks, budget);
     let mut unfit = None;
-    // Tasks that build on results in conflict. They start once those are
-    // combined.
-    let mut held = vec![false; count];
-    let mut begins: Vec<Option<StartingPoint>> = vec![None; count];
     loop {
-        let mut running = FuturesUnordered::new();
-        loop {
-            drop_unreachable(&mut waiting, &mut outcomes, &labels, &cancellation);
-            while running.len() < allowance.width()
-                && let Some((index, task)) = next_ready(&mut waiting, &held, &outcomes, &order)
-            {
-                let grounds = sites
-                    .get(&task.folder)
-                    .filter(|_| task.in_checkout)
-                    .cloned();
-                let start = match (&grounds, begins[index].take()) {
-                    (Some(grounds), None) => {
-                        let results: Vec<&StartingPoint> = task
-                            .after
-                            .iter()
-                            .filter(|&&after| homes[after] == task.folder)
-                            .filter_map(|&after| Some(&work[after].as_ref()?.settled.result))
-                            .collect();
-                        match grounds.base.start_from(&results).await {
-                            Ok(Ok(start)) => Some(start),
-                            Ok(Err(_)) if combiner.is_some() => {
-                                held[index] = true;
-                                waiting[index] = Some(task);
-                                continue;
-                            }
-                            Ok(Err(files)) => {
-                                outcomes[index] = Some(Outcome::Skipped(format!(
-                                    "Not started: the results it builds on conflict in {}.",
-                                    named(files.iter().map(String::as_str))
-                                )));
-                                drop_unreachable(
-                                    &mut waiting,
-                                    &mut outcomes,
-                                    &labels,
-                                    &cancellation,
-                                );
-                                continue;
-                            }
-                            Err(error) => {
-                                outcomes[index] =
-                                    Some(Outcome::Failed(format!("Not started: {error:#}.")));
-                                drop_unreachable(
-                                    &mut waiting,
-                                    &mut outcomes,
-                                    &labels,
-                                    &cancellation,
-                                );
-                                continue;
-                            }
-                        }
-                    }
-                    (_, start) => start,
-                };
-                let unclaimed = waiting.iter().flatten().count() + 1;
-                let share = allowance.claim(unclaimed, &task.limits);
-                let mut spec = task.spec;
-                let mut findings = findings(&task.after, &labels, &outcomes);
-                for &after in &task.after {
-                    // The worktree of a task in another repository is gone, and
-                    // this one does not hold its files.
-                    if homes[after] != task.folder
-                        && let (Some(site), Some(worktree)) =
-                            (sites.get(&homes[after]), &folders[after])
-                    {
-                        findings = relocated(&findings, &[worktree], &site.root);
-                    }
-                }
-                spec.task.push_str(&findings);
-                if results == Results::Combined {
-                    again[index] = Some((spec.clone(), task.paths.clone()));
-                }
-                let (stop, observer) = (cancellation.clone(), observer.clone());
-                let placed = grounds.zip(start).map(|(grounds, start)| {
-                    let task = PlacedTask {
-                        results,
-                        placement: Placement {
-                            task: task.id,
-                            agent: spec.label.clone(),
-                            paths: task.paths,
-                            leftover: Leftover::Keep,
-                        },
-                        start,
-                        folders: task
-                            .after
-                            .iter()
-                            .filter(|&&after| homes[after] == homes[index])
-                            .filter_map(|&after| folders[after].clone())
-                            .collect(),
-                    };
-                    (grounds, task)
-                });
-                running.push(async move {
-                    let (end, folder) = match placed {
-                        Some((grounds, task)) => {
-                            let run =
-                                run_in_checkout(runner, grounds, task, spec, stop, share, observer);
-                            run.boxed().await
-                        }
-                        None => {
-                            let run = run_in_project(runner, spec, stop, share, observer);
-                            (run.boxed().await, None)
-                        }
-                    };
-                    (index, share, end, folder)
-                });
-            }
-            let Some((index, share, end, folder)) = running.next().await else {
-                break;
-            };
-            allowance.settle(share, &end.turns);
-            outcomes[index] = Some(end.outcome);
-            spent.push(end.usage);
-            usage_turns.extend(end.turns);
-            evidence.extend(end.evidence);
-            work[index] = end.work;
-            folders[index] = folder;
-            passed[index] = end.passed;
-        }
-        drop(running);
+        batch.run_ready(combiner.is_some()).await;
         let Some(combiner) = combiner.as_mut().filter(|_| !cancellation.is_cancelled()) else {
             break;
         };
-        let mut parts = Vec::new();
-        for index in in_order(&after) {
-            let (Some(Outcome::Succeeded(answer)), Some(work), Some(folder)) =
-                (&outcomes[index], &work[index], &folders[index])
-            else {
-                continue;
-            };
-            let Some(recovery) = work.settled.id.clone() else {
-                continue;
-            };
-            // Taken by the round that combined it before.
-            let Some((spec, paths)) = again[index].take() else {
-                continue;
-            };
-            parts.push(Part {
-                id: labels[index].0.clone(),
-                spec,
-                limits: limits[index],
-                paths,
-                answer: answer.clone(),
-                result: work.settled.result.clone(),
-                recovery,
-                checks: std::mem::take(&mut passed[index]),
-                folder: folder.clone(),
-                builds_on: ancestors(&after, index)
-                    .into_iter()
-                    .map(|index| labels[index].0.clone())
-                    .collect(),
-                left_behind: work.settled.left_behind.clone(),
-            });
-        }
-        if !parts.is_empty() {
-            let later = waiting.iter().flatten().count();
-            let added = combiner.add(parts, &mut allowance, later).boxed().await;
+        if let Some(added) = batch.combine_finished(combiner).await {
             unfit = added.err();
         }
-        let mut released = false;
-        for index in 0..count {
-            if waiting[index].is_none() {
-                continue;
-            }
-            let missing = ancestors(&after, index)
-                .into_iter()
-                .map(|before| &labels[before].0)
-                .find(|id| combiner.is_left_out(id));
-            let reason = match missing {
-                Some(id) => format!("the result of '{id}' does not fit the others"),
-                None if !std::mem::take(&mut held[index]) => continue,
-                None => match combiner.starting_point() {
-                    Some(start) => {
-                        begins[index] = Some(start);
-                        released = true;
-                        continue;
-                    }
-                    None => "the results it builds on could not be combined".to_owned(),
-                },
-            };
-            waiting[index] = None;
-            outcomes[index] = Some(Outcome::Skipped(format!("Not started: {reason}.")));
-        }
-        if !released {
+        if !batch.release_held(combiner) {
             break;
         }
     }
-    drop_unreachable(&mut waiting, &mut outcomes, &labels, &cancellation);
+    batch.drop_unreachable();
     let mut combined = None;
     if let Some(combiner) = &mut combiner {
         if unfit.is_none() && !cancellation.is_cancelled() {
-            // A successful task with no edits has no recovery point and
-            // hence no Part. Its checks still apply to the final checkout
-            // if the results it was inspecting made it into the assembly.
-            for (index, checks) in passed.iter().enumerate() {
-                if !checks.is_empty()
-                    && matches!(outcomes[index], Some(Outcome::Succeeded(_)))
-                    && work[index].as_ref().is_some_and(|w| w.settled.id.is_none())
-                    && let Some(folder) = &folders[index]
-                    && ancestors(&after, index)
-                        .into_iter()
-                        .all(|before| !combiner.is_left_out(&labels[before].0))
-                {
-                    combiner.include_checks(folder, checks);
-                }
-            }
+            batch.include_checks_without_edits(combiner);
             match combiner.finish().boxed().await {
                 Ok(made) => combined = made,
                 Err(error) => unfit = Some(error),
             }
         }
-        spent.append(&mut combiner.spent);
-        usage_turns.append(&mut combiner.turns);
+        batch.spent.append(&mut combiner.spent);
+        batch.turns.append(&mut combiner.turns);
     }
-    let (heading, tasks, mut status) = report(&labels, &outcomes, &work);
-    // Task success does not imply the combined checkout passed.
-    let batch_warning = combined.as_ref().and_then(|result| result.warning);
-    let task_checks = if results != Results::Separate && batch_warning.is_none() {
-        task_check_notes(&outcomes, &work)
-    } else {
-        Vec::new()
-    };
-    let mut text = match batch_warning {
-        Some(warning) => warning.summary().to_owned(),
-        // All workers can finish even when only a subset fits together.
-        None if status.is_success() && combined.as_ref().is_some_and(|result| !result.complete) => {
-            "Only some changes were combined.".to_owned()
-        }
-        None if status.is_success() && !task_checks.is_empty() => {
-            format!("{} finished.", counted(labels.len(), "task"))
-        }
-        None => heading,
-    };
-    if results != Results::Separate {
-        if !task_checks.is_empty() {
-            let _ = write!(text, " Task checks · {}.", task_checks.join(", "));
-        }
-        text.push_str(&not_done(&labels, &outcomes));
-    }
-    if results == Results::AcrossRepositories
-        || (results == Results::Separate
-            && sites
-                .values()
-                .any(|site| !site.base.packages.tasks.is_empty()))
-    {
-        text.push_str("\n\nReview each change separately. Nothing has been applied.");
-        for index in in_order(&after) {
-            if let Some(id) = work[index].as_ref().and_then(|w| w.settled.id.as_ref()) {
-                let name = sites[&homes[index]].name(runner);
-                let _ = write!(
-                    text,
-                    "\n- {} in {name} · `bonsai recovery inspect {id}`",
-                    labels[index].0
-                );
-                if let Some(scope) = sites[&homes[index]]
-                    .base
-                    .packages
-                    .tasks
-                    .get(&labels[index].0)
-                {
-                    let _ = write!(
-                        text,
-                        " · Package checks pending for {}. No full workspace tests ran here.",
-                        scope.tests.join(", ")
-                    );
-                }
-            }
-        }
-    }
-    if results == Results::Combined
-        && combined.is_none()
-        && let Some(scope) = sites
-            .get(&None)
-            .and_then(|site| site.base.packages.combined.as_ref())
-    {
-        let _ = write!(
-            text,
-            " Combined package tests were not run for {}.",
-            scope.tests.join(", ")
-        );
-    }
-    let mut completed_plan_tasks = Vec::new();
-    if let Some(combined) = combined {
-        completed_plan_tasks = combined.accepted;
-        let _ = write!(text, "\n\n{}", combined.text);
-        if !combined.complete {
-            status = ToolExecutionStatus::Failed;
-        }
-        text.push_str(&tasks);
-    } else {
-        if let Some(error) = &unfit {
-            let _ = write!(text, "\n\nThe results could not be combined: {error:#}.");
-            status = ToolExecutionStatus::Failed;
-        }
-        text.push_str(&tasks);
-        for (home, grounds) in sites.iter().filter(|_| !cancellation.is_cancelled()) {
-            let here = in_order(&after)
-                .into_iter()
-                .filter(|&index| homes[index] == *home)
-                .collect();
-            let name = grounds.name(runner);
-            text.push_str(&outlook(&grounds.base, &name, here, &labels, &outcomes, &work).await);
-        }
-    }
-    // A task that needed no edits leaves no recovery point. It still
-    // finished if the work it relied on made it into the combined result.
-    // In dependency order, that also covers chains of clean worktrees.
-    if results == Results::Combined && unfit.is_none() && !cancellation.is_cancelled() {
-        for index in in_order(&after) {
-            if matches!(outcomes[index], Some(Outcome::Succeeded(_)))
-                && work[index].as_ref().is_some_and(|w| w.settled.id.is_none())
-                && after[index]
-                    .iter()
-                    .all(|&before| completed_plan_tasks.contains(&labels[before].0))
-            {
-                completed_plan_tasks.push(labels[index].0.clone());
-            }
-        }
-    }
-    let finished = |(outcome, work): (&Option<Outcome>, &Option<TaskWork>)| {
-        matches!(outcome, Some(Outcome::Succeeded(_)))
-            && work.as_ref().is_some_and(|work| work.settled.id.is_some())
-    };
-    let workspace_effect = if outcomes.iter().zip(&work).any(finished) {
-        ToolWorkspaceEffect::AwaitsMerge
-    } else {
-        ToolWorkspaceEffect::NoMutation
-    };
-    BatchReport {
-        text,
-        status,
-        usage: crate::agent::combined_usage(spent),
-        usage_turns,
-        evidence,
-        completed_plan_tasks,
-        batch_warning,
-        workspace_effect,
-    }
-}
-
-/// Settle the waiting tasks that can no longer start: all of them once the
-/// batch is stopped, otherwise those behind a task that did not succeed.
-fn drop_unreachable(
-    waiting: &mut [Option<PlannedTask>],
-    outcomes: &mut [Option<Outcome>],
-    labels: &[(String, String)],
-    cancellation: &CancellationToken,
-) {
-    let stopped = cancellation.is_cancelled();
-    // Skipping one task can cut off another that was declared before it.
-    loop {
-        let mut changed = false;
-        for index in 0..waiting.len() {
-            let Some(task) = &waiting[index] else {
-                continue;
-            };
-            let blocker = task.after.iter().find_map(|&after| match &outcomes[after] {
-                Some(Outcome::Succeeded(_)) | None => None,
-                Some(outcome) => Some((&labels[after].0, outcome.label())),
-            });
-            let outcome = if stopped {
-                Outcome::Cancelled("Stopped before it started.".to_owned())
-            } else if let Some((id, label)) = blocker {
-                Outcome::Skipped(format!("Not started: '{id}' {}.", did(label)))
-            } else {
-                continue;
-            };
-            outcomes[index] = Some(outcome);
-            waiting[index] = None;
-            changed = true;
-        }
-        if !changed {
-            return;
-        }
-    }
+    batch.into_report(combined, unfit).await
 }
 
 fn did(label: &str) -> String {
@@ -1418,45 +1058,6 @@ fn did(label: &str) -> String {
         "failed" => label.to_owned(),
         _ => format!("was {label}"),
     }
-}
-
-/// Start long dependency chains early so independent tasks can fill the
-/// other slots. Keep declaration order for ties and for budgets whose
-/// rounding or unused shares depend on which tasks start first.
-fn launch_order(after: &[Vec<usize>], budget: ChildBudget) -> Vec<usize> {
-    let mut order: Vec<_> = (0..after.len()).collect();
-    if !(2..after.len()).contains(&Allowance(budget).width())
-        || budget.billed_tokens.is_some()
-        || budget.cost_micros.is_some()
-    {
-        return order;
-    }
-    let mut depth = vec![0usize; after.len()];
-    for task in in_order(after).into_iter().rev() {
-        for &before in &after[task] {
-            depth[before] = depth[before].max(depth[task] + 1);
-        }
-    }
-    order.sort_by_key(|&task| std::cmp::Reverse(depth[task]));
-    order
-}
-
-/// The first ready task in launch order, except those held back by conflicts.
-fn next_ready(
-    waiting: &mut [Option<PlannedTask>],
-    held: &[bool],
-    outcomes: &[Option<Outcome>],
-    order: &[usize],
-) -> Option<(usize, PlannedTask)> {
-    let index = order.iter().copied().find(|&index| {
-        !held[index]
-            && waiting[index].as_ref().is_some_and(|task| {
-                task.after
-                    .iter()
-                    .all(|&after| matches!(outcomes[after], Some(Outcome::Succeeded(_))))
-            })
-    })?;
-    waiting[index].take().map(|task| (index, task))
 }
 
 /// The answers a task builds on, framed as data. They come from a model that
