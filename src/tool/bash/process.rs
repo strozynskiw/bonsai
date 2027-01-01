@@ -343,7 +343,10 @@ impl BashTool {
         // Backstop: SIGKILL the shell PID if this future is dropped. The timeout
         // path below kills the whole process group so the shell's children die
         // too — `kill_on_drop` only reaches the shell itself.
+        // An editor talks to `bonsai acp` over stdin. A command must not read
+        // from it, and on Windows Bash cannot even start while we do.
         cmd.kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         // Run the shell in its own process group so a timeout can take its forked
