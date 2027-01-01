@@ -1763,4 +1763,92 @@ pub(crate) mod tests {
             );
         }
     }
+
+    /// Prompt caches hold the tool array as it was sent, so a tool that moves
+    /// costs every running chat its cache.
+    #[tokio::test]
+    async fn every_registry_offers_its_tools_in_a_fixed_order() {
+        let db = crate::storage::test_utils::TestStorage::new().await;
+        let home_dir = tempfile::TempDir::new().unwrap();
+        let memory = Arc::new(crate::memory::MemoryService::load(
+            home_dir.path(),
+            db.project_path(),
+            db.storage.clone(),
+            0,
+        ));
+        let deps = fixture(&db);
+        let mcp_tools = crate::mcp::test_support::register_fake_server(
+            crate::config::DeclaredCapabilities::default(),
+            Vec::new(),
+            crate::mcp::test_support::gate_with(
+                PermissionManager::memory_only(),
+                deps.interaction.clone(),
+            ),
+            deps.extensions.clone(),
+        )
+        .await;
+        let peer_bus = Arc::new(crate::peer::PeerBus::new(
+            db.storage.clone(),
+            deps.session_title.active_session_id.clone(),
+            db.project_path().to_path_buf(),
+        ));
+        let factory: crate::tool::SubagentProviderFactory = Arc::new(
+            |_agent: String, _chain: crate::subagent::SubagentModelChain| {
+                Box::pin(async {
+                    unreachable!("provider factory must not run during registration")
+                })
+            },
+        );
+        let (coding, planning, smol, runner) = build_tool_registries(ToolRegistryDeps {
+            memory: Some(memory),
+            peer_bus: Some(peer_bus),
+            episode_store: Some(crate::episode::SharedEpisodeStore::default()),
+            subagent_provider_factory: Some(factory),
+            mcp_tools,
+            ..deps
+        });
+        let runner = runner.expect("subagent factory must build a runner");
+        // Only offered where a search service is configured.
+        let names = |registry: &ToolRegistry| {
+            registry
+                .names()
+                .filter(|name| name != "websearch")
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        let mut planning_tools =
+            "project_info read glob grep symbol_search git read_region read_symbol \
+             bash question skill agent plan_replace_draft plan_patch_section \
+             plan_tasks plan_findings read_docs webfetch memory_write \
+             mcp__fake__do_write mcp__fake__echo mcp__fake__read_note recall"
+                .to_owned();
+        if cfg!(not(unix)) {
+            planning_tools = planning_tools.replace(" read_docs", "");
+        }
+        assert_eq!(
+            names(&coding),
+            "read glob grep write edit bash terminal skill agent todowrite \
+             set_session_title tasks peers question memory_write webfetch \
+             start_new_plan mcp__fake__do_write mcp__fake__echo mcp__fake__read_note \
+             recall"
+        );
+        assert_eq!(names(&planning), planning_tools);
+        assert_eq!(
+            names(&smol),
+            "read write edit bash terminal todowrite set_session_title \
+             mcp__fake__do_write mcp__fake__echo mcp__fake__read_note"
+        );
+        assert_eq!(
+            names(runner.read_only_registry()),
+            "project_info read glob grep symbol_search git read_region read_symbol \
+             skill question"
+        );
+        assert_eq!(
+            names(runner.full_registry()),
+            "project_info read glob grep symbol_search git read_region read_symbol \
+             write apply_patch edit bash terminal skill question webfetch \
+             mcp__fake__do_write mcp__fake__echo mcp__fake__read_note"
+        );
+    }
 }
