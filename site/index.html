@@ -6,7 +6,7 @@
     <title>Bonsai — A coding agent for your repo</title>
     <meta
       name="description"
-      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux."
+      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux, or try the Windows CLI preview."
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="canonical" href="https://bonsaicode.ai/" />
@@ -14,7 +14,7 @@
     <meta property="og:title" content="Bonsai — A coding agent for your repo" />
     <meta
       property="og:description"
-      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux."
+      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux, or try the Windows CLI preview."
     />
     <meta property="og:url" content="https://bonsaicode.ai/" />
     <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" type="image/svg+xml" />
@@ -1881,6 +1881,24 @@
                 <li>Linux · x86_64 (glibc)</li>
                 <li>Linux · arm64 (glibc)</li>
               </ul>
+              <details>
+                <summary>Windows preview</summary>
+                <p>
+                  There is no sandbox on Windows yet, so nothing limits a command after you approve it. Install
+                  <a href="https://gitforwindows.org">Git for Windows</a> first, then run this in PowerShell.
+                </p>
+                <div class="install-option">
+                  <code>irm https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.ps1 | iex</code>
+                  <button
+                    class="copy"
+                    type="button"
+                    aria-label="Copy Windows installer command"
+                    data-copy="irm https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.ps1 | iex"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </details>
               <details>
                 <summary>Homebrew and Cargo</summary>
                 <strong>Homebrew · macOS and Linux</strong>

@@ -6,7 +6,7 @@
     <title>Bonsai — A coding agent for your repo</title>
     <meta
       name="description"
-      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux."
+      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux, or try the Windows CLI preview."
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="canonical" href="https://bonsaicode.ai/" />
@@ -14,7 +14,7 @@
     <meta property="og:title" content="Bonsai — A coding agent for your repo" />
     <meta
       property="og:description"
-      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux."
+      content="Run coding agents in separate Git worktrees, switch models and review changes locally. Install Bonsai Desktop or the CLI on macOS and Linux, or try the Windows CLI preview."
     />
     <meta property="og:url" content="https://bonsaicode.ai/" />
     <link rel="icon" href="bonsai.svg" type="image/svg+xml" />
@@ -431,6 +431,24 @@
                 <li>Linux · x86_64 (glibc)</li>
                 <li>Linux · arm64 (glibc)</li>
               </ul>
+              <details>
+                <summary>Windows preview</summary>
+                <p>
+                  There is no sandbox on Windows yet, so nothing limits a command after you approve it. Install
+                  <a href="https://gitforwindows.org">Git for Windows</a> first, then run this in PowerShell.
+                </p>
+                <div class="install-option">
+                  <code>irm https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.ps1 | iex</code>
+                  <button
+                    class="copy"
+                    type="button"
+                    aria-label="Copy Windows installer command"
+                    data-copy="irm https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.ps1 | iex"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </details>
               <details>
                 <summary>Homebrew and Cargo</summary>
                 <strong>Homebrew · macOS and Linux</strong>
