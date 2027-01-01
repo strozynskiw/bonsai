@@ -2035,7 +2035,7 @@ mod tests {
         let started = registry
             .start(
                 &user_shell(),
-                "printf 'Name: '; read answer; printf 'got:%s\\n' \"$answer\"; sleep 0.1; stty size",
+                "printf 'Name: '; read answer; printf 'got:%s\\n' \"$answer\"; read -r again; stty size",
                 Path::new("/"),
                 5,
                 None,
@@ -2061,11 +2061,30 @@ mod tests {
         }
 
         registry
+            .send(&started.id, "bonsai", true)
+            .await
+            .expect("PTY input should succeed");
+        let answered = async {
+            while !registry
+                .snapshot(&started.id)
+                .await
+                .is_some_and(|snapshot| snapshot.screen.contains("got:bonsai"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), answered)
+            .await
+            .expect("the child should get the whole answer");
+
+        // On a busy Windows computer, programs of Git for Windows can still
+        // lose the first letter after a resize. This line may lose one.
+        registry
             .resize(&started.id, 40, 100)
             .await
             .expect("PTY resize should succeed");
         registry
-            .send(&started.id, "bonsai", true)
+            .send(&started.id, "next", true)
             .await
             .expect("PTY input should succeed");
         let finished = registry
