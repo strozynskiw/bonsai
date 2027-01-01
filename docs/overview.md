@@ -1,6 +1,7 @@
 # Overview
 
-Bonsai is a local coding agent for macOS and Linux. It can inspect a
+Bonsai is a local coding agent for macOS and Linux, with a
+[preview for Windows](getting-started.md#windows-preview). It can inspect a
 project, plan a change, edit files, run tests and help you review the result.
 
 - [Bonsai Desktop](desktop.md#install) starts the agent when you open a
