@@ -8102,6 +8102,64 @@ async fn sessions_command_opens_project_picker_empty_state() {
 }
 
 #[tokio::test]
+async fn rename_saves_the_title_or_leaves_the_current_one_to_edit() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
+        .await
+        .unwrap();
+    let mut id = storage
+        .start_session(
+            temp_dir.path(),
+            "codex",
+            "test-model",
+            crate::provider::ReasoningSelection::default(),
+        )
+        .await
+        .unwrap();
+    let session = id;
+    let mut signatures = PersistedSnapshotSignatures::default();
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut id,
+        signatures: &mut signatures,
+    };
+    let mut app = app();
+    let deps = || PersistenceCommandDeps {
+        storage: &storage,
+        agent: test_agent(Box::new(CompleteProvider)),
+        memory: None,
+        session_store: Arc::new(Mutex::new(SessionStore::default())),
+        registry: Arc::new(ProviderRegistry::default_registry()),
+        model_catalog: test_model_catalog(),
+        todo_store: Arc::new(Mutex::new(crate::todo::TodoStore::new())),
+        plan_store: Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
+        project_root: temp_dir.path(),
+        active_session_id: Arc::new(Mutex::new(Some(session))),
+    };
+
+    let rename = PersistenceCommand::Rename("  Fix  the parser ");
+    apply_persistence_command(rename, &mut app, deps(), &mut state)
+        .await
+        .unwrap();
+    assert_eq!(app.session.summary, "Fix the parser");
+    let saved = storage.session_summary(session).await.unwrap().unwrap();
+    assert_eq!(saved.summary, "Fix the parser");
+
+    app.composer.set_text(String::new());
+    apply_persistence_command(PersistenceCommand::Rename(""), &mut app, deps(), &mut state)
+        .await
+        .unwrap();
+    assert_eq!(app.composer.text, "/rename Fix the parser ");
+
+    let wrong = PersistenceCommand::Rename("bad \u{1b}[31m");
+    assert!(
+        apply_persistence_command(wrong, &mut app, deps(), &mut state)
+            .await
+            .is_err()
+    );
+    assert_eq!(app.session.summary, "Fix the parser");
+}
+
+#[tokio::test]
 async fn save_and_plans_commands_persist_and_open_project_picker() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))

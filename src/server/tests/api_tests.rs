@@ -3393,6 +3393,65 @@ async fn a_chat_has_its_own_work_mode_and_says_which() {
 }
 
 #[tokio::test]
+async fn a_renamed_chat_keeps_its_title_and_place() {
+    let h = HttpFixture::new().await;
+    let storage = &h.f.db.storage;
+    let id = h.f.id.as_i64();
+    let path = format!("/sessions/{id}/title");
+    let before = storage.session_summary(h.f.id).await.unwrap().unwrap();
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../docs/server-contract.json")).unwrap();
+    for _ in 0..2 {
+        let renamed = h
+            .post(&path, contract["requests"]["title"].clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(renamed.status(), StatusCode::OK);
+        let renamed: Value = renamed.json().await.unwrap();
+        assert_eq!(renamed, json!({"session_id":id,"title":"Parser fix"}));
+    }
+    // A loaded chat can be renamed too.
+    h.resume().await;
+    let renamed: Value = h
+        .post(
+            &path,
+            json!({"request_id":"t-2","title":"  Parser\n fix 2 "}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["title"], "Parser fix 2");
+    let after = storage.session_summary(h.f.id).await.unwrap().unwrap();
+    assert_eq!(after.summary, "Parser fix 2");
+    assert!(after.updated_at_ms >= before.updated_at_ms);
+    assert!(!storage.set_session_summary(h.f.id, "Agent").await.unwrap());
+
+    for wrong in ["", "  ", "\u{1b}[2J"] {
+        let refused = h
+            .post(&path, json!({"request_id":"t-3","title":wrong}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{wrong:?}");
+    }
+    let reader = h.token(&["read"], vec![id], 3600).await;
+    let denied = h
+        .client
+        .post(format!("{}{path}", h.url))
+        .bearer_auth(reader)
+        .json(&json!({"request_id":"t-4","title":"No"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
     let h = HttpFixture::new().await;
     let mode = format!("/sessions/{}/mode", h.f.id);

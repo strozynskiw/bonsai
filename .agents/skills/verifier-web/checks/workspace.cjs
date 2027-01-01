@@ -286,7 +286,7 @@ async function checkSupervision(page) {
   assert.equal(await page.evaluate(() => document.activeElement.dataset.format), 'json');
   await key('ArrowDown');
   await key('ArrowDown');
-  assert.equal(await page.evaluate(() => document.activeElement.id), 'fork-open');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'rename-open');
   const bounds = await menu.boundingBox();
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320, 'Session actions fit on a narrow phone');
   await key('Escape');

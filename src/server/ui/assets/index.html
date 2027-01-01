@@ -15,9 +15,11 @@
     <a class="brand" href="/" aria-label="bonsai · Mission control" title="Mission control"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21v-8C12 8 9 5 3 5c0 6 3 8 9 8Zm0 3c0-5 3-8 9-8 0 5-3 8-9 8Z"/></svg><span>bonsai</span></a>
     <button class="panel-open" id="sessions-open" type="button" aria-label="Show sessions" title="Sessions" aria-controls="side-drawer" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16"/></svg></button>
     <h1 id="session-title"></h1>
+    <input id="session-rename" type="text" maxlength="80" aria-label="Chat title" autocomplete="off" spellcheck="false" hidden>
     <div class="chat-menu" id="chat-menu" hidden>
       <button class="panel-open" id="chat-menu-open" type="button" aria-label="Chat options" title="Chat options" aria-controls="chat-menu-list" aria-expanded="false">⋯</button>
       <div class="menu" id="chat-menu-list" role="group" aria-label="Chat options" hidden>
+        <button id="rename-open" type="button">Rename…</button>
         <button id="fork-open" type="button" aria-haspopup="dialog">Fork…</button>
         <button id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
         <button id="fork-parent" type="button" hidden></button>

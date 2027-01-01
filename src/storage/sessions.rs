@@ -575,13 +575,18 @@ impl Storage {
         Ok(updated.rows_affected())
     }
 
-    pub async fn set_session_summary(&self, session_id: SessionId, summary: &str) -> Result<()> {
+    /// Sets the title on the agent's behalf. Returns `false` when the user named
+    /// the session, whose title then stays.
+    ///
+    /// # Errors
+    /// Fails when the title cannot be saved.
+    pub async fn set_session_summary(&self, session_id: SessionId, summary: &str) -> Result<bool> {
         let now = now_ms();
-        sqlx::query(
+        let result = sqlx::query(
             r#"
             UPDATE sessions
             SET summary = ?, updated_at_ms = ?
-            WHERE id = ?
+            WHERE id = ? AND title_by_user = 0
             "#,
         )
         .bind(summary.trim())
@@ -590,6 +595,22 @@ impl Storage {
         .execute(&self.pool)
         .await
         .with_context(|| format!("Failed to update session {session_id} title"))?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Gives a session the title the user typed. Later titles from the agent or
+    /// a plan leave it alone. The session keeps its place in lists.
+    ///
+    /// # Errors
+    /// Fails for a missing session or when the title cannot be saved.
+    pub(crate) async fn rename_session(&self, session_id: SessionId, title: &str) -> Result<()> {
+        let result = sqlx::query("UPDATE sessions SET summary = ?, title_by_user = 1 WHERE id = ?")
+            .bind(title)
+            .bind(session_id.as_i64())
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("Failed to rename session #{session_id}"))?;
+        anyhow::ensure!(result.rows_affected() == 1, "Missing session #{session_id}");
         Ok(())
     }
 

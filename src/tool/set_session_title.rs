@@ -23,6 +23,19 @@ pub(crate) fn normalize_session_title(title: &str) -> Result<&str> {
     Ok(title)
 }
 
+/// A title the user typed, on one line.
+///
+/// # Errors
+/// Fails when nothing is left, when it is too long, or when it holds characters
+/// that could control a terminal.
+pub(crate) fn user_session_title(title: &str) -> Result<String> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().any(char::is_control) {
+        anyhow::bail!("title cannot hold control characters");
+    }
+    normalize_session_title(&title).map(str::to_owned)
+}
+
 #[derive(Deserialize)]
 struct SetSessionTitleArgs {
     title: String,
@@ -100,7 +113,13 @@ impl Tool for SetSessionTitleTool {
                  task; continue with the next substantive action."
             );
         }
-        self.storage.set_session_summary(session_id, title).await?;
+        if !self.storage.set_session_summary(session_id, title).await? {
+            return Ok(ToolOutput::Text(format!(
+                "The user named this session '{}', so that title stays. Continue with the next \
+                 substantive action.",
+                current.summary.trim()
+            )));
+        }
         Ok(ToolOutput::Text(format!("Session title set to: {title}")))
     }
 }
@@ -247,5 +266,56 @@ mod tests {
                 .to_string()
                 .contains("already 'Isolate TUI verification'")
         );
+    }
+
+    #[tokio::test]
+    async fn a_title_the_user_typed_survives_the_agent_and_plans() {
+        let (temp_dir, storage) = new_storage().await;
+        let id = storage
+            .start_session(
+                temp_dir.path(),
+                "codex",
+                "test-model",
+                ReasoningSelection::default(),
+            )
+            .await
+            .unwrap();
+        let tool = SetSessionTitleTool::new(storage.clone(), Arc::new(Mutex::new(Some(id))));
+        let title = async || storage.session_summary(id).await.unwrap().unwrap().summary;
+        let call =
+            |title: &str| tool.execute(json!({"title": title, "episode_action": "new_topic"}));
+
+        call("Agent title").await.unwrap();
+        assert_eq!(title().await, "Agent title");
+
+        storage.rename_session(id, "My parser").await.unwrap();
+        let ToolOutput::Text(kept) = call("Another agent title").await.unwrap() else {
+            panic!("the kept title is reported as text");
+        };
+        assert!(
+            kept.contains("The user named this session 'My parser'"),
+            "{kept}"
+        );
+        assert!(!kept.contains("Session title set to"), "{kept}");
+        assert_eq!(title().await, "My parser");
+
+        storage.seed_session_summary(id, "Seeded").await.unwrap();
+        assert!(!storage.set_session_summary(id, "Plan title").await.unwrap());
+        assert_eq!(title().await, "My parser");
+
+        storage.rename_session(id, "Renamed again").await.unwrap();
+        assert_eq!(title().await, "Renamed again");
+    }
+
+    #[test]
+    fn a_typed_title_is_one_clean_line() {
+        assert_eq!(
+            user_session_title("  Fix\n the\tparser ").unwrap(),
+            "Fix the parser"
+        );
+        assert!(user_session_title(" \n ").is_err());
+        assert!(user_session_title("red \u{1b}[31m").is_err());
+        assert!(user_session_title(&"x".repeat(81)).is_err());
+        assert!(user_session_title(&"ż".repeat(80)).is_ok());
     }
 }

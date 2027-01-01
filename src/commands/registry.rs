@@ -534,6 +534,27 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        name: "/rename",
+        description: "Rename this chat",
+        usage_hint: Some("<title>"),
+        surface: tui_only("Session persistence commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            action: IdleAction::Persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(ImmediateAction::Persistence),
+        persistence: Some(persistence_input::rename),
+        menu: CommandMenu::Search,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
         name: "/forget",
         description: "Delete a saved session",
         usage_hint: Some("<id>"),

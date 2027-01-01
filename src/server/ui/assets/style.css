@@ -296,6 +296,8 @@ dialog.lib-dialog { width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh 
 #inbox-open span:empty, #running-count:empty { display: none; }
 #usage { padding-inline: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Mission Control has a short title and it comes first. The rest gives way. */
+#session-rename { min-width: 0; width: 42ch; flex: 0 1 42ch; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: 550 .875rem var(--sans); }
+.topbar #session-title[hidden], .topbar #session-rename[hidden] { display: none; }
 .home #session-title { flex: none; }
 #usage:empty { display: none; }
 .prompt:focus, .inbox:focus { outline: 2px solid var(--link); outline-offset: -2px; }

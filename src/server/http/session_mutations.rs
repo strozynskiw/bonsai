@@ -247,6 +247,32 @@ pub(super) async fn set_work_mode(context: SessionRequest, req: Request) -> Resu
     Ok(response(result))
 }
 
+pub(super) async fn rename(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: TitleChange = body(req).await?;
+    request_id(&input.request_id)?;
+    let title = crate::tool::set_session_title::user_session_title(&input.title)
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_title"))?;
+    let op = "title";
+    if let Some(result) = prior(api, op, session, &input.request_id, &title).await? {
+        return Ok(response(result));
+    }
+    admit(api, id, op, session, &input.request_id, &title).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    api.0
+        .storage
+        .rename_session(sid, &title)
+        .await
+        .map_err(|_| Failure::internal())?;
+    let result = json!({"session_id": session, "title": title});
+    finish(api, op, session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
 pub(super) async fn set_task_status(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Control).await?;
     let api = &context.request.api;

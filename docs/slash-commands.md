@@ -44,6 +44,7 @@ session, so it only explains what to use instead. See
 | `/rewind` | — | restore code, conversation, or both to before a prompt | [yes](sessions.md#rewind-a-prompt) |
 | `/fork` | — | continue from before a prompt in a new session with its own worktree ([details](sessions.md#fork-a-session)) | no |
 | `/sessions` | `[all]` | list task sessions; `all` shows diagnostic identities | no |
+| `/rename` | `[<title>]` | rename this chat. The agent keeps a title you chose. Without a title, the current one is ready to edit | no |
 | `/forget` | `<id>` | delete a saved session | no |
 | `/search` | `[query]` | search messages across saved chats in all projects. Omit the query to open the search box | no |
 | `/retry` | `[shortcut]` | retry the latest user turn, optionally on a shortcut model | no |

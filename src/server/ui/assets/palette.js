@@ -106,6 +106,7 @@ export function buildCommands(ctx, act) {
   }
   if (s && act.rewind) add('rewind', 'Run', 'Rewind to a checkpoint…', act.rewind, 'conversation, files or both', 'undo restore history recovery');
   if (s && !s.running && act.fork) add('fork', 'Run', 'Fork session…', act.fork, 'copy chat into a new worktree', 'branch copy history');
+  if (s && !s.readOnly && act.rename) add('rename', 'Session', 'Rename chat…', act.rename, undefined, 'title name');
   // Export is a read: offered for any open session, read-only included.
   if (s && act.exportSession) {
     add('export-markdown', 'Session', 'Export transcript as Markdown', () => act.exportSession('markdown'), '.md', 'download save share file md');

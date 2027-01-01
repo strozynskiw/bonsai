@@ -428,6 +428,11 @@ export class Api {
     return this.#call(delete_after ? 'POST' : 'GET', '/history/cleanup', delete_after ? { request_id: requestId(), delete_after } : undefined);
   }
 
+  /** @param {number} id @param {string} title */
+  renameSession(id, title) {
+    return this.#call('POST', `/sessions/${id}/title`, { request_id: requestId(), title });
+  }
+
   /** @param {number} id @param {string} work_mode */
   setWorkMode(id, work_mode) {
     return this.#call('POST', `/sessions/${id}/work-mode`, { request_id: requestId(), work_mode });

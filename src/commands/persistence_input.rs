@@ -16,6 +16,8 @@ pub(crate) enum PersistenceCommand<'a> {
     DiagnosticSessions,
     Search(&'a str),
     Forget(&'a str),
+    /// `/rename [title]`, for the current chat.
+    Rename(&'a str),
     Resume(&'a str),
 }
 
@@ -50,6 +52,11 @@ pub(super) fn search(argument: &str) -> PersistenceCommand<'_> {
 /// Parse `/forget` arguments.
 pub(super) fn forget(argument: &str) -> PersistenceCommand<'_> {
     PersistenceCommand::Forget(argument)
+}
+
+/// Parse `/rename` arguments.
+pub(super) fn rename(argument: &str) -> PersistenceCommand<'_> {
+    PersistenceCommand::Rename(argument)
 }
 
 /// Parse `/resume` arguments.

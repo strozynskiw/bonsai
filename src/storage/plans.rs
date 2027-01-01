@@ -222,7 +222,8 @@ impl Storage {
         saved: &SavedPlanSnapshot,
     ) -> Result<()> {
         let result = sqlx::query(
-            "UPDATE sessions SET source_plan_id = ?, agent_mode = 'planning', summary = ?
+            "UPDATE sessions SET source_plan_id = ?, agent_mode = 'planning',
+                summary = CASE WHEN title_by_user = 1 THEN summary ELSE ? END
              WHERE id = ? AND project_id = (SELECT project_id FROM saved_plans WHERE id = ?)
                AND NOT EXISTS (SELECT 1 FROM transcript_blocks WHERE session_id = sessions.id)
                AND NOT EXISTS (SELECT 1 FROM plans WHERE session_id = sessions.id)",

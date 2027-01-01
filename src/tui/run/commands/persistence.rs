@@ -72,6 +72,7 @@ pub(in crate::tui::run) async fn apply_persistence_command(
         PersistenceCommand::Forget(value) => {
             forget_session(value, app, &deps, *state.current_session_id).await?
         }
+        PersistenceCommand::Rename(title) => rename_session(title, app, &deps, state).await?,
         PersistenceCommand::Resume(value) => resume_command(value, app, deps, state).await?,
     }
     Ok(())
@@ -259,6 +260,30 @@ async fn forget_session(
             ),
         ),
     }
+    Ok(())
+}
+
+/// `/rename` without a title leaves the current one ready to edit.
+async fn rename_session(
+    title: &str,
+    app: &mut AppState,
+    deps: &PersistenceCommandDeps<'_>,
+    state: &PersistenceCommandState<'_>,
+) -> Result<()> {
+    if title.trim().is_empty() {
+        let current = app.current_session_title().unwrap_or_default();
+        app.composer.offer_text(Some(
+            format!("/rename {current}").trim_end().to_owned() + " ",
+        ));
+        push_transient_notice(app, "Type the new title, then press Enter.");
+        return Ok(());
+    }
+    let title = crate::tool::set_session_title::user_session_title(title)?;
+    deps.storage
+        .rename_session(*state.current_session_id, &title)
+        .await?;
+    push_transient_notice(app, &format!("Renamed to {title}."));
+    app.session.summary = title;
     Ok(())
 }
 

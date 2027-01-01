@@ -828,6 +828,7 @@ export function createWorkspace({ state, dom, $ }) {
         finish: () => views.openFinish(),
         checks: kind => chat.runChecks(kind),
         context: chat.toggleContext, compact: chat.compact,
+        rename: chat.openRename,
         rewind: chat.openRewind,
         fork: chat.openFork,
         newSession: newAgent,

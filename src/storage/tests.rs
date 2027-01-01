@@ -3060,7 +3060,7 @@ async fn fresh_database_uses_one_current_schema_baseline() {
     // 0001 is the frozen 1.0 baseline (sqlx checksums applied migrations —
     // editing it bricks existing databases); every schema change after it is
     // an additive migration. Bump alongside each new migrations/*.sql file.
-    assert_eq!(migration_count, 38);
+    assert_eq!(migration_count, 39);
     let fork_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('session_forks') ORDER BY cid")
             .fetch_all(&fixture.storage.pool)
@@ -3268,23 +3268,19 @@ async fn task_run_migration_marks_historical_sessions_unknown() {
         .await
         .unwrap();
     let project_id = old_storage.ensure_project(temp_dir.path()).await.unwrap();
-    // Seed the historical schema directly; today's session API requires the
-    // classification column introduced after this migration.
+    // Seed the historical schema directly; today's session API requires
+    // columns introduced after this migration.
     let session_id = SessionId::from_raw(
         sqlx::query_scalar(
             "INSERT INTO sessions (project_id, name, provider_id, model, reasoning_json, \
-             started_at_ms, updated_at_ms) VALUES (?, 'historical', 'codex', 'gpt-test', '{}', 1, 1) \
-             RETURNING id",
+             summary, started_at_ms, updated_at_ms) VALUES (?, 'historical', 'codex', \
+             'gpt-test', '{}', 'Ambiguous historical work', 1, 1) RETURNING id",
         )
         .bind(project_id)
         .fetch_one(&old_storage.pool)
         .await
         .unwrap(),
     );
-    old_storage
-        .set_session_summary(session_id, "Ambiguous historical work")
-        .await
-        .unwrap();
     old_storage.close().await;
 
     let current = upgrade_test_migrator(&[

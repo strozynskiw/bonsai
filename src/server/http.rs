@@ -707,6 +707,13 @@ struct WorkModeChange {
     request_id: String,
     work_mode: String,
 }
+/// `POST /sessions/{id}/title`: a name the user typed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TitleChange {
+    request_id: String,
+    title: String,
+}
 fn work_mode(value: &str) -> Result<crate::work_mode::WorkMode> {
     crate::work_mode::WorkMode::parse(value)
         .filter(|mode| mode.as_str() == value)

@@ -1,4 +1,5 @@
 // Selected session, live events, transcript and composer.
+import { createRename } from './rename.js';
 import { createWorkMode } from './work-mode.js';
 import { ApiError, requestId } from './api.js';
 import { ApprovalDeck } from './approvals.js';
@@ -202,6 +203,7 @@ export function createConsole({
   const workMode = createWorkMode({
     $, state, refresh: refreshSessions, hint: flashHint, blocked: id => rewind.flow.blocked(id),
   });
+  const rename = createRename({ $, state, refresh: refreshSessions, hint: flashHint, schedule });
   let lastSubmission = null;
   function renderConsole(s, summary, queued, requests) {
     find.sync();
@@ -220,6 +222,7 @@ export function createConsole({
     if (parent) dom.forkParent.textContent = `Open parent · ${parent}`;
     showSessionAutonomy();
     workMode.render();
+    rename.render();
     if (state.resetTranscript) {
       dom.transcript.replaceChildren();
       state.cache.clear();
@@ -1304,7 +1307,7 @@ export function createConsole({
     get draftIds() { return drafts.ids; },
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open, findAt: find.openAt,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
-    continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
+    continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork, openRename: rename.start,
     checkActions, runChecks,
     toggleContext, compact: () => compactChat(), showPrompt: card => deck.show(card),
     rewindBlocked: (id) => rewind.flow.blocked(id),

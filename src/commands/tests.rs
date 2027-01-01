@@ -2005,6 +2005,7 @@ fn every_registered_command_declares_its_busy_behavior() {
         ("/sessions", ReadOnlyNow),
         ("/resume", Block),
         ("/forget", Block),
+        ("/rename", RunNow),
         ("/search", RunNow),
         ("/authorize", RunNow),
         ("/unauthorize", Block),
