@@ -39,7 +39,7 @@ document.addEventListener("keydown", (event) => {
 });
 for (const name of ["click", "focusin"]) {
   document.addEventListener(name, (event) => {
-    if (!menu.contains(event.target)) menu.open = false;
+    if (!menu.contains(event.target) || (name === "click" && event.target.closest("a"))) menu.open = false;
   });
 }
 

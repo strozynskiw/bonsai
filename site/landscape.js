@@ -4,21 +4,15 @@ const resize = new ResizeObserver((entries) => {
   for (const entry of entries) paint(entry.target);
 });
 for (const scene of scenes) resize.observe(scene);
-window.addEventListener("themechange", () => scenes.forEach(paint));
+const landmarks = document.querySelectorAll("canvas[data-landmark]");
+landmarks.forEach(paintLandmark);
+window.addEventListener("themechange", () => {
+  scenes.forEach(paint);
+  landmarks.forEach(paintLandmark);
+});
 
-function paint(page) {
-  const canvas = page.querySelector("canvas");
+function pixelBrush(canvas, seed) {
   const ctx = canvas.getContext("2d");
-  const W = page.clientWidth,
-    H = page.clientHeight,
-    phone = W <= 610;
-  const full = page.classList.contains("landscape"),
-    night = page.classList.contains("night") || document.documentElement.dataset.theme === "dark";
-  const unit = Math.min(5, Math.max(2, Math.round(W / 310))),
-    w = (canvas.width = Math.ceil(W / unit)),
-    h = (canvas.height = Math.round(H / unit));
-  const base = h + 1;
-  let seed = 217;
   function rand() {
     seed = (seed * 16807) % 2147483647;
     return seed / 2147483647;
@@ -36,6 +30,21 @@ function paint(page) {
       rect(x - edge, y + d, 2 * edge + 1, 1, c);
     }
   }
+  return { rand, rect, dot, oval };
+}
+
+function paint(page) {
+  const canvas = page.querySelector("canvas");
+  const W = page.clientWidth,
+    H = page.clientHeight,
+    phone = W <= 610;
+  const full = page.classList.contains("landscape"),
+    night = page.classList.contains("night") || document.documentElement.dataset.theme === "dark";
+  const unit = Math.min(5, Math.max(2, Math.round(W / 310))),
+    w = (canvas.width = Math.ceil(W / unit)),
+    h = (canvas.height = Math.round(H / unit));
+  const base = h + 1;
+  const { rand, rect, dot, oval } = pixelBrush(canvas, 217);
   const sky = night
     ? ["#3a6766", "#335c5a", "#28504f", "#1b4341", "#102e2d"]
     : ["#d2e0cd", "#b7cfbd", "#8fb7a5", "#598d79", "#285d4f"];
@@ -237,4 +246,102 @@ function paint(page) {
     [3, -103, 22],
     [-24, -53, 13],
   ].forEach((args) => crown(...args));
+}
+
+// The three directory illustrations use the same fixed pixel grid at every viewport size.
+function paintLandmark(canvas) {
+  const landmark = canvas.dataset.landmark;
+  const k = ["lantern", "bridge", "gate"].indexOf(landmark);
+  const { width: w, height: h } = canvas;
+  const { rand, rect, oval } = pixelBrush(canvas, 327 + k * 427);
+  const dark = document.documentElement.dataset.theme === "dark";
+  const daylight = [
+    ["#ffedbf", "#ffba62", "#eeb783", "#cb8b61", "#976646", "#425849", "#193f37", "#ffdb76", "#f9964c"],
+    ["#dfecd6", "#fff7c0", "#accbb7", "#75a993", "#538a75", "#326251", "#163e36", "#c1d873", "#81b56d"],
+    ["#b6d6d4", "#fff0ba", "#8ababb", "#619499", "#436e7b", "#305465", "#173b41", "#b9d578", "#81b578"],
+  ];
+  const evenings = [
+    ["#684853", "#ffd696", "#96595b", "#804751", "#683d47", "#352f37", "#1f292d", "#f0b666", "#cc7454"],
+    ["#2f5754", "#eaf6bb", "#3e7069", "#315f5b", "#24504c", "#173f3e", "#102d2b", "#b1d577", "#66945d"],
+    ["#283f54", "#fff0ba", "#385a6c", "#325368", "#274457", "#193344", "#102931", "#a4c46c", "#6b975f"],
+  ];
+  const [sky, sun, far, mid, near, pine, ink, hi, grass] = (dark ? evenings : daylight)[k];
+  function fir(x, y, r, c) {
+    for (let j = 0; j < r; j++) {
+      const v = Math.floor(j * (0.19 + 0.075 * Math.sin(j * 2.7)));
+      rect(x - v, y - r + j, v * 2 + 1, 1, c);
+    }
+    rect(x, y - 1, 1, 3, c);
+  }
+  rect(0, 0, w, h, sky);
+  if (dark) {
+    for (let i = 0; i < w / 7; i++) rect(rand() * w, rand() * h * 0.58, 1, 1, rand() < 0.25 ? sun : far);
+  } else {
+    for (let i = 0; i < 9; i++) rect(rand() * w, rand() * h * 0.38, rand() * 15 + 4, 1, sun);
+  }
+  const radius = landmark === "lantern" ? 8 : 6;
+  oval([103, 40, 107][k], 12, radius, radius, sun);
+  if (landmark === "gate") oval(105, 10, 5, 5, sky);
+  [far, mid, near, pine].forEach((c, j) => {
+    let a = 0;
+    for (let x = 0; x < w; x++) {
+      a = 0.85 * a + rand() - 0.5;
+      const f = 1.6 * j + k * 2 + x * 0.057;
+      const y = h * (0.41 + j * 0.14) + Math.sin(f) * 5 + Math.cos(1.63 * f) * 3 + a;
+      rect(x, y, 1, h, c);
+      if (j >= 2 && rand() < 0.22) fir(x, y + 1, 2 + Math.floor(rand() * 7), c);
+    }
+  });
+  rect(0, 34, w, 14, mid);
+  for (let i = 0; i < 68; i++)
+    rect(rand() * w, 34 + rand() * 12, rand() * 9 + 1, 1, rand() < 0.6 ? far : near);
+  for (let x = 0; x < w; x++) {
+    const y = 34 + Math.sin(x * 0.125) * 1.5 + Math.max(0, 35 - Math.abs(x - 69)) * 0.39;
+    rect(x, y, 1, h, ink);
+    rect(x, y - 1, 1, 2, grass);
+    if (rand() < 0.4) rect(x, y - 2, 1, 2, hi);
+  }
+  for (const x of [3, 11, 18, 28, 119, 128, 135, 143])
+    fir(x, 35, Math.round(9 + Math.abs(x - 72) * rand() * 0.28), ink);
+  if (landmark === "lantern") {
+    const x = 45;
+    rect(x - 3, 26, 6, 12, ink);
+    rect(x - 5, 33, 10, 4, ink);
+    rect(x - 7, 37, 14, 2, ink);
+    rect(x - 6, 19, 12, 9, ink);
+    rect(x - 4, 20, 8, 6, sun);
+    rect(x, 19, 1, 8, ink);
+    for (let i = 0; i < 6; i++) rect(x - 4 - i, 13 + i, 8 + i * 2, 1, ink);
+    rect(x - 11, 18, 22, 2, ink);
+    rect(x - 2, 10, 4, 4, ink);
+    rect(x - 1, 8, 2, 2, ink);
+    rect(x - 8, 16, 6, 1, hi);
+    for (let i = 0; i < 17; i++) rect(41 + rand() * 9, 39 + rand() * 7, 2, 1, sun);
+  } else if (landmark === "bridge") {
+    for (let i = -38; i <= 38; i++) {
+      const x = 72 + i,
+        y = 28 + Math.round(i * i * 0.006);
+      rect(x, y, 1, 4, ink);
+      rect(x, y - 1, 1, 1, hi);
+      rect(x, y - 7, 1, 2, ink);
+      if (i % 9 === 0) rect(x - 1, y - 9, 2, 9, ink);
+    }
+    rect(49, 33, 4, 10, ink);
+    rect(93, 33, 4, 10, ink);
+  } else {
+    const gold = dark ? "#de8860" : "#b9583e";
+    rect(44, 13, 4, 26, ink);
+    rect(68, 13, 4, 26, ink);
+    rect(44, 13, 2, 20, gold);
+    rect(68, 13, 2, 20, gold);
+    rect(39, 18, 38, 3, ink);
+    rect(38, 18, 38, 2, gold);
+    rect(55, 12, 5, 7, ink);
+    rect(37, 11, 42, 3, gold);
+    rect(34, 9, 48, 3, ink);
+    rect(33, 8, 6, 2, ink);
+    rect(77, 8, 6, 2, ink);
+    rect(42, 34, 8, 7, ink);
+    rect(66, 34, 8, 7, ink);
+  }
 }

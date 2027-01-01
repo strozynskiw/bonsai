@@ -167,11 +167,13 @@ pre {
 canvas {
   display: block;
   width: 100%;
+  image-rendering: pixelated;
+}
+.scene > canvas {
   height: 100%;
   position: absolute;
   inset: 0;
   z-index: -1;
-  image-rendering: pixelated;
 }
 :is(header, .get, nav .wrap, .logo, .repo-top, .prompt, .handoff-note, .more, .menu a, nav a) {
   display: flex;
@@ -297,6 +299,10 @@ header .cta {
   gap: 10px;
   padding: 10px;
   border-radius: 6px;
+}
+.menu .more-link {
+  border-top: 1px solid var(--rule);
+  color: var(--action);
 }
 .landscape {
   background: light-dark(#f7f6e8, #132e2d);
@@ -918,6 +924,103 @@ html:not(.js) [data-panel] + [data-panel] {
 html:not(.js) .demo .sample > p ~ [data-panel],
 html:not(.js) .choices[role="group"] {
   display: none;
+}
+
+/* More in Bonsai */
+#more-features {
+  border-top: 1px solid var(--rule);
+  padding-block: clamp(36px, 5vw, 64px);
+}
+.directory-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-bottom: clamp(20px, 3.8vw, 36px);
+}
+.task-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 4%;
+}
+.task-groups canvas {
+  height: auto;
+  border-radius: 5px;
+  margin-bottom: 18px;
+}
+html:not(.js) .task-groups canvas {
+  display: none;
+}
+.task-groups h3 {
+  font-size: clamp(18px, 2.67vw, 24px);
+  font-weight: 680;
+  letter-spacing: -0.038em;
+  line-height: 1.17;
+}
+.task-groups ul {
+  padding: 0;
+  list-style: none;
+  margin: 8px 0 0;
+}
+.task-groups li + li {
+  border-top: 1px solid var(--rule);
+}
+.task-groups a {
+  display: block;
+  padding-block: 14px;
+  color: var(--quiet);
+  font-size: clamp(14px, 1.65vw, 15px);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.task-groups strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-size: 1.08em;
+  font-weight: 650;
+  letter-spacing: -0.016em;
+  line-height: 1.3;
+}
+.task-groups strong::after {
+  content: "↗";
+  font: 12px var(--mono);
+  color: var(--quiet);
+  margin-left: 6px;
+}
+.task-groups a:hover {
+  text-decoration: none;
+}
+.task-groups a:is(:hover, :focus-visible) strong {
+  color: var(--action);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-width: 700px) {
+  .task-groups {
+    grid-template-columns: 1fr;
+    row-gap: 24px;
+  }
+  .task-groups > div {
+    display: grid;
+    grid-template-columns: 1fr min(32%, 150px);
+    align-items: center;
+  }
+  .task-groups h3 {
+    grid-area: 1 / 1;
+    font-size: 21px;
+  }
+  .task-groups canvas {
+    grid-area: 1 / 2;
+    margin-bottom: 0;
+  }
+  .task-groups ul {
+    grid-column: 1 / -1;
+  }
+  .task-groups a {
+    padding-block: 11px;
+  }
 }
 
 /* Installation and guides */

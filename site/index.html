@@ -188,11 +188,13 @@
       canvas {
         display: block;
         width: 100%;
+        image-rendering: pixelated;
+      }
+      .scene > canvas {
         height: 100%;
         position: absolute;
         inset: 0;
         z-index: -1;
-        image-rendering: pixelated;
       }
       :is(header, .get, nav .wrap, .logo, .repo-top, .prompt, .handoff-note, .more, .menu a, nav a) {
         display: flex;
@@ -318,6 +320,10 @@
         gap: 10px;
         padding: 10px;
         border-radius: 6px;
+      }
+      .menu .more-link {
+        border-top: 1px solid var(--rule);
+        color: var(--action);
       }
       .landscape {
         background: light-dark(#f7f6e8, #132e2d);
@@ -941,6 +947,103 @@
         display: none;
       }
 
+      /* More in Bonsai */
+      #more-features {
+        border-top: 1px solid var(--rule);
+        padding-block: clamp(36px, 5vw, 64px);
+      }
+      .directory-heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px 16px;
+        margin-bottom: clamp(20px, 3.8vw, 36px);
+      }
+      .task-groups {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        column-gap: 4%;
+      }
+      .task-groups canvas {
+        height: auto;
+        border-radius: 5px;
+        margin-bottom: 18px;
+      }
+      html:not(.js) .task-groups canvas {
+        display: none;
+      }
+      .task-groups h3 {
+        font-size: clamp(18px, 2.67vw, 24px);
+        font-weight: 680;
+        letter-spacing: -0.038em;
+        line-height: 1.17;
+      }
+      .task-groups ul {
+        padding: 0;
+        list-style: none;
+        margin: 8px 0 0;
+      }
+      .task-groups li + li {
+        border-top: 1px solid var(--rule);
+      }
+      .task-groups a {
+        display: block;
+        padding-block: 14px;
+        color: var(--quiet);
+        font-size: clamp(14px, 1.65vw, 15px);
+        line-height: 1.45;
+        text-wrap: pretty;
+      }
+      .task-groups strong {
+        display: block;
+        margin-bottom: 4px;
+        color: var(--ink);
+        font-size: 1.08em;
+        font-weight: 650;
+        letter-spacing: -0.016em;
+        line-height: 1.3;
+      }
+      .task-groups strong::after {
+        content: "↗";
+        font: 12px var(--mono);
+        color: var(--quiet);
+        margin-left: 6px;
+      }
+      .task-groups a:hover {
+        text-decoration: none;
+      }
+      .task-groups a:is(:hover, :focus-visible) strong {
+        color: var(--action);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      @media (max-width: 700px) {
+        .task-groups {
+          grid-template-columns: 1fr;
+          row-gap: 24px;
+        }
+        .task-groups > div {
+          display: grid;
+          grid-template-columns: 1fr min(32%, 150px);
+          align-items: center;
+        }
+        .task-groups h3 {
+          grid-area: 1 / 1;
+          font-size: 21px;
+        }
+        .task-groups canvas {
+          grid-area: 1 / 2;
+          margin-bottom: 0;
+        }
+        .task-groups ul {
+          grid-column: 1 / -1;
+        }
+        .task-groups a {
+          padding-block: 11px;
+        }
+      }
+
       /* Installation and guides */
       .install {
         border-top: 1px solid var(--rule);
@@ -1367,6 +1470,7 @@
 <symbol id="icon-cli" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 5l7 7-7 7m10-1h8"/></symbol>
 <symbol id="icon-moon" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M20 15.5A9 9 0 0 1 8.5 4 9 9 0 1 0 20 15.5Z"/></symbol>
 <symbol id="icon-sun" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0"/></symbol>
+<symbol id="icon-more" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
 </svg>
     <div id="page">
     <a class="skip" href="#main">Skip to content</a>
@@ -1399,6 +1503,10 @@
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a class="more-link" href="#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
             </a>
           </div>
         </details>
@@ -1621,6 +1729,110 @@
             <div data-panel="0"><a class="textlink" href="?feature=sessions">Explore sessions</a></div>
             <div data-panel="1"><a class="textlink" href="?feature=permissions">Explore permissions</a></div>
             <div data-panel="2"><a class="textlink" href="?feature=code-review">Explore code review</a></div>
+          </div>
+        </div>
+      </section>
+      <section class="block width" id="more-features" aria-labelledby="more-title" tabindex="-1">
+        <div class="directory-heading">
+          <h2 id="more-title">More in Bonsai</h2>
+          <a class="textlink" href="https://docs.bonsaicode.ai/">All documentation</a>
+        </div>
+        <div class="task-groups">
+          <div>
+            <canvas data-landmark="lantern" width="144" height="46" aria-hidden="true"></canvas>
+            <h3>Explore your repo</h3>
+            <ul>
+              <li>
+                <a href="https://docs.bonsaicode.ai/language-intelligence.html#tree-sitter-symbols">
+                  <strong>Symbol search</strong>
+                  Find a function or type by name across the repo.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/memory.html">
+                  <strong>Project memory</strong>
+                  Save project decisions and conventions for future sessions.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/agents.html#agent-modes">
+                  <strong>Read-only planning</strong>
+                  Work out an approach before Bonsai edits any files.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/desktop.html#run">
+                  <strong>Browser UI</strong>
+                  Run <code>bonsai web</code> to manage local sessions in your browser.
+                </a>
+              </li>
+            </ul>
+          </div>
+          <div>
+            <canvas data-landmark="bridge" width="144" height="46" aria-hidden="true"></canvas>
+            <h3>Check your work</h3>
+            <ul>
+              <li>
+                <a href="https://docs.bonsaicode.ai/language-intelligence.html#language-servers">
+                  <strong>Editor diagnostics</strong>
+                  See errors your language server reports after an edit.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/configuration.html#verification">
+                  <strong>Automatic checks</strong>
+                  Run your project’s tests after Bonsai changes files.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/tools.html#tasks">
+                  <strong>Background tasks</strong>
+                  Keep working while a build runs and check its output later.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/sessions.html#rewind-a-prompt">
+                  <strong>Rewind</strong>
+                  Return to an earlier prompt and restore files, chat or both.
+                </a>
+              </li>
+            </ul>
+          </div>
+          <div>
+            <canvas data-landmark="gate" width="144" height="46" aria-hidden="true"></canvas>
+            <h3>Extend Bonsai</h3>
+            <ul>
+              <li>
+                <a href="https://docs.bonsaicode.ai/skills.html">
+                  <strong>Custom skills</strong>
+                  Turn a recurring task into instructions Bonsai can reuse.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/mcp.html">
+                  <strong>MCP servers</strong>
+                  Give Bonsai access to tools from other services.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/headless.html#output-formats">
+                  <strong>Scripts and CI</strong>
+                  Run an agent from a script and get the result as JSON.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/hooks.html">
+                  <strong>Hooks</strong>
+                  Run your own scripts when Bonsai writes a file or starts a command.
+                </a>
+              </li>
+              <li>
+                <a href="https://docs.bonsaicode.ai/models.html#local-models">
+                  <strong>Local models</strong>
+                  Connect to a model on your machine with Ollama or LM Studio.
+                </a>
+              </li>
+            </ul>
           </div>
         </div>
       </section>
@@ -2017,6 +2229,10 @@ test = ["npm test"]</pre>
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
             </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
+            </a>
           </div>
         </details>
         <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
@@ -2224,6 +2440,10 @@ test = ["npm test"]</pre>
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
             </a>
           </div>
         </details>
@@ -2473,6 +2693,10 @@ test = ["npm test"]</pre>
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
             </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
+            </a>
           </div>
         </details>
         <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
@@ -2695,6 +2919,10 @@ test = ["npm test"]</pre>
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
             </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
+            </a>
           </div>
         </details>
         <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
@@ -2893,6 +3121,10 @@ test = ["npm test"]</pre>
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
             </a>
           </div>
         </details>
@@ -3132,7 +3364,7 @@ test = ["npm test"]</pre>
       });
       for (const name of ["click", "focusin"]) {
         document.addEventListener(name, (event) => {
-          if (!menu.contains(event.target)) menu.open = false;
+          if (!menu.contains(event.target) || (name === "click" && event.target.closest("a"))) menu.open = false;
         });
       }
 
@@ -3313,21 +3545,15 @@ test = ["npm test"]</pre>
         for (const entry of entries) paint(entry.target);
       });
       for (const scene of scenes) resize.observe(scene);
-      window.addEventListener("themechange", () => scenes.forEach(paint));
+      const landmarks = document.querySelectorAll("canvas[data-landmark]");
+      landmarks.forEach(paintLandmark);
+      window.addEventListener("themechange", () => {
+        scenes.forEach(paint);
+        landmarks.forEach(paintLandmark);
+      });
 
-      function paint(page) {
-        const canvas = page.querySelector("canvas");
+      function pixelBrush(canvas, seed) {
         const ctx = canvas.getContext("2d");
-        const W = page.clientWidth,
-          H = page.clientHeight,
-          phone = W <= 610;
-        const full = page.classList.contains("landscape"),
-          night = page.classList.contains("night") || document.documentElement.dataset.theme === "dark";
-        const unit = Math.min(5, Math.max(2, Math.round(W / 310))),
-          w = (canvas.width = Math.ceil(W / unit)),
-          h = (canvas.height = Math.round(H / unit));
-        const base = h + 1;
-        let seed = 217;
         function rand() {
           seed = (seed * 16807) % 2147483647;
           return seed / 2147483647;
@@ -3345,6 +3571,21 @@ test = ["npm test"]</pre>
             rect(x - edge, y + d, 2 * edge + 1, 1, c);
           }
         }
+        return { rand, rect, dot, oval };
+      }
+
+      function paint(page) {
+        const canvas = page.querySelector("canvas");
+        const W = page.clientWidth,
+          H = page.clientHeight,
+          phone = W <= 610;
+        const full = page.classList.contains("landscape"),
+          night = page.classList.contains("night") || document.documentElement.dataset.theme === "dark";
+        const unit = Math.min(5, Math.max(2, Math.round(W / 310))),
+          w = (canvas.width = Math.ceil(W / unit)),
+          h = (canvas.height = Math.round(H / unit));
+        const base = h + 1;
+        const { rand, rect, dot, oval } = pixelBrush(canvas, 217);
         const sky = night
           ? ["#3a6766", "#335c5a", "#28504f", "#1b4341", "#102e2d"]
           : ["#d2e0cd", "#b7cfbd", "#8fb7a5", "#598d79", "#285d4f"];
@@ -3546,6 +3787,104 @@ test = ["npm test"]</pre>
           [3, -103, 22],
           [-24, -53, 13],
         ].forEach((args) => crown(...args));
+      }
+
+      // The three directory illustrations use the same fixed pixel grid at every viewport size.
+      function paintLandmark(canvas) {
+        const landmark = canvas.dataset.landmark;
+        const k = ["lantern", "bridge", "gate"].indexOf(landmark);
+        const { width: w, height: h } = canvas;
+        const { rand, rect, oval } = pixelBrush(canvas, 327 + k * 427);
+        const dark = document.documentElement.dataset.theme === "dark";
+        const daylight = [
+          ["#ffedbf", "#ffba62", "#eeb783", "#cb8b61", "#976646", "#425849", "#193f37", "#ffdb76", "#f9964c"],
+          ["#dfecd6", "#fff7c0", "#accbb7", "#75a993", "#538a75", "#326251", "#163e36", "#c1d873", "#81b56d"],
+          ["#b6d6d4", "#fff0ba", "#8ababb", "#619499", "#436e7b", "#305465", "#173b41", "#b9d578", "#81b578"],
+        ];
+        const evenings = [
+          ["#684853", "#ffd696", "#96595b", "#804751", "#683d47", "#352f37", "#1f292d", "#f0b666", "#cc7454"],
+          ["#2f5754", "#eaf6bb", "#3e7069", "#315f5b", "#24504c", "#173f3e", "#102d2b", "#b1d577", "#66945d"],
+          ["#283f54", "#fff0ba", "#385a6c", "#325368", "#274457", "#193344", "#102931", "#a4c46c", "#6b975f"],
+        ];
+        const [sky, sun, far, mid, near, pine, ink, hi, grass] = (dark ? evenings : daylight)[k];
+        function fir(x, y, r, c) {
+          for (let j = 0; j < r; j++) {
+            const v = Math.floor(j * (0.19 + 0.075 * Math.sin(j * 2.7)));
+            rect(x - v, y - r + j, v * 2 + 1, 1, c);
+          }
+          rect(x, y - 1, 1, 3, c);
+        }
+        rect(0, 0, w, h, sky);
+        if (dark) {
+          for (let i = 0; i < w / 7; i++) rect(rand() * w, rand() * h * 0.58, 1, 1, rand() < 0.25 ? sun : far);
+        } else {
+          for (let i = 0; i < 9; i++) rect(rand() * w, rand() * h * 0.38, rand() * 15 + 4, 1, sun);
+        }
+        const radius = landmark === "lantern" ? 8 : 6;
+        oval([103, 40, 107][k], 12, radius, radius, sun);
+        if (landmark === "gate") oval(105, 10, 5, 5, sky);
+        [far, mid, near, pine].forEach((c, j) => {
+          let a = 0;
+          for (let x = 0; x < w; x++) {
+            a = 0.85 * a + rand() - 0.5;
+            const f = 1.6 * j + k * 2 + x * 0.057;
+            const y = h * (0.41 + j * 0.14) + Math.sin(f) * 5 + Math.cos(1.63 * f) * 3 + a;
+            rect(x, y, 1, h, c);
+            if (j >= 2 && rand() < 0.22) fir(x, y + 1, 2 + Math.floor(rand() * 7), c);
+          }
+        });
+        rect(0, 34, w, 14, mid);
+        for (let i = 0; i < 68; i++)
+          rect(rand() * w, 34 + rand() * 12, rand() * 9 + 1, 1, rand() < 0.6 ? far : near);
+        for (let x = 0; x < w; x++) {
+          const y = 34 + Math.sin(x * 0.125) * 1.5 + Math.max(0, 35 - Math.abs(x - 69)) * 0.39;
+          rect(x, y, 1, h, ink);
+          rect(x, y - 1, 1, 2, grass);
+          if (rand() < 0.4) rect(x, y - 2, 1, 2, hi);
+        }
+        for (const x of [3, 11, 18, 28, 119, 128, 135, 143])
+          fir(x, 35, Math.round(9 + Math.abs(x - 72) * rand() * 0.28), ink);
+        if (landmark === "lantern") {
+          const x = 45;
+          rect(x - 3, 26, 6, 12, ink);
+          rect(x - 5, 33, 10, 4, ink);
+          rect(x - 7, 37, 14, 2, ink);
+          rect(x - 6, 19, 12, 9, ink);
+          rect(x - 4, 20, 8, 6, sun);
+          rect(x, 19, 1, 8, ink);
+          for (let i = 0; i < 6; i++) rect(x - 4 - i, 13 + i, 8 + i * 2, 1, ink);
+          rect(x - 11, 18, 22, 2, ink);
+          rect(x - 2, 10, 4, 4, ink);
+          rect(x - 1, 8, 2, 2, ink);
+          rect(x - 8, 16, 6, 1, hi);
+          for (let i = 0; i < 17; i++) rect(41 + rand() * 9, 39 + rand() * 7, 2, 1, sun);
+        } else if (landmark === "bridge") {
+          for (let i = -38; i <= 38; i++) {
+            const x = 72 + i,
+              y = 28 + Math.round(i * i * 0.006);
+            rect(x, y, 1, 4, ink);
+            rect(x, y - 1, 1, 1, hi);
+            rect(x, y - 7, 1, 2, ink);
+            if (i % 9 === 0) rect(x - 1, y - 9, 2, 9, ink);
+          }
+          rect(49, 33, 4, 10, ink);
+          rect(93, 33, 4, 10, ink);
+        } else {
+          const gold = dark ? "#de8860" : "#b9583e";
+          rect(44, 13, 4, 26, ink);
+          rect(68, 13, 4, 26, ink);
+          rect(44, 13, 2, 20, gold);
+          rect(68, 13, 2, 20, gold);
+          rect(39, 18, 38, 3, ink);
+          rect(38, 18, 38, 2, gold);
+          rect(55, 12, 5, 7, ink);
+          rect(37, 11, 42, 3, gold);
+          rect(34, 9, 48, 3, ink);
+          rect(33, 8, 6, 2, ink);
+          rect(77, 8, 6, 2, ink);
+          rect(42, 34, 8, 7, ink);
+          rect(66, 34, 8, 7, ink);
+        }
       }
     </script>
     <script>
