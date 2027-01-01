@@ -67,6 +67,7 @@ mod rows;
 mod sandbox;
 mod saved;
 mod settings;
+mod side_question;
 mod skill_manager;
 mod subtasks;
 mod table;
@@ -315,6 +316,7 @@ fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState)
         DetailModal::Episodes { rows, cursor } => render_episodes(f, modal, app, rows, *cursor),
         DetailModal::PlainText { title, lines } => render_plain_text(f, modal, app, title, lines),
         DetailModal::WhatsNew { releases } => render_whats_new(f, modal, app, releases),
+        DetailModal::SideQuestion(text) => side_question::render(f, modal, app, text),
         DetailModal::PerfReport { title, lines } => render_perf_report(f, modal, app, title, lines),
         DetailModal::ToolDetail { tool_id } => render_tool_detail(f, modal, app, tool_id),
         DetailModal::BlockDetail { item_index } => render_block_detail(f, modal, app, *item_index),

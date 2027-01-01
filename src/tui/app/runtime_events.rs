@@ -228,6 +228,9 @@ impl AppState {
             ModalEvent::ComposerDescriptionExtended { request_id, result } => {
                 self.apply_composer_extension(request_id, result)
             }
+            ModalEvent::SideQuestionAnswered { request_id, result } => {
+                self.apply_side_answer(request_id, result)
+            }
             ModalEvent::RefreshSourceCompleted {
                 generation,
                 index,

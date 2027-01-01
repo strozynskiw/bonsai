@@ -234,6 +234,7 @@ impl Agent {
         sink: &SharedSink,
         cancellation_token: CancellationToken,
     ) -> std::result::Result<ModelCallOutcome, ModelCallFailure> {
+        self.count_side_questions();
         if let Some(exhaustion) = self.session_budget_exhaustion() {
             return Err(anyhow::Error::new(exhaustion).into());
         }
@@ -296,6 +297,7 @@ impl Agent {
         let request_options = request_messages.options;
         sink.thinking("Calling model");
         self.log_request(request_messages, tool_schema.tools());
+        self.share_request(request_messages, &tool_schema.tools);
         // Everything from here to the end of the response handling is model
         // work: retries inside the helper and the low-effort second stream
         // below both belong to this one interval.

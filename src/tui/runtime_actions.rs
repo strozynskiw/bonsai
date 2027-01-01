@@ -167,7 +167,7 @@ impl RuntimeActionDeps {
 /// Spawn a fire-and-forget future, logging any panic instead of silently
 /// swallowing it. Use for short-lived dispatch spawns whose handles are not
 /// tracked.
-fn spawn_panicked(future: impl std::future::Future<Output = ()> + Send + 'static) {
+pub(super) fn spawn_panicked(future: impl std::future::Future<Output = ()> + Send + 'static) {
     tokio::spawn(async move {
         if let Err(panic) = std::panic::AssertUnwindSafe(future).catch_unwind().await {
             tracing::error!(?panic, "runtime action panicked");

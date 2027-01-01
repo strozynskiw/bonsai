@@ -33,6 +33,7 @@
     "create_with_work_mode": {"request_id":"create-tiny","work_mode":"tiny"},
     "work_mode": {"request_id":"mode-1","work_mode":"smol"},
     "title": {"request_id":"title-1","title":"Parser fix"},
+    "ask": {"question":"Which parser did we pick?"},
     "create_with_autonomy": {"request_id":"create-agent","autonomy":"ask"},
     "bounded_message": {"request_id":"start-agent","text":"Work on the task","max_autonomy":"ask"},
     "queue_start": {"request_id":"queue-agent","text":"Draft the parser plan","goal":true,"mode":"planning","isolation":"worktree","max_autonomy":"ask"},

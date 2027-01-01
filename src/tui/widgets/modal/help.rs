@@ -322,7 +322,7 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
         &[
             (
                 Fixed("Enter"),
-                "send; during a run, the agent reads it at its next step",
+                "send; a running agent reads it at its next step",
             ),
             (
                 Fixed("! at the start"),

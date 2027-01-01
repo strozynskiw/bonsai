@@ -428,6 +428,11 @@ export class Api {
     return this.#call(delete_after ? 'POST' : 'GET', '/history/cleanup', delete_after ? { request_id: requestId(), delete_after } : undefined);
   }
 
+  /** @param {number} id @param {string} question @param {AbortSignal} signal */
+  askAside(id, question, signal) {
+    return this.#call('POST', `/sessions/${id}/ask`, { question }, signal);
+  }
+
   /** @param {number} id @param {string} title */
   renameSession(id, title) {
     return this.#call('POST', `/sessions/${id}/title`, { request_id: requestId(), title });

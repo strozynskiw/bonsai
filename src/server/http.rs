@@ -218,6 +218,8 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
                     Method::POST if path.ends_with("/finish") => 660,
                     Method::POST if path.ends_with("/publish") => 900,
                     Method::GET if path.ends_with("/publish") => 120,
+                    // A model answers, and it may think first.
+                    Method::POST if path.ends_with("/ask") => 200,
                     _ => 30,
                 });
                 match tokio::time::timeout(deadline, next.run(req)).await {
@@ -706,6 +708,12 @@ struct ModelMutation {
 struct WorkModeChange {
     request_id: String,
     work_mode: String,
+}
+/// `POST /sessions/{id}/ask`: nothing is stored, so a retry asks again.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SideQuestion {
+    question: String,
 }
 /// `POST /sessions/{id}/title`: a name the user typed.
 #[derive(Deserialize)]

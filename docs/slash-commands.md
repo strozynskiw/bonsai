@@ -8,7 +8,7 @@ With only `/` typed, the popup shows the everyday commands and your
 [custom ones](#custom-commands). Keep typing to search all of them by name or
 description. `/help` lists everything, in the order of this page.
 
-Everyday commands: `/help`, `/ctx`, `/work`, `/new`, `/resume`, `/rewind`,
+Everyday commands: `/help`, `/ctx`, `/work`, `/btw`, `/new`, `/resume`, `/rewind`,
 `/compact`, `/quit`, `/model`, `/mode`, `/settings`, `/changes`, `/review`,
 `/finish`.
 
@@ -28,6 +28,7 @@ session, so it only explains what to use instead. See
 | `/episodes` | — | inspect task history and outcomes, press **r** on an archive to draft a recall request | no |
 | `/perf`, `/cost` | — | session performance and usage report; `/cost` puts usage and cost first | yes |
 | `/work` | — | the session's tasks, file changes, checks and results (also `F9`) | no |
+| `/btw` | `<question>` | ask about this chat without adding the question or the answer to it. It works while the agent runs, uses no tools and counts toward the session cost. `/btw` alone shows the last answer again | no |
 | `/find` | — | find text in this session's messages, tool output and patches (also `F7`) | no |
 | `/usage` | — | cross-project usage dashboard (6 tabs + heatmap) | no |
 | `/doctor` | `[json] [online]` | runtime diagnostics ([Troubleshooting](troubleshooting.md)) | yes |

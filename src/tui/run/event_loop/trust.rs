@@ -19,6 +19,7 @@ pub(super) fn bind_resources(
     // and a running turn holds the agent lock for its entire duration, so
     // their rows build from these instead of locking the agent.
     app.resources.skills = agent.skills_handle();
+    app.resources.side_questions = agent.side_questions();
     app.resources.custom_commands = commands;
     app.resources.keys = agent.config().keys.clone();
     app.resources.builtin_subagents = agent.builtin_subagent_settings_handle();

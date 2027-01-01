@@ -31,6 +31,7 @@ pub(super) fn execute<'a, 'state>(
     match action {
         SubmitAction::Agents => agents(context),
         SubmitAction::Bonsai => bonsai(context),
+        SubmitAction::SideQuestion => side_question(context),
         SubmitAction::Work => inspect(context, crate::tui::inspect::Start::Work),
         SubmitAction::Changes => inspect(context, crate::tui::inspect::Start::Changes),
         SubmitAction::Find => inspect(context, crate::tui::inspect::Start::Find),
@@ -93,6 +94,49 @@ fn questions<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a>
             }
             apply_interaction_request(app, &mut rx);
         }
+    })
+}
+
+/// Apply the registered `/btw` submit operation.
+fn side_question<'a, 'state>(context: SubmitContext<'a, 'state>) -> SubmitFuture<'a> {
+    Box::pin(async move {
+        let SubmitContext {
+            input, app, deps, ..
+        } = context;
+        let question = input
+            .trim()
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, question)| question.trim());
+        app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+            input.to_string(),
+        )));
+        if question.is_empty() {
+            if !app.reopen_side_question() {
+                app.composer.offer_text(Some("/btw ".to_owned()));
+                push_transient_notice(app, "Type your question after /btw, then press Enter.");
+            }
+            return;
+        }
+        let (request_id, cancellation) = app.open_side_question(question);
+        let side_questions = app.resources.side_questions.clone();
+        let question = question.to_owned();
+        crate::tui::runtime_actions::spawn_panicked(async move {
+            let result = side_questions
+                .ask(&deps.agent, &question, cancellation)
+                .await;
+            let _ = deps.runtime_sender.send(RuntimeEvent::Modal(
+                crate::tui::event::ModalEvent::SideQuestionAnswered { request_id, result },
+            ));
+            if let Err(error) = crate::agent::side_question::save_usage(
+                &deps.agent,
+                &deps.storage,
+                &deps.active_session_id,
+            )
+            .await
+            {
+                tracing::warn!(error = %format!("{error:#}"), "failed to save side question usage");
+            }
+        });
     })
 }
 

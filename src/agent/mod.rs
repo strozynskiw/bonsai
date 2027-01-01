@@ -520,6 +520,7 @@ pub struct Agent {
     /// Persisted provider cache-routing identity for this conversation. Kept
     /// outside the concrete provider so model/provider rebuilds reuse it.
     conversation_cache_key: String,
+    side_questions: Arc<side_question::SideQuestions>,
     tool_registry: Arc<ToolRegistry>,
     registries: ToolRegistrySet,
     background_tasks: Arc<BackgroundTaskRegistry>,
@@ -2194,6 +2195,7 @@ pub(crate) use verification::workspace::{
     is_potential_verification_input, open_project_file,
 };
 mod self_review;
+pub(crate) mod side_question;
 mod text;
 mod timing;
 mod transcript;

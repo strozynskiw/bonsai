@@ -824,9 +824,29 @@ pub(crate) struct SideCallUsage {
 impl SideCallUsage {
     /// Lane of the approval reviewer in the usage ledger.
     pub(super) const REVIEWER_LANE: &str = "approval-reviewer";
+    /// Lane of `/btw` questions in the usage ledger.
+    pub(super) const SIDE_QUESTION_LANE: &str = "side-question";
 
     /// Without a `response` the cost is unknown, and the session total says so.
     pub(crate) fn approval_review(
+        config: &crate::tool::SubagentProviderConfig,
+        response: Option<&StreamedResponse>,
+        started_at_ms: i64,
+    ) -> Self {
+        Self::on_lane(Self::REVIEWER_LANE, config, response, started_at_ms)
+    }
+
+    /// Like [`Self::approval_review`], for a question the user asked with `/btw`.
+    pub(super) fn side_question(
+        config: &crate::tool::SubagentProviderConfig,
+        response: Option<&StreamedResponse>,
+        started_at_ms: i64,
+    ) -> Self {
+        Self::on_lane(Self::SIDE_QUESTION_LANE, config, response, started_at_ms)
+    }
+
+    fn on_lane(
+        lane: &str,
         config: &crate::tool::SubagentProviderConfig,
         response: Option<&StreamedResponse>,
         started_at_ms: i64,
@@ -841,7 +861,7 @@ impl SideCallUsage {
                 interrupted: response.is_none(),
                 finish_reason: response.and_then(|response| response.finish_reason().cloned()),
                 reasoning_chars: response.map_or(0, |response| response.reasoning_chars),
-                execution_lane: ExecutionLane::subagent(Self::REVIEWER_LANE),
+                execution_lane: ExecutionLane::subagent(lane),
                 provider_id: identity.map(|identity| identity.provider_id.as_str().to_string()),
                 model: identity.map(|identity| identity.model.clone()),
                 effective_reasoning: config.provider.reasoning(),

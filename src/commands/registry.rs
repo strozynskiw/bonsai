@@ -292,6 +292,28 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        name: "/btw",
+        description: "Ask about this chat without adding to it, also while the agent works",
+        usage_hint: Some("<question>"),
+        surface: tui_only(
+            "/btw asks about a chat that is open. Use it in the bonsai TUI or web app.",
+        ),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Token,
+            action: SubmitAction::SideQuestion,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        menu: CommandMenu::Everyday,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
         name: "/find",
         description: "Find text in this chat",
         usage_hint: None,
@@ -2038,7 +2060,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        assert_eq!(COMMANDS.len(), 77);
+        assert_eq!(COMMANDS.len(), 79);
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

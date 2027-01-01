@@ -259,6 +259,7 @@ impl Agent {
             provider_fallback: None,
             provider_fallback_model_observer: None,
             conversation_cache_key,
+            side_questions: Default::default(),
             tool_registry: builder.coding_registry.clone(),
             registries: ToolRegistrySet {
                 coding: builder.coding_registry,

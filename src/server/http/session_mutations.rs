@@ -247,6 +247,40 @@ pub(super) async fn set_work_mode(context: SessionRequest, req: Request) -> Resu
     Ok(response(result))
 }
 
+pub(super) async fn ask(context: SessionRequest, req: Request) -> Result<Response> {
+    use crate::agent::side_question::SideQuestionError as Refusal;
+    // The lock only guards admission: stopping the run must stay possible
+    // while the model thinks about this answer.
+    drop(context.mutation(MutationKind::Control).await?);
+    let input: SideQuestion = body(req).await?;
+    let not_loaded = || Failure(StatusCode::CONFLICT, "session_not_loaded");
+    let controller = context
+        .request
+        .api
+        .0
+        .pool
+        .get(context.sid)
+        .ok_or_else(not_loaded)?;
+    let answer = controller
+        .ask(context.sid, &input.question)
+        .await
+        .ok_or_else(not_loaded)?
+        .map_err(|refusal| {
+            let status = match refusal {
+                Refusal::Empty | Refusal::TooLong => StatusCode::BAD_REQUEST,
+                Refusal::Busy | Refusal::NotReady | Refusal::Budget | Refusal::Stopped => {
+                    StatusCode::CONFLICT
+                }
+                Refusal::NoAnswer | Refusal::Provider(_) => StatusCode::BAD_GATEWAY,
+                Refusal::TimedOut => StatusCode::GATEWAY_TIMEOUT,
+            };
+            Failure(status, refusal.code())
+        })?;
+    Ok(response(
+        json!({"session_id": context.sid.as_i64(), "answer": answer}),
+    ))
+}
+
 pub(super) async fn rename(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Control).await?;
     let api = &context.request.api;

@@ -106,6 +106,7 @@ export function buildCommands(ctx, act) {
   }
   if (s && act.rewind) add('rewind', 'Run', 'Rewind to a checkpoint…', act.rewind, 'conversation, files or both', 'undo restore history recovery');
   if (s && !s.running && act.fork) add('fork', 'Run', 'Fork session…', act.fork, 'copy chat into a new worktree', 'branch copy history');
+  if (s && !s.readOnly && act.aside) add('btw', 'Session', 'Ask a side question…', () => act.aside(), undefined, 'btw aside quick');
   if (s && !s.readOnly && act.rename) add('rename', 'Session', 'Rename chat…', act.rename, undefined, 'title name');
   // Export is a read: offered for any open session, read-only included.
   if (s && act.exportSession) {
@@ -436,6 +437,7 @@ class CommandList {
 // palette choice.
 const shortcuts = [
   ['commands', '', 'All commands'],
+  ['btw', 'btw'],
   ['inbox', 'inbox'],
   ['model', 'model-', 'Switch model'],
   ['context', 'context'],
@@ -450,6 +452,7 @@ const shortcuts = [
   ['mode', 'mode-', 'Choose agent mode'],
   ['autonomy', 'autonomy-', 'Change approval level'],
   ['fork', 'fork'],
+  ['rename', 'rename'],
   ['rewind', 'rewind'],
   ['export', 'export-', 'Export transcript'],
   ['session', 'session-', 'Switch session'],

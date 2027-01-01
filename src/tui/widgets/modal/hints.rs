@@ -749,6 +749,7 @@ fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str
         DetailModal::PlainText { .. }
         | DetailModal::PerfReport { .. }
         | DetailModal::WhatsNew { .. } => SCROLL_CLOSE,
+        DetailModal::SideQuestion(text) => super::side_question::hints(text),
         DetailModal::ToolDetail { tool_id } => tool_hints(app.tool_activity(tool_id)),
         DetailModal::SavedSearch(_) => SAVED_SEARCH,
         DetailModal::Inspect(_) => &[("Esc", "back")],

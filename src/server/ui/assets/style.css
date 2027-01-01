@@ -1082,6 +1082,8 @@ button.ctx-row:hover, .ctx-row[aria-checked="true"] { background: var(--surface-
 .rewind-mode:has(input:checked) strong { color: var(--accent); }
 .rewind-mode:has(input:disabled) { cursor: default; }
 .rewind-mode:has(input:disabled) strong { color: var(--meta); }
+.side-question .field { margin: 0; }
+.side-question .button.primary { margin-top: 10px; }
 .rewind-footnote { margin: 18px 0 0; font-size: var(--type-meta); line-height: 1.6; color: var(--meta); }
 .rewind-error { margin: 0 0 16px; color: var(--error); font-size: var(--type-small); line-height: 1.5; }
 .rewind-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--hairline); flex: none; }

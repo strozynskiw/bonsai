@@ -1632,6 +1632,16 @@ pub(super) fn map_generic_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent 
             tool_id,
         )));
     }
+    if matches!(
+        app.modal,
+        Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::SideQuestion(_)
+        ))
+    ) && key.code == KeyCode::Char('c')
+        && key.modifiers.is_empty()
+    {
+        return KeyIntent::Action(AppAction::Modal(ModalAction::CopySideAnswer));
+    }
     match key.code {
         KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         KeyCode::Enter => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),

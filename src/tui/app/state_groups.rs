@@ -131,6 +131,7 @@ impl ModalUiState {
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
 #[derive(Default)]
 pub(crate) struct ModalUiState {
+    pub(crate) side_question: Option<crate::tui::side_question::SideQuestionView>,
     /// Set from the same terminal dimensions as the rendered decision.
     pub(crate) decision_obscured: bool,
     pub(crate) picker_parent: Option<Box<crate::tui::event::ModalKind>>,
@@ -311,6 +312,8 @@ pub(crate) struct SelectionState {
 
 /// Registries shared by the runtime and UI, with pending refresh state.
 pub(crate) struct AgentResources {
+    /// `/btw` works while a run holds the agent.
+    pub(crate) side_questions: std::sync::Arc<crate::agent::side_question::SideQuestions>,
     /// Shared custom-agent registry, so the reducer/renderer can resolve a custom
     /// persona's view / color / name live (the composer hot-swaps it).
     pub(crate) custom_agents: crate::resource::agent::SharedAgentRegistry,
@@ -462,6 +465,7 @@ impl Default for AgentResources {
             custom_commands: crate::resource::command::SharedCommandRegistry::empty(),
             keys: Default::default(),
             builtin_subagents: crate::subagent::SharedBuiltinSubagentSettings::default(),
+            side_questions: Default::default(),
             loaded_skills: std::collections::BTreeSet::new(),
             skills_index_refresh_pending: false,
             agents_index_refresh_pending: false,

@@ -3452,6 +3452,68 @@ async fn a_renamed_chat_keeps_its_title_and_place() {
 }
 
 #[tokio::test]
+async fn a_side_question_is_answered_during_a_run_without_a_trace_in_the_chat() {
+    let h = HttpFixture::new().await;
+    let id = h.f.id.as_i64();
+    let path = format!("/sessions/{id}/ask");
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../docs/server-contract.json")).unwrap();
+    let ask = || h.post(&path, contract["requests"]["ask"].clone()).send();
+    // Not loaded: there is no conversation to ask about.
+    let unloaded = ask().await.unwrap();
+    assert_eq!(unloaded.status(), StatusCode::CONFLICT);
+    let unloaded: Value = unloaded.json().await.unwrap();
+    assert_eq!(unloaded["error"]["code"], "session_not_loaded");
+
+    h.resume().await;
+    let started = h
+        .post(
+            &format!("/sessions/{id}/messages"),
+            json!({"request_id":"m-1","text":"Pick a parser"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(started.status().is_success());
+    h.f.wait_calls(1).await;
+
+    // The run waits for its model. The question gets its answer meanwhile.
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    let answered = ask().await.unwrap();
+    assert_eq!(answered.status(), StatusCode::OK);
+    let answered: Value = answered.json().await.unwrap();
+    assert_eq!(answered, json!({"session_id":id,"answer":"Test answer."}));
+    let requests = h.f.mock.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].contains("Pick a parser"));
+    assert!(requests[1].contains("Which parser did we pick?"));
+
+    h.f.mock.release.notify_waiters();
+    wait_http_idle(&h).await;
+    let export = h.f.db.storage.load_session_export(h.f.id).await.unwrap();
+    let (_, transcript) = export.unwrap();
+    assert!(!format!("{transcript:?}").contains("Which parser did we pick?"));
+
+    let empty = h
+        .post(&path, json!({"question":"  "}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    let reader = h.token(&["read"], vec![id], 3600).await;
+    let denied = h
+        .client
+        .post(format!("{}{path}", h.url))
+        .bearer_auth(reader)
+        .json(&json!({"question":"Which?"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
     let h = HttpFixture::new().await;
     let mode = format!("/sessions/{}/mode", h.f.id);

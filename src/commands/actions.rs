@@ -17,6 +17,7 @@ pub(crate) enum SubmitAction {
     Questions,
     Refresh,
     Select,
+    SideQuestion,
     Skills,
     Subagents,
     Tasks,

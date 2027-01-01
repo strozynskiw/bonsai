@@ -234,6 +234,7 @@ pub enum DetailModal {
     WhatsNew {
         releases: Vec<crate::whats_new::ReleaseNotes>,
     },
+    SideQuestion(Box<crate::tui::side_question::SideQuestionText>),
     Help,
     SavedSearch(crate::tui::filter::Filter),
     CommandHelp,
@@ -1097,6 +1098,11 @@ pub enum ModalEvent {
         request_id: u64,
         result: Result<String, UiError>,
     },
+    /// The answer to a `/btw` question, or why there is none.
+    SideQuestionAnswered {
+        request_id: u64,
+        result: Result<String, crate::agent::side_question::SideQuestionError>,
+    },
     /// One source in a `/refresh` cycle finished. `generation` must match the
     /// open `ModalKind::Refresh` generation; stale events are dropped.
     RefreshSourceCompleted {
@@ -1732,6 +1738,8 @@ impl QuestionMode {
 /// Actions handled by the modal reducer.
 #[derive(Debug, Clone)]
 pub enum ModalAction {
+    /// Copy the whole answer of a `/btw` question.
+    CopySideAnswer,
     EditSavedSearch(crate::tui::filter::Edit),
     FilterHelp(crate::tui::filter::Edit),
     MoveHelp(i16),

@@ -217,6 +217,16 @@ fn detail_area(item: &DetailModal, area: Rect) -> Rect {
             );
             ModalFootprint::Wide.area(area, Some(shell_modal_rows(0, saturating_u16(body), 1)))
         }
+        DetailModal::SideQuestion(text) => {
+            let width = ModalFootprint::Wide
+                .width(area)
+                .saturating_sub(MODAL_FRAME_COLUMNS);
+            let body = wrapped_lines_height(
+                &super::side_question::body_lines(text, width),
+                usize::from(width.max(1)),
+            );
+            ModalFootprint::Wide.area(area, Some(shell_modal_rows(0, saturating_u16(body), 1)))
+        }
         DetailModal::PerfReport { .. } => ModalFootprint::Wide.area(area, None),
         DetailModal::SavedSearch(_) => ModalFootprint::Prompt.area(area, Some(6)),
         DetailModal::WhatsNew { releases } => whats_new_area(area, releases),
@@ -492,6 +502,7 @@ fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect
         DetailModal::PlainText { lines, .. } => Some(plain_text_max_scroll(modal, lines)),
         DetailModal::PerfReport { lines, .. } => Some(perf_report_max_scroll(modal, lines)),
         DetailModal::WhatsNew { releases } => Some(whats_new_max_scroll(modal, releases)),
+        DetailModal::SideQuestion(text) => Some(super::side_question::max_scroll(modal, text)),
         DetailModal::CommandHelp => Some(super::help::command_help_max_scroll(app, modal)),
         DetailModal::ToolDetail { tool_id } => app
             .tool_activity(tool_id)

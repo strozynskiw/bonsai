@@ -215,6 +215,7 @@ mod prompt_review;
 mod read_dedup;
 mod read_files;
 mod run_loop;
+mod side_question;
 mod stall_guard;
 mod tool_execution;
 mod web_injection;

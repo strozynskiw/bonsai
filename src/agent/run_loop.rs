@@ -637,6 +637,7 @@ impl Agent {
         input: Option<&UserInput>,
         admission: GoalAdmission,
     ) -> Result<AgentRunResult> {
+        self.forget_shared_request();
         let foreground = cancellation.foreground_token();
         if let Some(input) = input
             && input.text.trim_start().starts_with("/mcp:")

@@ -173,6 +173,7 @@ pub(super) fn router() -> Router<Api> {
             "/sessions/{session}/work-mode",
             post(session_mutations::set_work_mode),
         )
+        .route("/sessions/{session}/ask", post(session_mutations::ask))
         .route("/sessions/{session}/title", post(session_mutations::rename))
         .route(
             "/sessions/{session}/plan/tasks",

@@ -623,6 +623,11 @@ impl RuntimeBuilder {
         if surface == SurfaceKind::Server {
             agent.use_planner_buttons();
         }
+        agent.set_side_questions(crate::model_resolution::side_questions(
+            registry.clone(),
+            session_store.clone(),
+            model_catalog.clone(),
+        ));
         agent.set_context_sizes(context_sizes);
         startup.record("agent");
         agent.enable_session_checkpoints(storage.clone());

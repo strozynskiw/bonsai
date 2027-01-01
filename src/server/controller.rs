@@ -489,6 +489,7 @@ struct Loaded {
     autonomy: crate::yolo::YoloMode,
     sink: Arc<SessionSink>,
     inspections: super::inspection::InspectionSources,
+    side_questions: Arc<crate::agent::side_question::SideQuestions>,
     interaction: Arc<InteractionService>,
     control: Arc<Mutex<ControlSnapshot>>,
     cancellation: CancellationToken,
@@ -599,6 +600,27 @@ enum ReleaseMode {
 struct State {
     loaded: Option<Loaded>,
     closed: bool,
+}
+
+/// Adds what a side question cost to its session, however the question ended.
+struct SaveUsage {
+    core: Arc<Mutex<RuntimeCore>>,
+    storage: Storage,
+    session: SessionId,
+}
+
+impl Drop for SaveUsage {
+    fn drop(&mut self) {
+        let (core, storage) = (self.core.clone(), self.storage.clone());
+        let session = Arc::new(Mutex::new(Some(self.session)));
+        tokio::spawn(async move {
+            if let Err(error) =
+                crate::agent::side_question::save_usage(&*core, &storage, &session).await
+            {
+                tracing::warn!(error = %format!("{error:#}"), "failed to save side question usage");
+            }
+        });
+    }
 }
 
 /// Commands serialize under `state`; the worker never holds that mutex.
@@ -751,8 +773,10 @@ impl Controller {
         let run_budget = core.run_budget;
         let verification = core.agent.verification_config().clone();
         let autonomy = core.agent.yolo_mode();
+        let side_questions = core.agent.side_questions();
         let goal_clock = Arc::new(std::sync::Mutex::new(None));
         Ok(Loaded {
+            side_questions,
             id,
             sandbox: core.agent.sandbox(),
             unsaved_result: snapshot.summary.has_unsaved_result(),
@@ -1924,6 +1948,34 @@ impl Controller {
             (loaded.sink.clone(), loaded.inspections.clone())
         };
         sources.read(&sink, id).await
+    }
+
+    /// Answer a question about the chat without adding it to the chat, also
+    /// while a run holds the runtime. `None` when the session is not loaded.
+    pub(crate) async fn ask(
+        &self,
+        session: SessionId,
+        question: &str,
+    ) -> Option<Result<String, crate::agent::side_question::SideQuestionError>> {
+        let (core, side_questions, closing) = {
+            let state = self.state.lock().await;
+            let loaded = state
+                .loaded
+                .as_ref()
+                .filter(|loaded| loaded.id == session)?;
+            (
+                loaded.core.clone(),
+                loaded.side_questions.clone(),
+                loaded.ownership.child_token(),
+            )
+        };
+        // A client that goes away drops this future. The cost still counts.
+        let _saved = SaveUsage {
+            core: core.clone(),
+            storage: self.storage.clone(),
+            session,
+        };
+        Some(side_questions.ask(&*core, question, closing).await)
     }
 
     pub(crate) async fn subscribe(

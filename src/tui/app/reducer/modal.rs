@@ -111,6 +111,11 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) {
         ModalAction::DraftEpisodeRecall => draft_episode_recall(app),
         ModalAction::OpenModal(kind) => open_modal(app, kind),
         ModalAction::CloseModal => close_modal(app),
+        ModalAction::CopySideAnswer => {
+            if let Some(answer) = app.side_answer().map(str::to_owned) {
+                app.copy_text_to_clipboard(&answer, "Copied the answer.");
+            }
+        }
         ModalAction::ExplainDenial => {
             if app.modal_ui.confirmation.is_none()
                 && let Some((request, _)) = app.modal.as_ref().and_then(ModalKind::denial_target)
@@ -707,6 +712,14 @@ fn close_modal(app: &mut AppState) {
     })) = app.modal.as_ref()
     {
         app.modal_ui.hidden_questions.insert(*request_id);
+    }
+    if matches!(
+        app.modal,
+        Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::SideQuestion(_)
+        ))
+    ) {
+        app.side_question_closed();
     }
     use crate::tui::app::ModelPickerTarget;
     let target = app

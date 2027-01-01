@@ -32,7 +32,7 @@ for (const focused of [true, false]) {
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'test', 'build', 'finish', 'focus', 'find-chat', 'context', 'compact', 'plan-open', 'mode-planning', 'goal-edit', 'goal-pause', 'goal-clear', 'rewind', 'fork', 'rename', 'export-markdown', 'export-json', 'new', 'home', 'plans', 'settings', 'session-1', 'session-2', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'authorize']);
+assert.deepEqual(ids(idle), ['review', 'test', 'build', 'finish', 'focus', 'find-chat', 'context', 'compact', 'plan-open', 'mode-planning', 'goal-edit', 'goal-pause', 'goal-clear', 'rewind', 'fork', 'btw', 'rename', 'export-markdown', 'export-json', 'new', 'home', 'plans', 'settings', 'session-1', 'session-2', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'authorize']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
@@ -100,7 +100,7 @@ assert.deepEqual(ids(filterCommands(idle, '(')), []);
   assert.equal(here.detail, '#2 · current');
   here.run();
   assert.deepEqual(calls.pop(), ['currentSession']);
-  assert.equal(filterCommands(all, 'session question').length, 2);
+  assert.equal(ids(filterCommands(all, 'session question')).filter(id => id.startsWith('session-')).length, 2);
   assert.equal(filterCommands(all, 'needs you')[0].detail, '2 waiting');
   assert.equal(slashCommands('/inbox', buildCommands(ctx(null, { pending: 0 }), act))[0].id, 'inbox');
   slashCommands('/inbox', all)[0].run();

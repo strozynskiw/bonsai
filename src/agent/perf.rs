@@ -425,8 +425,13 @@ impl Agent {
                 "\ndelegation       {groups} launch groups | median width {median} | width=1 repeated {singles} groups | max {maximum}"
             ));
         }
-        if let Some(reviewer) = reviewer_summary(&self.usage.usage_turns) {
-            report.push_str(&reviewer);
+        for (lane, label) in [
+            (SideCallUsage::REVIEWER_LANE, "approval reviewer"),
+            (SideCallUsage::SIDE_QUESTION_LANE, "side questions"),
+        ] {
+            if let Some(calls) = side_call_summary(&self.usage.usage_turns, lane, label) {
+                report.push_str(&calls);
+            }
         }
         if !self.self_review_runs.is_empty() {
             let findings = self
@@ -459,14 +464,12 @@ impl Agent {
     }
 }
 
-/// What the approval reviewer used so far. The session totals include it.
-fn reviewer_summary(turns: &[UsageTurn]) -> Option<String> {
+/// What calls outside the conversation used so far. The session totals
+/// include them.
+fn side_call_summary(turns: &[UsageTurn], lane: &str, label: &str) -> Option<String> {
     use crate::context_view::telemetry::{format_cost_micros, format_u64_tokens};
 
-    let calls: Vec<_> = turns
-        .iter()
-        .filter(|turn| turn.lane_id == SideCallUsage::REVIEWER_LANE)
-        .collect();
+    let calls: Vec<_> = turns.iter().filter(|turn| turn.lane_id == lane).collect();
     if calls.is_empty() {
         return None;
     }
@@ -497,7 +500,7 @@ fn reviewer_summary(turns: &[UsageTurn]) -> Option<String> {
         }
     };
     Some(format!(
-        "\napproval reviewer {} call{} | ↑{} ↓{} | {cost}",
+        "\n{label} {} call{} | ↑{} ↓{} | {cost}",
         calls.len(),
         if calls.len() == 1 { "" } else { "s" },
         tokens(sum(|turn| turn.prompt_tokens)),

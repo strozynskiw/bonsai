@@ -1259,6 +1259,7 @@ mod tests {
         let free_form_commands = [
             "/agents",
             "/batch",
+            "/btw",
             "/bug",
             "/config",
             "/export",
@@ -1267,6 +1268,7 @@ mod tests {
             "/mcp",
             "/memory",
             "/remember",
+            "/rename",
             "/search",
             "/skill",
             "/skills",

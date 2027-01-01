@@ -1,5 +1,6 @@
 // Selected session, live events, transcript and composer.
 import { createRename } from './rename.js';
+import { openSideQuestion, sideQuestion } from './side-question.js';
 import { createWorkMode } from './work-mode.js';
 import { ApiError, requestId } from './api.js';
 import { ApprovalDeck } from './approvals.js';
@@ -741,6 +742,19 @@ export function createConsole({
     }
   }
 
+  function askAside(question = '') {
+    const id = state.session?.id;
+    if (!id || state.readOnly) return;
+    openSideQuestion({
+      question,
+      ask: async (text, signal) => {
+        if (!(await ensureLive())) throw new ApiError(409, state.waitCode ?? 'session_not_loaded');
+        return state.api.askAside(id, text, signal);
+      },
+      returnTo: () => dom.message.focus(),
+    });
+  }
+
   // A mistyped command would reach the model as a paid message.
   let heldCommand = null;
 
@@ -748,6 +762,12 @@ export function createConsole({
     const s = state.session;
     const text = dom.message.value.trim();
     const images = [...imageDrafts.list(s?.id)];
+    const aside = s && !state.readOnly && !images.length ? sideQuestion(text) : null;
+    if (aside !== null) {
+      drafts.sent(s.id, drafts.capture(s.id), s.id);
+      resizeMessageInput(dom.message);
+      return askAside(aside);
+    }
     if (!canSendMessage({ selected: !!s, text, images: images.length,
       imagesReady: !attachmentPolicy(images, s?.supportsImages), readOnly: state.readOnly || rewind.flow.blocked(s?.id),
       offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: s?.stopping })) return;
@@ -1307,7 +1327,7 @@ export function createConsole({
     get draftIds() { return drafts.ids; },
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open, findAt: find.openAt,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
-    continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork, openRename: rename.start,
+    continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork, openRename: rename.start, askAside,
     checkActions, runChecks,
     toggleContext, compact: () => compactChat(), showPrompt: card => deck.show(card),
     rewindBlocked: (id) => rewind.flow.blocked(id),

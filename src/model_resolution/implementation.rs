@@ -279,6 +279,23 @@ fn run_config_for(
     parent_run_config(registry, session_store, catalog, cap_effort_to_medium)
 }
 
+/// Side questions go to the model the session uses when they are asked.
+pub(crate) fn side_questions(
+    registry: Arc<ProviderRegistry>,
+    session_store: Arc<Mutex<SessionStore>>,
+    catalog: Arc<ModelCatalog>,
+) -> crate::agent::side_question::SideQuestions {
+    crate::agent::side_question::SideQuestions::new(move || {
+        let registry = registry.clone();
+        let session_store = session_store.clone();
+        let catalog = catalog.clone();
+        Box::pin(async move {
+            let session_store = session_store.lock().await;
+            parent_run_config(&registry, &session_store, Some(&catalog), false)
+        })
+    })
+}
+
 /// The approval reviewer for the model that `selector` names. The model is
 /// looked up at each review. An unknown one gives no answer, never another
 /// model's.

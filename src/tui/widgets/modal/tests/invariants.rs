@@ -159,6 +159,14 @@ pub(super) fn fixture_kinds() -> Vec<ModalKind> {
         ModalKind::Detail(DetailModal::WhatsNew {
             releases: ["0.11.0", "0.10.0"].map(crate::whats_new::sample).into(),
         }),
+        ModalKind::Detail(DetailModal::SideQuestion(Box::new(
+            crate::tui::side_question::SideQuestionText {
+                question: "Which port does the server use?".to_owned(),
+                state: crate::tui::side_question::SideQuestionState::Answered(
+                    "It uses **4096**.\n\n".repeat(20),
+                ),
+            },
+        ))),
         ModalKind::Detail(DetailModal::SavedSearch({
             let mut query = crate::tui::filter::Filter::default();
             query.edit(crate::tui::filter::Edit::Insert('q'));
