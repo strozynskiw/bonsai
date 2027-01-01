@@ -116,6 +116,8 @@ Other limits of the preview:
   state.
 - In 0.13.1, shell commands hang when you use Bonsai [in an editor](acp.md). Use
   the terminal or the browser.
+- In 0.13.1, Bonsai cannot use programs that ask questions or fill the screen.
+  It starts them, but never sees their output.
 - There is no Desktop app.
 - [Automatic web reads](sandbox.md#first-network-request) stay off, because
   they need a sandbox that blocks the network.

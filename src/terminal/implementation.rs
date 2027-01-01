@@ -25,6 +25,8 @@ const OUTPUT_CHANNEL_CAPACITY: usize = 32;
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 const HANGUP_GRACE: Duration = Duration::from_millis(300);
+#[cfg(windows)]
+const RESIZE_SETTLE: Duration = Duration::from_millis(500);
 const DEFAULT_ROWS: u16 = 24;
 const DEFAULT_COLS: u16 = 80;
 
@@ -397,7 +399,40 @@ struct TerminalRecord {
     writer: Option<SharedWriter>,
     prompt_reported_to_agent: bool,
     completion_reported_to_agent: bool,
-    parser: vt100::Parser,
+    parser: vt100::Parser<CursorReports>,
+}
+
+/// Collects the answers a program expects when it asks for the cursor position.
+///
+/// A Windows pseudo-terminal asks once at the start and shows nothing until it
+/// gets the answer.
+#[derive(Debug, Default)]
+struct CursorReports {
+    pending: Vec<u8>,
+}
+
+impl CursorReports {
+    /// Limits the input that one piece of output can cause.
+    const MAX_PENDING_BYTES: usize = 64;
+}
+
+impl vt100::Callbacks for CursorReports {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        intermediate: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        command: char,
+    ) {
+        let asks_for_cursor =
+            intermediate.is_none() && command == 'n' && params == [[6].as_slice()];
+        if asks_for_cursor && self.pending.len() < Self::MAX_PENDING_BYTES {
+            let (row, column) = screen.cursor_position();
+            let report = format!("\u{1b}[{};{}R", row + 1, column + 1);
+            self.pending.extend_from_slice(report.as_bytes());
+        }
+    }
 }
 
 impl std::fmt::Debug for TerminalRecord {
@@ -519,10 +554,11 @@ impl TerminalRegistry {
                     writer: Some(writer),
                     prompt_reported_to_agent: false,
                     completion_reported_to_agent: false,
-                    parser: vt100::Parser::new(
+                    parser: vt100::Parser::new_with_callbacks(
                         non_zero_dimension(DEFAULT_ROWS),
                         non_zero_dimension(DEFAULT_COLS),
                         0,
+                        CursorReports::default(),
                     ),
                 },
             );
@@ -828,6 +864,9 @@ impl TerminalRegistry {
         })
         .await
         .context("Interactive terminal resize task failed")??;
+        // Programs of Git for Windows can lose a letter typed right after this.
+        #[cfg(windows)]
+        tokio::time::sleep(RESIZE_SETTLE).await;
 
         let mut inner = self.inner.lock().await;
         let record = inner
@@ -1002,7 +1041,7 @@ impl TerminalRegistry {
         if chunk.is_empty() {
             return;
         }
-        let (output_event, waiting_event) = {
+        let (output_event, waiting_event, cursor_reports) = {
             let mut inner = self.inner.lock().await;
             let Some(record) = inner.terminals.get_mut(id) else {
                 return;
@@ -1017,6 +1056,7 @@ impl TerminalRegistry {
                 .saturating_add(chunk.chars().count());
             record.snapshot.tail.push_str(chunk);
             record.parser.process(chunk.as_bytes());
+            let cursor_reports = std::mem::take(&mut record.parser.callbacks_mut().pending);
             record.snapshot.screen = record.parser.screen().contents();
             crate::redact::redact_in_place(&mut record.snapshot.screen);
             crate::redact::redact_in_place(&mut record.snapshot.tail);
@@ -1050,11 +1090,16 @@ impl TerminalRegistry {
                     summary: record.snapshot.detail(),
                     version: record.snapshot.version,
                 });
-            (output, waiting)
+            (output, waiting, cursor_reports)
         };
         let _ = self.events.send(output_event);
         if let Some(event) = waiting_event {
             let _ = self.events.send(event);
+        }
+        if !cursor_reports.is_empty()
+            && let Err(error) = self.write_bytes(id, cursor_reports).await
+        {
+            tracing::debug!(%error, "failed to answer a request for the cursor position");
         }
     }
 
@@ -1227,6 +1272,9 @@ async fn supervise_terminal(supervisor: TerminalSupervisor) {
         // On Unix the cloned PTY killer sends only SIGHUP to the leader.
         // Allow a clean exit, then stop any survivors (including descendants)
         // before waiting for EOF. Never poll a completed JoinHandle twice.
+        // Windows finds descendants only while the leader still runs.
+        #[cfg(windows)]
+        let group = tokio::task::spawn_blocking(move || drop(group)).await;
         kill_child(killer).await;
         let result = tokio::time::timeout(HANGUP_GRACE, &mut waiter).await;
         drop(group);
@@ -1522,6 +1570,7 @@ fn strip_ansi_sequences(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::shell::user_shell;
 
     #[test]
     fn tail_is_bounded_to_latest_output() {
@@ -1575,12 +1624,11 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn cosmetic_redraw_keeps_semantic_version_but_counts_raw_output() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
-            .start("/bin/sh", "sleep 30", Path::new("/"), 60, None)
+            .start(&user_shell(), "sleep 30", Path::new("/"), 60, None)
             .await
             .expect("PTY fixture should start");
         registry
@@ -1642,12 +1690,11 @@ mod tests {
             .expect("PTY fixture should stop");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn live_context_changes_for_semantic_output_and_resize() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
-            .start("/bin/sh", "sleep 30", Path::new("/"), 60, None)
+            .start(&user_shell(), "sleep 30", Path::new("/"), 60, None)
             .await
             .expect("PTY fixture should start");
         registry
@@ -1685,13 +1732,12 @@ mod tests {
             .expect("PTY fixture should stop");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn native_pty_exposes_a_tty_and_captures_output() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "if test -t 1; then printf 'tty-ok\\n'; else printf 'not-a-tty\\n'; fi",
                 Path::new("/"),
                 5,
@@ -1711,13 +1757,12 @@ mod tests {
         assert_eq!(finished.tool_call_id.as_deref(), Some("call-1"));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn normalized_screen_applies_cursor_rewrites() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "printf 'first\\rsecond'",
                 Path::new("/"),
                 5,
@@ -1733,15 +1778,22 @@ mod tests {
 
         assert!(finished.screen.contains("second"), "{}", finished.screen);
         assert!(!finished.screen.contains("first"), "{}", finished.screen);
+        // Windows sends what the screen shows, without what was overwritten.
+        #[cfg(unix)]
         assert!(finished.tail.contains("first\rsecond"), "{}", finished.tail);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn malformed_utf8_is_lossily_captured_without_breaking_completion() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
-            .start("/bin/sh", "printf '\\377valid\\n'", Path::new("/"), 5, None)
+            .start(
+                &user_shell(),
+                "printf '\\377valid\\n'",
+                Path::new("/"),
+                5,
+                None,
+            )
             .await
             .expect("PTY fixture should start");
 
@@ -1751,16 +1803,44 @@ mod tests {
             .expect("PTY fixture should remain registered");
 
         assert_eq!(finished.status, TerminalStatus::Succeeded);
+        // Windows replaces the byte itself, with a character of its choice.
+        #[cfg(unix)]
         assert!(finished.tail.contains('\u{fffd}'), "{}", finished.tail);
         assert!(finished.tail.contains("valid"), "{}", finished.tail);
     }
 
-    #[cfg(unix)]
+    /// Full-screen programs ask for it, and so does a Windows pseudo-terminal
+    /// before it shows anything.
+    #[tokio::test]
+    async fn a_program_gets_the_cursor_position_it_asks_for() {
+        let registry = Arc::new(TerminalRegistry::new());
+        let started = registry
+            .start(
+                &user_shell(),
+                "stty -echo -icanon min 1; printf 'abc\\033[6n'; \
+                 answer=$(dd bs=1 count=6 2>/dev/null | tr '\\033' E); \
+                 printf '\\ngot:%s\\n' \"$answer\"",
+                Path::new("/"),
+                10,
+                None,
+            )
+            .await
+            .expect("PTY fixture should start");
+
+        let finished = registry
+            .wait_for_terminal(&started.id, Duration::from_secs(10))
+            .await
+            .expect("PTY fixture should remain registered");
+
+        assert_eq!(finished.status, TerminalStatus::Succeeded, "{finished:?}");
+        assert!(finished.screen.contains("got:E[1;4R"), "{finished:?}");
+    }
+
     #[tokio::test]
     async fn stop_terminates_a_running_pty() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
-            .start("/bin/sh", "sleep 30", Path::new("/"), 60, None)
+            .start(&user_shell(), "sleep 30", Path::new("/"), 60, None)
             .await
             .expect("PTY fixture should start");
 
@@ -1779,7 +1859,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "trap '' HUP; echo $$ > child.pid; exec sleep 15",
                 root.path(),
                 30,
@@ -1807,14 +1887,13 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn captured_output_is_redacted_before_snapshot_storage() {
         let registry = Arc::new(TerminalRegistry::new());
         let secret = format!("sk-{}", "A1b2C3d4".repeat(5));
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 &format!("printf '%s' '{secret}'"),
                 Path::new("/"),
                 5,
@@ -1863,7 +1942,7 @@ mod tests {
         let registry = Arc::new(TerminalRegistry::with_sandbox(sandbox));
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 &format!("printf escaped > '{}'", target.display()),
                 project.path(),
                 5,
@@ -1894,7 +1973,7 @@ mod tests {
         let registry = Arc::new(TerminalRegistry::with_sandbox(sandbox));
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "if test -t 0 && test -t 1; then printf 'Seatbelt prompt: '; else printf 'not-a-tty\\n'; exit 1; fi; IFS= read -r answer; printf '\\nreceived:%s\\n' \"$answer\"",
                 project.path(),
                 5,
@@ -1950,13 +2029,12 @@ mod tests {
         assert!(!finished.tail.contains("not-a-tty"), "{}", finished.tail);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn send_answers_a_prompt_and_resize_reaches_the_child() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "printf 'Name: '; read answer; printf 'got:%s\\n' \"$answer\"; sleep 0.1; stty size",
                 Path::new("/"),
                 5,
@@ -1996,18 +2074,18 @@ mod tests {
             .expect("PTY fixture should remain registered");
 
         assert_eq!(finished.status, TerminalStatus::Succeeded);
-        assert!(finished.tail.contains("got:bonsai"), "{}", finished.tail);
+        // Windows draws the letters as they are typed, so read the screen.
+        assert!(finished.screen.contains("got:bonsai"), "{finished:?}");
         assert!(finished.tail.contains("40 100"), "{}", finished.tail);
         assert_eq!((finished.rows, finished.cols), (40, 100));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn interrupt_delivers_ctrl_c_to_the_foreground_process() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "trap 'printf interrupted; exit 130' INT; printf ready; read -r line",
                 Path::new("/"),
                 60,
@@ -2044,12 +2122,11 @@ mod tests {
         assert!(finished.tail.contains("interrupted"), "{}", finished.tail);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn timeout_stops_the_child_and_marks_terminal_timed_out() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
-            .start("/bin/sh", "sleep 30", Path::new("/"), 1, None)
+            .start(&user_shell(), "sleep 30", Path::new("/"), 1, None)
             .await
             .expect("PTY fixture should start");
 
@@ -2061,13 +2138,12 @@ mod tests {
         assert_eq!(finished.status, TerminalStatus::TimedOut);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn output_flood_keeps_only_the_bounded_tail() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "head -c 100000 /dev/zero | tr '\\000' x",
                 Path::new("/"),
                 5,
@@ -2095,13 +2171,12 @@ mod tests {
         assert!(oversized_screen.detail().contains("Output tail:"));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn prompt_and_completion_each_wake_the_agent_once() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
             .start(
-                "/bin/sh",
+                &user_shell(),
                 "printf 'Answer: '; read answer; printf done",
                 Path::new("/"),
                 5,
@@ -2134,13 +2209,18 @@ mod tests {
         assert!(!registry.agent_wake_ready().await);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn finished_event_is_last_for_a_terminal() {
         let registry = Arc::new(TerminalRegistry::new());
         let mut events = registry.subscribe();
         let started = registry
-            .start("/bin/sh", "printf final-output", Path::new("/"), 5, None)
+            .start(
+                &user_shell(),
+                "printf final-output",
+                Path::new("/"),
+                5,
+                None,
+            )
             .await
             .expect("PTY fixture should start");
         loop {
@@ -2161,14 +2241,13 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn hundred_short_sessions_complete_with_bounded_registry_retention() {
         let registry = Arc::new(TerminalRegistry::new());
         for index in 0..100 {
             let started = registry
                 .start(
-                    "/bin/sh",
+                    &user_shell(),
                     &format!("printf session-{index}"),
                     Path::new("/"),
                     5,
