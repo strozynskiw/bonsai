@@ -6,8 +6,8 @@ use super::{
     CancelReason, ClassifiedRun, ExecutedRun, HeadlessError, HeadlessFinalOutput, HeadlessRun,
     HeadlessRunOutcome, HeadlessStatus, HeadlessTiming, HeadlessUsage, RunAdmission, RunDelivery,
     classify_headless_status, fire_headless_wake_subscriptions, fire_session_end_hooks,
-    headless_task_conclusion, managed, mark_headless_session_status, persist_headless_snapshots,
-    run_local_last, timing_summary,
+    headless_task_conclusion, managed, mark_headless_session_status, output_schema,
+    persist_headless_snapshots, run_local_last, timing_summary,
 };
 use crate::agent::AgentRunResult;
 use crate::output::OutputSink;
@@ -42,6 +42,7 @@ impl HeadlessRun {
             result,
             checks,
             retries,
+            answer,
         } = executed.attempts;
         let mut classified = self
             .classify_result(admission.task_run_id, result, executed.cancel_reason)
@@ -61,6 +62,7 @@ impl HeadlessRun {
                     classified,
                     checks,
                     retries,
+                    answer,
                     tail: executed.tail,
                 },
             )
@@ -210,6 +212,7 @@ impl HeadlessRun {
             classified,
             checks,
             retries,
+            answer,
             tail,
         } = delivery;
         let ClassifiedRun {
@@ -237,9 +240,24 @@ impl HeadlessRun {
             verification.as_ref(),
             completion_guard.as_ref(),
         );
+        let (structured_output, wrong_answer) = match answer {
+            Some(Ok(answer)) => (Some(answer), None),
+            Some(Err(problems)) => (None, Some(output_schema::failure_detail(&problems))),
+            None => (None, None),
+        };
+        // The caller cannot use an answer in another shape.
+        let status = match status {
+            HeadlessStatus::Completed | HeadlessStatus::Unverified if wrong_answer.is_some() => {
+                HeadlessStatus::Failed
+            }
+            status => status,
+        };
         let (status, managed) =
             managed::final_outcome(status, &self.config.managed, &checks, retries, &output);
-        let managed_detail = checks.failure_detail();
+        let managed_detail = match (checks.failure_detail(), wrong_answer) {
+            (Some(checks), Some(answer)) => Some(format!("{checks}; {answer}")),
+            (checks, answer) => checks.or(answer),
+        };
         let decisions = authorization_decisions(
             &core.storage,
             self.prepared.current_session_id,
@@ -291,6 +309,7 @@ impl HeadlessRun {
             task_outcome,
             task_terminal_reason: finished.terminal_reason,
             output,
+            structured_output,
             provider: self.prepared.selection.provider,
             model: self.prepared.selection.model,
             session_id: self.prepared.current_session_id.as_i64(),

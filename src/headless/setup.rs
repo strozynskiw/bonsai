@@ -204,13 +204,18 @@ impl HeadlessPolicy {
             resolve_prompt(&config.prompt).await?
         };
         let write_scope = install_write_scope(config, &environment.project_root)?;
-        let system_prompt_suffix = match (
+        let suffixes: Vec<String> = [
             config.append_system_prompt.clone(),
             config.managed.system_prompt_contract(),
-        ) {
-            (Some(appended), Some(contract)) => Some(format!("{appended}\n\n{contract}")),
-            (appended, contract) => appended.or(contract),
-        };
+            config
+                .output_schema
+                .as_ref()
+                .map(super::output_schema::OutputSchema::system_prompt_contract),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let system_prompt_suffix = (!suffixes.is_empty()).then(|| suffixes.join("\n\n"));
         let run_budget = budget_overrides(config).load(&environment.storage).await?;
         let project_id = environment
             .storage

@@ -592,6 +592,7 @@ mod tests {
         HeadlessConfig {
             prompt: PromptSource::Inline(prompt.to_string()),
             output_format,
+            output_schema: None,
             resume: None,
             autonomy: None,
             model: None,
@@ -1775,6 +1776,33 @@ mod tests {
             "--isolation=magic".to_string(),
         ];
         assert!(parse_cli_args(&args).is_err());
+    }
+
+    #[test]
+    fn an_output_schema_is_read_and_checked_at_the_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("s.json");
+        let path = file.to_str().unwrap();
+        std::fs::write(&file, r#"{"type":"object"}"#).unwrap();
+        let parsed = parse_cli_args(&cli(&["-p", "x", "--output-schema", path])).unwrap();
+        let CliMode::Print { config } = parsed else {
+            panic!("expected a print run");
+        };
+        assert!(config.output_schema.is_some());
+
+        for (extra, expected) in [
+            (&["--report", "brief"][..], "cannot be combined"),
+            (&["--summary-max-chars", "90"][..], "cannot be combined"),
+        ] {
+            let args = [&["-p", "x", "--output-schema", path], extra].concat();
+            let error = parse_cli_args(&cli(&args)).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        std::fs::write(&file, r#"{"type":"text"}"#).unwrap();
+        let error = parse_cli_args(&cli(&["-p", "x", "--output-schema", path])).unwrap_err();
+        assert!(error.to_string().contains("unknown type"), "{error}");
+        let error = parse_cli_args(&cli(&["--output-schema", path])).unwrap_err();
+        assert!(error.to_string().contains("only valid with -p"), "{error}");
     }
 
     #[test]

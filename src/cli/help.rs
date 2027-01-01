@@ -178,6 +178,10 @@ const PRINT: Options = &[
     ("-p, --print [<prompt>|-]", "Print one answer and exit"),
     ("--output-format <format>", "text, json or stream-json"),
     (
+        "--output-schema <file>",
+        "Answer with JSON that matches this JSON Schema",
+    ),
+    (
         "--autonomy <level>",
         "ask, conservative, balanced, auto-accept, yolo",
     ),

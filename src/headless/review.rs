@@ -352,6 +352,7 @@ fn session_config(prompt: String, model: Option<String>) -> HeadlessConfig {
     HeadlessConfig {
         prompt: PromptSource::Inline(prompt),
         output_format: OutputFormat::Text,
+        output_schema: None,
         resume: None,
         autonomy: None,
         model,

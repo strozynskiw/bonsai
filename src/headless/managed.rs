@@ -22,6 +22,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use super::HeadlessStatus;
+use super::output_schema::{CheckedAnswer, SHAPE_RETRIES};
 use crate::recovery::{ChangeKind, ChangedFile, RecoveryWorkspace};
 use crate::tool::write_scope::WriteScope;
 
@@ -31,6 +32,8 @@ pub(super) struct ManagedAttempts {
     pub(super) result: anyhow::Result<crate::agent::AgentRunResult>,
     pub(super) checks: ManagedChecks,
     pub(super) retries: usize,
+    /// How the final answer fits `--output-schema`, when one was given.
+    pub(super) answer: Option<CheckedAnswer>,
 }
 
 impl super::HeadlessRun {
@@ -46,48 +49,76 @@ impl super::HeadlessRun {
         let mut result = self.initial_attempt(admission).await;
         let mut checks = ManagedChecks::default();
         let mut retries = 0;
-        if self.config.managed.needs_checks() {
-            while let Some(output) = checkable_output(&result) {
-                if self.config.managed.blocker_exit && split_blocker(output).1.is_some() {
-                    break;
-                }
-                checks = run_checks(
-                    &self.prepared.project_root,
-                    &self.config.managed.verify,
-                    self.prepared.write_scope.as_ref(),
-                    &baseline,
-                    self.config.max_tool_duration,
-                    &admission.cancellation,
-                )
-                .await;
-                if checks.passed()
-                    || retries >= self.config.managed.verify_retries
-                    || admission.cancellation.is_cancelled()
-                {
-                    break;
-                }
-                retries += 1;
-                let prompt = checks.retry_prompt(retries, self.config.managed.verify_retries);
-                result = crate::runtime::execution::ExecutionRequest::new(
-                    crate::runtime::execution::ExecutionInput::Prompt(
-                        crate::agent::UserInput::from_text(prompt),
-                    ),
-                )
-                .execute(
-                    &mut self.prepared.runtime.agent,
-                    crate::runtime::execution::ExecutionContext::new(
-                        admission.cancellation.clone().into(),
-                        self.sink.clone(),
-                    ),
-                )
-                .await;
+        let mut answer = None;
+        let mut shape_retries = 0;
+        while let Some(output) = checkable_output(&result) {
+            if self.config.managed.blocker_exit && split_blocker(output).1.is_some() {
+                answer = None;
+                break;
             }
+            // The shape is the cheap check, so it is settled first.
+            answer = self
+                .config
+                .output_schema
+                .as_ref()
+                .map(|schema| schema.check(output));
+            if let Some(Err(problems)) = &answer
+                && shape_retries < SHAPE_RETRIES
+                && !admission.cancellation.is_cancelled()
+            {
+                shape_retries += 1;
+                let prompt = super::output_schema::retry_prompt(problems);
+                result = self.follow_up(prompt, admission).await;
+                continue;
+            }
+            if !self.config.managed.needs_checks() {
+                break;
+            }
+            checks = run_checks(
+                &self.prepared.project_root,
+                &self.config.managed.verify,
+                self.prepared.write_scope.as_ref(),
+                &baseline,
+                self.config.max_tool_duration,
+                &admission.cancellation,
+            )
+            .await;
+            if checks.passed()
+                || retries >= self.config.managed.verify_retries
+                || admission.cancellation.is_cancelled()
+            {
+                break;
+            }
+            retries += 1;
+            let prompt = checks.retry_prompt(retries, self.config.managed.verify_retries);
+            result = self.follow_up(prompt, admission).await;
+        }
+        if checkable_output(&result).is_none() {
+            answer = None;
         }
         ManagedAttempts {
             result,
             checks,
             retries,
+            answer,
         }
+    }
+
+    /// Send the agent back to its work in the same task.
+    async fn follow_up(
+        &mut self,
+        prompt: String,
+        admission: &super::RunAdmission,
+    ) -> anyhow::Result<crate::agent::AgentRunResult> {
+        use crate::runtime::execution::{ExecutionContext, ExecutionInput, ExecutionRequest};
+        ExecutionRequest::new(ExecutionInput::Prompt(crate::agent::UserInput::from_text(
+            prompt,
+        )))
+        .execute(
+            &mut self.prepared.runtime.agent,
+            ExecutionContext::new(admission.cancellation.clone().into(), self.sink.clone()),
+        )
+        .await
     }
 
     async fn initial_attempt(
@@ -337,7 +368,7 @@ impl ManagedChecks {
     /// The follow-up prompt that sends the agent back to fix failures.
     pub(crate) fn retry_prompt(&self, attempt: usize, retries: usize) -> String {
         let mut prompt = format!(
-            "Managed checks failed after your last attempt (retry {attempt} of {retries}). If an edit is needed, fix the problems below without widening the change. End with the report template again.\n"
+            "Managed checks failed after your last attempt (retry {attempt} of {retries}). If an edit is needed, fix the problems below without widening the change. End with the same kind of final message again.\n"
         );
         for check in self.verification.iter().filter(|check| !check.passed()) {
             let exit = check.exit.map_or_else(

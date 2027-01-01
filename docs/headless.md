@@ -35,6 +35,7 @@ Flags (both `--flag value` and `--flag=value` forms):
 | `-p`, `--print ["<text>" \| -]` | headless mode; `-`/no text/stdin-pipe reads the prompt from stdin; `--print=<text>` for prompts starting with `-` |
 | `-c`, `--continue [id]` | resume the latest (or a specific) session |
 | `--output-format text\|json\|stream-json` | default `text` |
+| `--output-schema <file>` | the final answer is [JSON that matches this schema](#answers-in-a-fixed-shape); conflicts with `--report brief` and `--summary-max-chars` |
 | `--model <id>`, `--effort <level>` | one-run model/effort override, saved defaults untouched |
 | `--mode full\|smol\|tiny\|pure` | one-run [work mode](context.md#work-modes): how much prompt and how many tools go out with each request |
 | `--autonomy <level>` / `--yolo` | raise autonomy (default `ask`; `BONSAI_AUTONOMY` also works) |
@@ -162,6 +163,34 @@ has `resets_at` in Unix seconds when the provider said when the limit resets.
 
 Consumers must tolerate new optional fields, enum values, and event types
 within schema 1.
+
+## Answers in a fixed shape
+
+`--output-schema <file>` takes a [JSON Schema](https://json-schema.org) and
+makes the final answer a JSON value that matches it, so a script does not have
+to parse prose:
+
+```sh
+bonsai -p "List the public functions in src/lib.rs" \
+  --output-schema functions.schema.json > functions.json
+```
+
+Bonsai checks the answer itself, so this works with every provider. An answer
+that does not match goes back to the model with the exact errors, at most two
+times. A run that never matches ends as `failed` with exit `1`, and the errors
+are in `task_terminal_reason`.
+
+- `text` prints only the JSON to stdout, and nothing when no answer matches.
+- `json` and the `final` event of `stream-json` carry the value in
+  `structured_output`. The field is absent when no answer matches.
+
+Bonsai reads the schema before the first model call and exits with `2` when it
+cannot check every rule in it. It supports `type`, `enum`, `const`,
+`properties`, `patternProperties`, `additionalProperties`, `propertyNames`,
+`required`, `items`, `prefixItems`, `contains`, `uniqueItems`, `allOf`,
+`anyOf`, `oneOf`, `not`, the `min…`/`max…` limits, `multipleOf`, `pattern`,
+and `$ref` inside the file. `format` is a hint for the model and is not
+checked.
 
 ## Managed subagent mode
 

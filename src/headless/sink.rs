@@ -55,6 +55,8 @@ pub(crate) struct HeadlessSink {
     recorder: TranscriptRecorder,
     completion_evidence: crate::completion_report::CompletionEvidenceCollector,
     managed_capture: StdMutex<Option<managed::ManagedCapture>>,
+    /// `text` prints nothing but the checked answer to stdout.
+    answer_held: bool,
 }
 
 impl HeadlessSink {
@@ -70,6 +72,12 @@ impl HeadlessSink {
             Box::new(io::sink()),
             Box::new(io::sink()),
         )
+    }
+
+    /// Keep the streamed text out of stdout: with `--output-schema`, only an
+    /// answer that matches may reach the program that reads it.
+    pub(super) fn hold_answer(&mut self) {
+        self.answer_held = true;
     }
 
     /// The managed verdict of the finished run, if one was recorded.
@@ -153,6 +161,7 @@ impl HeadlessSink {
             recorder: TranscriptRecorder::default(),
             completion_evidence: crate::completion_report::CompletionEvidenceCollector::default(),
             managed_capture: StdMutex::new(None),
+            answer_held: false,
         }
     }
 
@@ -221,6 +230,13 @@ impl HeadlessSink {
             });
         }
         match self.format {
+            OutputFormat::Text if self.answer_held => {
+                match &output.structured_output {
+                    Some(answer) => self.write_stdout(&format!("{}\n", answer.text)),
+                    None => self.write_stderr(&format!("{}\n", output.output.trim_end())),
+                }
+                self.write_text_summary(output);
+            }
             OutputFormat::Text => {
                 let assistant_output = self
                     .assistant_output
@@ -243,20 +259,7 @@ impl HeadlessSink {
                 if let Ok(mut line_open) = self.assistant_line_open.lock() {
                     *line_open = false;
                 }
-                self.write_stderr(&format!("{}\n", output.completion_report.render_compact()));
-                self.write_stderr(&format!(
-                    "Lifecycle: {} · Task: {}\n",
-                    output.session_lifecycle,
-                    output.task_outcome.label()
-                ));
-                if let Some(reason) = output.task_terminal_reason.as_ref() {
-                    self.write_stderr(&format!(
-                        "Task reason: {} · {}\n",
-                        reason.code.as_db_str(),
-                        reason.detail
-                    ));
-                }
-                self.write_stderr(&format!("Resume: bonsai -c {}\n", output.session_id));
+                self.write_text_summary(output);
             }
             OutputFormat::Json => {
                 self.write_versioned_json_stdout(output)?;
@@ -269,6 +272,23 @@ impl HeadlessSink {
             }
         }
         self.finish_pending_writes()
+    }
+
+    fn write_text_summary(&self, output: &HeadlessFinalOutput) {
+        self.write_stderr(&format!("{}\n", output.completion_report.render_compact()));
+        self.write_stderr(&format!(
+            "Lifecycle: {} · Task: {}\n",
+            output.session_lifecycle,
+            output.task_outcome.label()
+        ));
+        if let Some(reason) = output.task_terminal_reason.as_ref() {
+            self.write_stderr(&format!(
+                "Task reason: {} · {}\n",
+                reason.code.as_db_str(),
+                reason.detail
+            ));
+        }
+        self.write_stderr(&format!("Resume: bonsai -c {}\n", output.session_id));
     }
 
     pub(crate) fn finish_pending_writes(&self) -> Result<()> {
@@ -476,8 +496,8 @@ impl OutputSink for HeadlessSink {
             *line_open = true;
         }
         match self.format {
-            OutputFormat::Text => self.write_stdout(text),
-            OutputFormat::Json => {}
+            OutputFormat::Text if !self.answer_held => self.write_stdout(text),
+            OutputFormat::Text | OutputFormat::Json => {}
             OutputFormat::StreamJson => {
                 let _ = self.write_stream_event(&StreamTextEvent {
                     event_type: "assistant_delta",
@@ -495,7 +515,7 @@ impl OutputSink for HeadlessSink {
             .lock()
             .map(|value| *value)
             .unwrap_or(false);
-        if self.format == OutputFormat::Text && had_open_line {
+        if self.format == OutputFormat::Text && !self.answer_held && had_open_line {
             self.write_stdout("\n");
         }
         if let Ok(mut line_open) = self.assistant_line_open.lock() {
@@ -880,6 +900,121 @@ mod tests {
         }
     }
 
+    /// Run `answers` against a schema that wants `{"port": <integer>}`.
+    async fn shaped_run(
+        format: OutputFormat,
+        answers: &'static [&'static str],
+        change: impl FnOnce(&mut crate::headless::HeadlessConfig),
+    ) -> (i32, usize, String, String) {
+        use crate::headless::tests::{
+            ProviderScenario, headless_test_config, scenario_factory, scenario_runtime,
+        };
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let root = fixture.project_path().to_path_buf();
+        let (stdout, out) = BufferWriter::new();
+        let (stderr, err) = BufferWriter::new();
+        let (factory, _, attempts) = scenario_factory(ProviderScenario::Answers(answers));
+        let mut config = headless_test_config("Which port?", None);
+        config.output_schema = Some(
+            crate::headless::OutputSchema::new(serde_json::json!({
+                "type": "object",
+                "required": ["port"],
+                "properties": {"port": {"type": "integer"}}
+            }))
+            .unwrap(),
+        );
+        change(&mut config);
+        let mut sink = HeadlessSink::new(format, Box::new(stdout), Box::new(stderr));
+        sink.hold_answer();
+        let outcome = run_inner_with_provider_runtime(
+            config,
+            Arc::new(sink),
+            HeadlessRunEnvironment {
+                storage: fixture.storage.clone(),
+                autonomy: ApprovalLevel::Ask,
+                project_root: root.clone(),
+                session_project_root: root,
+                recovery_id: None,
+                trust: crate::headless::ProjectTrust::Saved,
+            },
+            Some(scenario_runtime(factory)),
+        )
+        .await
+        .unwrap();
+        (
+            outcome.exit_code(),
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            read_buffer(&out),
+            read_buffer(&err),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_wrong_answer_goes_back_until_it_matches_the_schema() {
+        let answers = &[
+            "It is 4096.",
+            "{\"port\": \"4096\"}",
+            "```json\n{\"port\": 4096, \"a\": 1}\n```",
+        ];
+        let (exit, attempts, out, _) = shaped_run(OutputFormat::Text, answers, |_| {}).await;
+        assert_eq!((exit, attempts), (0, 3));
+        assert_eq!(out, "{\"port\": 4096, \"a\": 1}\n");
+
+        let (exit, _, out, _) = shaped_run(OutputFormat::Json, answers, |_| {}).await;
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(exit, 0);
+        assert_eq!(
+            result["structured_output"],
+            serde_json::json!({"port": 4096, "a": 1})
+        );
+
+        let (_, _, out, _) = shaped_run(OutputFormat::StreamJson, answers, |_| {}).await;
+        let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!(last["type"], "final");
+        assert_eq!(last["structured_output"]["port"], 4096);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_never_matches_fails_and_prints_no_answer() {
+        let answers = &["{}", "{}", "{\"port\": true}"];
+        let (exit, attempts, out, err) = shaped_run(OutputFormat::Text, answers, |_| {}).await;
+        assert_eq!((exit, attempts), (1, 3));
+        assert_eq!(out, "");
+        assert!(err.contains("does not match --output-schema: /port: expected integer"));
+
+        let (exit, _, out, _) = shaped_run(OutputFormat::Json, answers, |_| {}).await;
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!((exit, &result["status"]), (1, &"failed".into()));
+        assert!(result.get("structured_output").is_none());
+        let detail = result["task_terminal_reason"]["detail"].as_str().unwrap();
+        assert!(detail.contains("/port: expected integer"), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn the_shape_is_settled_before_checks_and_again_after_their_retry() {
+        let answers = &["{}", "{\"port\": 1}", "fixed", "{\"port\": 2}"];
+        let (exit, attempts, out, _) = shaped_run(OutputFormat::Text, answers, |config| {
+            config.managed.verify = vec![
+                "echo run >> checks; test -f .ok || { touch .ok; exit 7; }; test $(wc -l < checks) -eq 2"
+                    .to_owned(),
+            ];
+            config.managed.verify_retries = 1;
+        })
+        .await;
+        assert_eq!((exit, attempts), (0, 4), "{out}");
+        assert_eq!(out, "{\"port\": 2}\n");
+
+        // A question for the caller is not an answer of the wrong shape.
+        let blocked = &["BLOCKER: Which server?"];
+        let (exit, attempts, out, err) = shaped_run(OutputFormat::Text, blocked, |config| {
+            config.managed.blocker_exit = true;
+        })
+        .await;
+        assert_eq!((exit, attempts), (4, 1));
+        assert_eq!(out, "");
+        assert!(err.contains("BLOCKER: Which server?"));
+    }
+
     fn sample_final() -> HeadlessFinalOutput {
         HeadlessFinalOutput {
             timing: None,
@@ -889,6 +1024,7 @@ mod tests {
             task_outcome: crate::storage::TaskOutcome::Succeeded,
             task_terminal_reason: None,
             output: "done".to_string(),
+            structured_output: None,
             provider: "provider-a".to_string(),
             model: "model-a".to_string(),
             session_id: 42,

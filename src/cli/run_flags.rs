@@ -2,7 +2,9 @@
 //! the selected mode and apply its defaults.
 
 use super::{CliMode, Flag, ResumeTarget, set_optional_string};
-use crate::headless::{HeadlessConfig, ManagedRunOptions, OutputFormat, PromptSource, ReportMode};
+use crate::headless::{
+    HeadlessConfig, ManagedRunOptions, OutputFormat, OutputSchema, PromptSource, ReportMode,
+};
 use crate::recovery::RecoveryMode;
 use crate::tool::ApprovalLevel;
 use anyhow::Context as _;
@@ -14,6 +16,7 @@ struct RunFlags<'a> {
     print_prompt: Option<PromptSource>,
     interactive_prompt: Option<String>,
     output_format: Option<OutputFormat>,
+    output_schema: Option<String>,
     headless_only_seen: Option<&'a str>,
     autonomy: Option<ApprovalLevel>,
     yolo_seen: bool,
@@ -139,6 +142,9 @@ impl<'a> RunFlags<'a> {
                     "one of: text, json, stream-json.",
                 )?)?)
             }
+            "--output-schema" => {
+                set_optional_string(&mut self.output_schema, flag, value("a JSON Schema file.")?)?
+            }
             "--report" => set_report(&mut self.report, value("one of: full, brief.")?)?,
             "--verify" => push_non_empty(&mut self.verify, flag, value("a shell command.")?)?,
             "--verify-retries" => {
@@ -259,13 +265,27 @@ impl<'a> RunFlags<'a> {
         if report == ReportMode::Brief && self.output_format.is_some() {
             anyhow::bail!("--report brief replaces --output-format; pass only one of them.");
         }
+        if self.output_schema.is_some()
+            && (report == ReportMode::Brief || self.summary_max_chars.is_some())
+        {
+            anyhow::bail!(
+                "--output-schema cannot be combined with --report brief or --summary-max-chars, which ask for a written summary."
+            );
+        }
         if self.verify_retries.is_some() && self.verify.is_empty() {
             anyhow::bail!("--verify-retries requires at least one --verify command.");
         }
         crate::tool::write_scope::WriteScope::new(std::path::Path::new("."), &self.scope)?;
+        // A schema that cannot be checked is refused before any model call.
+        let output_schema = self
+            .output_schema
+            .as_deref()
+            .map(OutputSchema::load)
+            .transpose()?;
         Ok(CliMode::Print {
             config: HeadlessConfig {
                 prompt,
+                output_schema,
                 output_format: self.output_format.unwrap_or(OutputFormat::Text),
                 resume: self.resume,
                 autonomy: self.autonomy,

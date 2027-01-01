@@ -24,12 +24,14 @@ mod admission;
 mod command;
 mod execution;
 mod managed;
+mod output_schema;
 mod report;
 mod review;
 mod setup;
 mod sink;
 use crate::runtime::transcript::TranscriptRecorder;
 pub(crate) use managed::{ManagedRunOptions, ReportMode};
+pub(crate) use output_schema::OutputSchema;
 pub(crate) use review::PullRequestReview;
 pub(crate) use sink::HeadlessSink;
 
@@ -63,6 +65,8 @@ pub(crate) enum PromptSource {
 pub(crate) struct HeadlessConfig {
     pub prompt: PromptSource,
     pub output_format: OutputFormat,
+    /// `--output-schema`: the JSON Schema the final answer has to match.
+    pub output_schema: Option<OutputSchema>,
     pub resume: Option<crate::cli::ResumeTarget>,
     pub autonomy: Option<ApprovalLevel>,
     pub model: Option<String>,
@@ -361,7 +365,11 @@ pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, He
     if config.managed.report == ReportMode::Brief {
         return run_brief(config).await;
     }
-    let sink = Arc::new(HeadlessSink::stdio(config.output_format));
+    let mut sink = HeadlessSink::stdio(config.output_format);
+    if config.output_schema.is_some() {
+        sink.hold_answer();
+    }
+    let sink = Arc::new(sink);
     #[cfg(unix)]
     let _stdout_watch = sink.watch_output_pipe(io::stdout());
     let result = run_with_recovery(config, sink.clone(), None).await;
@@ -664,6 +672,7 @@ struct RunDelivery {
     classified: ClassifiedRun,
     checks: managed::ManagedChecks,
     retries: usize,
+    answer: Option<output_schema::CheckedAnswer>,
     tail: crate::runtime::run_session::DetachedTail,
 }
 
@@ -1113,6 +1122,9 @@ pub(crate) struct HeadlessFinalOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_terminal_reason: Option<crate::storage::TaskTerminalReason>,
     pub output: String,
+    /// The checked answer of a run with `--output-schema`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<output_schema::Answer>,
     pub provider: String,
     pub model: String,
     pub session_id: i64,
@@ -1312,6 +1324,8 @@ mod tests {
             tool: &'static str,
             args: &'static str,
         },
+        /// Gives these final messages, one per attempt.
+        Answers(&'static [&'static str]),
         /// Reviews a pull request: finds what a line with `BUG` marks.
         PullRequestReviewer,
         /// Finds the same, but gives no verdicts.
@@ -1377,11 +1391,15 @@ mod tests {
                 ProviderScenario::RemovedTarget => {
                     Err(ProviderFailure::http(404, "selected model not found", None))
                 }
-                ProviderScenario::Blocker | ProviderScenario::UnsupportedTestPass => {
-                    let content = if scenario == ProviderScenario::UnsupportedTestPass {
-                        "Wszystkie testy przeszły."
-                    } else {
-                        "Done: none\nOpen questions: API\nBLOCKER: Keep the v1 API?"
+                ProviderScenario::Blocker
+                | ProviderScenario::UnsupportedTestPass
+                | ProviderScenario::Answers(_) => {
+                    let content = match scenario {
+                        ProviderScenario::UnsupportedTestPass => "Wszystkie testy przeszły.",
+                        ProviderScenario::Answers(answers) => {
+                            answers[self.attempts.load(Ordering::SeqCst) - 1]
+                        }
+                        _ => "Done: none\nOpen questions: API\nBLOCKER: Keep the v1 API?",
                     };
                     sink.assistant_delta(content);
                     sink.assistant_done();
@@ -1586,6 +1604,7 @@ mod tests {
         HeadlessConfig {
             prompt: PromptSource::Inline(prompt.to_string()),
             output_format: OutputFormat::Json,
+            output_schema: None,
             resume,
             autonomy: None,
             model: None,
