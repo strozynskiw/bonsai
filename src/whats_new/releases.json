@@ -1,6 +1,36 @@
 {
   "releases": [
     {
+      "version": "0.13.1",
+      "date": "2027-01-01",
+      "highlights": [
+        {
+          "title": "Security fix for Bonsai in WSL",
+          "detail": "On Windows with WSL, a sandboxed command could start Windows programs and change files outside your project. The Bubblewrap sandbox now blocks this. Mac and other Linux systems were not affected."
+        },
+        {
+          "title": "Try Bonsai on Windows",
+          "detail": "Install the command-line preview with PowerShell. Windows has no sandbox yet, so Bonsai asks before risky commands and nothing limits a command you approve."
+        },
+        {
+          "title": "Use very small models with Tiny mode",
+          "detail": "Run /tiny to send a short prompt and only four tools. Choose between Full, SMOL, Tiny and Pure in settings or for each browser chat."
+        },
+        {
+          "title": "See what each approval choice covers",
+          "detail": "In the terminal, every choice now says in plain words how long it lasts. An action you refuse is shown as denied, not failed."
+        },
+        {
+          "title": "Find your way in the terminal faster",
+          "detail": "Help and key lists are easier to scan, long lists show when they continue, and popups keep the screen behind them tidy."
+        },
+        {
+          "title": "Cleaner pages in the browser and Desktop",
+          "detail": "The model picker shows only what applies, and approvals, Fork and Rewind look the same everywhere, also on a phone."
+        }
+      ]
+    },
+    {
       "version": "0.13.0",
       "date": "2026-12-31",
       "highlights": [
