@@ -1,6 +1,5 @@
 //! Drives the real `bonsai acp` binary over stdio as an ACP v1 client would
 //! (Zed's agent panel speaks the same newline-delimited JSON-RPC 2.0).
-#![cfg(unix)]
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -22,6 +21,10 @@ use wiremock::{
     matchers::{method, path},
 };
 
+#[path = "support/host.rs"]
+mod host;
+use host::user_env;
+
 fn binary() -> PathBuf {
     std::env::var_os("BONSAI_SURFACE_BINARY")
         .map(PathBuf::from)
@@ -36,7 +39,7 @@ fn acp_help_succeeds_without_starting_a_session() -> Result<()> {
             .args(["acp", flag])
             .current_dir(home.path())
             .env_clear()
-            .env("HOME", home.path())
+            .envs(user_env(home.path()))
             .env("BONSAI_HOME", home.path().join("state"))
             .env("BONSAI_DOTENV", "0")
             .output()
@@ -90,7 +93,7 @@ impl Acp {
             .current_dir(workspace)
             .env_clear()
             .kill_on_drop(true)
-            .env("HOME", home)
+            .envs(user_env(home))
             .env("BONSAI_HOME", home.join("state"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("BONSAI_DOTENV", "0")
@@ -439,6 +442,34 @@ async fn tool_call_permission_and_edit_diff() -> Result<()> {
             .any(|u| u["status"] == "completed")
     );
     assert_eq!(std::fs::read_to_string(&report)?, "qualified");
+    acp.close().await
+}
+
+/// The editor's messages arrive on Bonsai's stdin, so a command gets an empty
+/// one of its own instead of waiting there or reading them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_cannot_read_the_editors_messages() -> Result<()> {
+    let (mock, _) = provider(|n| {
+        sse(&if n == 0 {
+            tool(
+                "bash",
+                json!({"command":"cat > read.txt; printf end >> read.txt"}),
+                n,
+            )
+        } else {
+            DONE.into()
+        })
+    })
+    .await;
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let mut acp = Acp::spawn(home.path(), workspace.path(), &mock.uri())?;
+    acp.initialize().await?;
+    let session = acp.new_session(workspace.path()).await?;
+    let done = acp.prompt(&session, "Read the input").await?;
+    assert_eq!(done["stopReason"], "end_turn");
+    let read = std::fs::read_to_string(workspace.path().join("read.txt"))?;
+    assert_eq!(read, "end");
     acp.close().await
 }
 
@@ -1393,10 +1424,17 @@ async fn editor_mcp_references_only_enabled_operator_configuration() -> Result<(
     let home = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
     let (model, _) = provider(|_| sse(DONE)).await;
+    let command = if cfg!(windows) {
+        r"C:\Windows\System32\sort.exe"
+    } else {
+        "/bin/cat"
+    };
     std::fs::create_dir_all(home.path().join("state"))?;
     std::fs::write(
         home.path().join("state/config.toml"),
-        "[mcp.servers.approved]\ntransport = \"stdio\"\ncommand = \"/bin/cat\"\nargs = []\ncapabilities = [\"read\"]\n",
+        format!(
+            "[mcp.servers.approved]\ntransport = \"stdio\"\ncommand = '{command}'\nargs = []\ncapabilities = [\"read\"]\n"
+        ),
     )?;
     let mut acp = Acp::spawn(home.path(), workspace.path(), &model.uri())?;
     let initialize = acp.initialize().await?;
@@ -1404,7 +1442,7 @@ async fn editor_mcp_references_only_enabled_operator_configuration() -> Result<(
         initialize["agentCapabilities"]["mcpCapabilities"]["http"],
         true
     );
-    let approved = json!({"name":"editor-alias","command":"/bin/cat","args":[],"env":[]});
+    let approved = json!({"name":"editor-alias","command":command,"args":[],"env":[]});
     let session = acp
         .call(
             "session/new",

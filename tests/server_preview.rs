@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +17,10 @@ use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{method, path},
 };
+
+#[path = "support/host.rs"]
+mod host;
+use host::{PYTHON, Stop, own_group, stop, user_env};
 
 /// Decode the server fixture's single-line JSON frames. A transport chunk
 /// may contain several events or split a line, even in the middle of UTF-8.
@@ -94,10 +96,11 @@ fn binary() -> PathBuf {
 }
 fn command(home: &Path, workspace: &Path, provider: &str) -> Command {
     let mut cmd = Command::new(binary());
-    cmd.current_dir(workspace)
+    own_group(&mut cmd)
+        .current_dir(workspace)
         .env_clear()
         .kill_on_drop(true)
-        .env("HOME", home)
+        .envs(user_env(home))
         .env("BONSAI_HOME", home.join("state"))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("BONSAI_DOTENV", "0")
@@ -258,7 +261,7 @@ impl Server {
         use std::io::Write;
         let mut token = tempfile::NamedTempFile::new()?;
         token.write_all(self.token.as_bytes())?;
-        let output = Command::new("python3")
+        let output = Command::new(PYTHON)
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/server_client.py"))
             .args(["--url", &self.url, "--token-file"])
             .arg(token.path())
@@ -274,13 +277,13 @@ impl Server {
     }
 
     async fn stop(&mut self) -> Result<()> {
-        stop_server(&mut self.child, nix::sys::signal::Signal::SIGINT).await
+        stop_server(&mut self.child, Stop::Interrupt).await
     }
 }
 
-async fn stop_server(child: &mut Child, signal: nix::sys::signal::Signal) -> Result<()> {
+async fn stop_server(child: &mut Child, how: Stop) -> Result<()> {
     let pid = child.id().context("server PID")?;
-    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), signal)?;
+    stop(pid, how)?;
     anyhow::ensure!(
         tokio::time::timeout(Duration::from_secs(35), child.wait())
             .await??
@@ -329,7 +332,7 @@ async fn startup_token_cleanup_requires_an_expired_owned_file_or_shutdown() -> R
     let state = home.path().join("state");
     let (mut child, startup) = start(home.path(), root.path()).await?;
     assert!(startup.is_file());
-    stop_server(&mut child, nix::sys::signal::Signal::SIGINT).await?;
+    stop_server(&mut child, Stop::Interrupt).await?;
     assert!(!startup.try_exists()?);
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new().filename(state.join("bonsai.db")),
@@ -341,7 +344,7 @@ async fn startup_token_cleanup_requires_an_expired_owned_file_or_shutdown() -> R
     assert_eq!(revoked, 1);
 
     let (mut child, startup) = start(home.path(), root.path()).await?;
-    stop_server(&mut child, nix::sys::signal::Signal::SIGTERM).await?;
+    stop_server(&mut child, Stop::Terminate).await?;
     assert!(!startup.try_exists()?);
 
     let (mut child, orphan) = start(home.path(), root.path()).await?;
@@ -367,8 +370,11 @@ async fn startup_token_cleanup_requires_an_expired_owned_file_or_shutdown() -> R
     assert!(!orphan.try_exists()?, "expired crash file");
     assert!(replaced.is_file() && minted.is_file());
     std::fs::rename(&startup, state.join("displaced"))?;
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&minted, &startup)?;
-    stop_server(&mut child, nix::sys::signal::Signal::SIGINT).await?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&minted, &startup)?;
+    stop_server(&mut child, Stop::Interrupt).await?;
     assert!(startup.is_symlink() && minted.is_file());
     let revoked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM server_tokens WHERE revoked=1")
         .fetch_one(&mut db)
@@ -1005,7 +1011,7 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
     // Run the example's actual fetch-stream path; reading a frame cannot approve.
     let mut python_token = tempfile::NamedTempFile::new()?;
     std::io::Write::write_all(&mut python_token, server.token.as_bytes())?;
-    let mut python_events = Command::new("python3")
+    let mut python_events = Command::new(PYTHON)
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/server_client.py"))
         .args(["--url", &server.url, "--token-file"])
         .arg(python_token.path())
@@ -1098,10 +1104,13 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
     let python_list = server.python(&["list"]).await?;
     assert!(python_list.to_string().contains(&id.to_string()));
     let token_file = home.path().join("client-token");
-    use std::os::unix::fs::PermissionsExt;
     std::fs::write(&token_file, &server.token)?;
-    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600))?;
-    let client = Command::new("python3")
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let client = Command::new(PYTHON)
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/server_client.py"))
         .args(["--url", &server.url, "--token-file"])
         .arg(&token_file)

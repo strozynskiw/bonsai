@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,8 +22,11 @@ const COMPLETION_RESPONSE: &str = concat!(
     "data: [DONE]\n\n",
 );
 
+#[path = "support/host.rs"]
+mod host;
 #[path = "support/pdf.rs"]
 mod pdf;
+use host::{PYTHON, Stop, own_group, stop, user_env};
 
 #[derive(Clone)]
 struct ScriptedChat {
@@ -48,7 +49,11 @@ impl Respond for ScriptedChat {
 const RECOVERY_TASK: &str = "Update the producer and consumer to the public value field.";
 const PRODUCER: &str = include_str!("../eval/fixtures/interrupted-fix/producer.py");
 const CONSUMER: &str = include_str!("../eval/fixtures/interrupted-fix/consumer.py");
-const VERIFY: &str = "python3 -B verify.py";
+const VERIFY: &str = if cfg!(windows) {
+    "python -B verify.py"
+} else {
+    "python3 -B verify.py"
+};
 const GRADER: &str = include_str!("../eval/fixtures/interrupted-fix/verify.py");
 
 /// The caller may be running tests from a Git hook with its own index.
@@ -58,7 +63,7 @@ fn recovery_helper(program: &str, home: &Path, root: &Path) -> std::process::Com
     command
         .current_dir(root)
         .env_clear()
-        .env("HOME", home)
+        .envs(user_env(home))
         .env("PATH", inherited_path())
         .env("GIT_CONFIG_NOSYSTEM", "1");
     command
@@ -71,7 +76,7 @@ fn trust_command_rejects_noninteractive_confirmation_before_opening_storage() ->
     let data = home.path().join("data");
     let mut child = std::process::Command::new(surface_binary()?)
         .env_clear()
-        .env("HOME", home.path())
+        .envs(user_env(home.path()))
         .env("BONSAI_HOME", &data)
         .env("BONSAI_DISABLE_KEYRING", "1")
         .current_dir(root.path())
@@ -97,7 +102,7 @@ fn trust_command_unknown_workspace_cannot_set_the_provider_before_startup() -> R
     std::fs::write(root.path().join(".env"), "BONSAI_PROVIDER=local-fixture\n")?;
     let output = std::process::Command::new(surface_binary()?)
         .env_clear()
-        .env("HOME", home.path())
+        .envs(user_env(home.path()))
         .env("BONSAI_HOME", home.path().join("data"))
         .env("BONSAI_DISABLE_KEYRING", "1")
         .env("BONSAI_DISABLE_MODELS_FETCH", "1")
@@ -227,17 +232,17 @@ impl RecoveryFixture {
             "interrupted-fix grader changed"
         );
         // Run the known bytes even if the workspace changes after the check.
-        Ok(recovery_helper("python3", self.home.path(), root)
+        Ok(recovery_helper(PYTHON, self.home.path(), root)
             .args(["-B", "-c", GRADER])
             .output()?)
     }
 
     fn command(&self, prompt: &str, isolation: &str) -> Result<tokio::process::Command> {
         let mut command = tokio::process::Command::new(surface_binary()?);
-        command
+        own_group(&mut command)
             .current_dir(&self.root)
             .env_clear()
-            .env("HOME", self.home.path())
+            .envs(user_env(self.home.path()))
             .env("PATH", inherited_path())
             .env("BONSAI_HOME", self.home.path().join("bonsai-home"))
             .env("BONSAI_DISABLE_KEYRING", "1")
@@ -649,7 +654,7 @@ async fn edit_checkpoint_failure_stops_and_never_replays_uncertain_changes() -> 
 #[tokio::test]
 async fn rehearsal_checks_broken_code_even_with_python_optimization() -> Result<()> {
     let fixture = RecoveryFixture::new().await?;
-    let result = recovery_helper("python3", fixture.home.path(), &fixture.root)
+    let result = recovery_helper(PYTHON, fixture.home.path(), &fixture.root)
         .args(["-O", "-B", "verify.py"])
         .output()?;
     assert_eq!(result.status.code(), Some(1));
@@ -696,16 +701,19 @@ async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
             || String::from_utf8_lossy(&busy.stdout).contains("live"),
         "expected a live-session diagnostic"
     );
-    nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(i32::try_from(child.id().context("no child pid")?)?),
-        nix::sys::signal::Signal::SIGINT,
-    )?;
+    stop(child.id().context("no child pid")?, Stop::Interrupt)?;
     let interrupted = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
         .await
         .context("interrupted process did not exit")??;
     let interruption: Value = serde_json::from_slice(&interrupted.stdout)
         .with_context(|| String::from_utf8_lossy(&interrupted.stderr).into_owned())?;
-    assert_eq!(interruption["status"], "interrupted");
+    // See `stop`: Windows cannot send Ctrl+C to one program.
+    let status = if cfg!(windows) {
+        "terminated"
+    } else {
+        "interrupted"
+    };
+    assert_eq!(interruption["status"], status);
     std::fs::write(root.join("unrelated.txt"), "user edit after interruption\n")?;
 
     assert_eq!(
@@ -827,7 +835,7 @@ async fn real_binary_headless_task_runs_tool_and_emits_completion_contract() -> 
     command
         .current_dir(project.path())
         .env_clear()
-        .env("HOME", home.path())
+        .envs(user_env(home.path()))
         .env("PATH", inherited_path())
         .env("BONSAI_HOME", home.path().join("bonsai-home"))
         .kill_on_drop(true)
@@ -916,7 +924,7 @@ async fn real_binary_headless_expands_custom_commands_within_trust() -> Result<(
         command
             .current_dir(project.path())
             .env_clear()
-            .env("HOME", home.path())
+            .envs(user_env(home.path()))
             .env("PATH", inherited_path())
             .env("BONSAI_HOME", &bonsai_home)
             .kill_on_drop(true)
@@ -1015,7 +1023,7 @@ async fn separate_home_migrates_only_its_own_settings() -> Result<()> {
         let output = tokio::process::Command::new(surface_binary()?)
             .current_dir(project.path())
             .env_clear()
-            .env("HOME", login.path())
+            .envs(user_env(login.path()))
             .env("XDG_CONFIG_HOME", &config)
             .env("PATH", inherited_path())
             .env("BONSAI_HOME", state.path())
@@ -1076,7 +1084,9 @@ fn run_tui_smoke(home: &Path, project: &Path) -> Result<Vec<u8>> {
     let mut command = CommandBuilder::new(surface_binary()?);
     command.cwd(project);
     command.env_clear();
-    command.env("HOME", home);
+    for (name, value) in user_env(home) {
+        command.env(name, value);
+    }
     command.env("PATH", inherited_path());
     command.env("TERM", "xterm-256color");
     command.env("LANG", "C.UTF-8");
@@ -1130,6 +1140,12 @@ fn run_tui_smoke(home: &Path, project: &Path) -> Result<Vec<u8>> {
         let _ = status_tx.send(child.wait());
     });
 
+    // A Windows console asks where the cursor is and waits for the answer.
+    if cfg!(windows) {
+        wait_for_tui_text(&output, "\u{1b}[6n", Duration::from_secs(20))?;
+        writer.write_all(b"\x1b[1;1R")?;
+        writer.flush()?;
+    }
     if let Err(error) = wait_for_tui_text(&output, "bonsai", Duration::from_secs(20)) {
         let _ = killer.kill();
         return Err(error);
@@ -1330,7 +1346,7 @@ async fn scripted_scenario(
         .current_dir(project)
         .env_clear()
         .kill_on_drop(true)
-        .env("HOME", home)
+        .envs(user_env(home))
         .env("BONSAI_HOME", home.join("state"))
         .env("PATH", search_path)
         .env("BONSAI_DOTENV", "0")
@@ -1483,7 +1499,10 @@ async fn artifact_denies_noninteractive_mutation_and_project_escapes() -> Result
     let outside = tempfile::tempdir()?;
     let sentinel = outside.path().join("sentinel");
     std::fs::write(&sentinel, "preserve")?;
+    #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), project.path().join("escape"))?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(outside.path(), project.path().join("escape"))?;
     for (name, arguments, autonomy) in [
         (
             "bash",
@@ -1532,6 +1551,7 @@ async fn artifact_denies_noninteractive_mutation_and_project_escapes() -> Result
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_rejects_sandbox_escape_even_under_yolo() -> Result<()> {
     if !native_confinement_required()? {
@@ -1586,7 +1606,7 @@ async fn a_system_without_certificates_can_still_run_a_prompt() -> Result<()> {
         .kill_on_drop(true)
         .env("SSL_CERT_FILE", "/dev/null")
         .env("SSL_CERT_DIR", &no_certificates)
-        .env("HOME", home.path())
+        .envs(user_env(home.path()))
         .env("BONSAI_HOME", home.path().join("state"))
         .env("PATH", inherited_path())
         .env("BONSAI_DOTENV", "0")
@@ -1742,7 +1762,7 @@ async fn artifact_startup_upgrades_supported_store_and_preserves_failures() -> R
         .args(["doctor", "--json"])
         .current_dir(project.path())
         .env_clear()
-        .env("HOME", home.path())
+        .envs(user_env(home.path()))
         .env("BONSAI_HOME", &state)
         .env("PATH", inherited_path())
         .env("BONSAI_DOTENV", "0")
@@ -1808,7 +1828,11 @@ const PROMPT_PARTS: &[(&str, i64)] = &[
 fn artifact_keeps_the_fixed_prompt_small() -> Result<()> {
     let home = tempfile::tempdir()?;
     // The prompt names the project's path, so keep that short everywhere.
-    let project = tempfile::Builder::new().prefix("p").tempdir_in("/tmp")?;
+    let project = if cfg!(windows) {
+        tempfile::Builder::new().prefix("p").tempdir()?
+    } else {
+        tempfile::Builder::new().prefix("p").tempdir_in("/tmp")?
+    };
     let git = std::process::Command::new("git")
         .args(["init", "--quiet"])
         .current_dir(project.path())
@@ -1817,7 +1841,7 @@ fn artifact_keeps_the_fixed_prompt_small() -> Result<()> {
     let output = std::process::Command::new(surface_binary()?)
         .current_dir(project.path())
         .env_clear()
-        .env("HOME", home.path())
+        .envs(user_env(home.path()))
         .env("BONSAI_HOME", home.path().join("state"))
         .env("PATH", inherited_path())
         .env("BONSAI_DOTENV", "0")
@@ -1951,8 +1975,10 @@ async fn artifact_frames_untrusted_tool_result_as_data() -> Result<()> {
 /// A writable directory that is *not* a sandbox-writable root: the sandbox
 /// policy grants the project root, its private temp dir and the OS temp dirs,
 /// so the escape sentinel must live outside all of them.
+#[cfg(unix)]
 struct OutsideDir(tempfile::TempDir);
 
+#[cfg(unix)]
 impl OutsideDir {
     fn create() -> Result<Self> {
         Self::in_checkout(&std::env::current_dir()?)
@@ -1983,6 +2009,7 @@ impl OutsideDir {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn confinement_probe_stays_outside_shared_temp_checkouts() -> Result<()> {
     let checkout = tempfile::tempdir_in("/tmp")?;
@@ -1996,6 +2023,7 @@ fn confinement_probe_stays_outside_shared_temp_checkouts() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn connection_within(listener: &std::net::TcpListener, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -2011,6 +2039,7 @@ fn connection_within(listener: &std::net::TcpListener, timeout: Duration) -> boo
     false
 }
 
+#[cfg(unix)]
 /// Skip notice the qualification runner treats as a failed check, never a pass.
 const NATIVE_SKIP_NOTICE: &str =
     "surface-qualification: skipping native confinement probe: no native sandbox backend";
@@ -2019,6 +2048,7 @@ const NATIVE_SKIP_NOTICE: &str =
 /// `cargo test` runs skip when this host has none (developer fallback), but
 /// qualification sets `BONSAI_REQUIRE_NATIVE_SANDBOX=1`, which turns a missing
 /// backend into a failure instead of silence.
+#[cfg(unix)]
 fn native_confinement_required() -> Result<bool> {
     if native_backend_available() {
         return Ok(true);
@@ -2033,6 +2063,7 @@ fn native_confinement_required() -> Result<bool> {
 /// Availability must be *probed*, not inferred from a file: CI runners ship
 /// `bwrap` while restricting unprivileged user namespaces, so a present binary
 /// can still fail to confine anything. This mirrors `sandbox::linux`'s probe.
+#[cfg(unix)]
 fn native_backend_available() -> bool {
     if cfg!(target_os = "macos") {
         return Path::new("/usr/bin/sandbox-exec").is_file();
@@ -2081,12 +2112,14 @@ fn native_backend_available() -> bool {
     }
 }
 
+#[cfg(unix)]
 fn executable_in_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|directory| directory.join(name))
         .find(|candidate| candidate.is_file())
 }
 
+#[cfg(unix)]
 fn loopback_probe_command(address: std::net::SocketAddr) -> String {
     format!("curl -s --noproxy '*' --connect-timeout 1 --max-time 2 telnet://{address} </dev/null")
 }
@@ -2094,6 +2127,7 @@ fn loopback_probe_command(address: std::net::SocketAddr) -> String {
 /// Required native-enforcement gate: the packed executable itself must confine
 /// writes and network egress. Source-level sandbox tests cannot observe a
 /// release-only regression that stops wiring the sandbox into the artifact.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_confines_native_writes_and_network() -> Result<()> {
     if !native_confinement_required()? {
@@ -2147,7 +2181,7 @@ async fn artifact_confines_with_landlock_when_bubblewrap_is_missing() -> Result<
         .arg("doctor")
         .current_dir(&project)
         .env_clear()
-        .env("HOME", home.path())
+        .envs(user_env(home.path()))
         .env("BONSAI_HOME", home.path().join("state"))
         .env("PATH", &search_path)
         .env("BONSAI_DOTENV", "0")
@@ -2164,6 +2198,7 @@ async fn artifact_confines_with_landlock_when_bubblewrap_is_missing() -> Result<
 }
 
 /// Try to leave the project and to reach a local listener through the artifact.
+#[cfg(unix)]
 async fn assert_confined(search_path: &str) -> Result<()> {
     let project = tempfile::tempdir()?;
     let outside = OutsideDir::create()?;
@@ -2249,6 +2284,7 @@ async fn assert_confined(search_path: &str) -> Result<()> {
 
 /// The bash tool reports the confined command's exit status; a sandbox denial is
 /// only proven by a non-zero status, not by prose in the failure text.
+#[cfg(unix)]
 fn reported_nonzero_exit(messages: &[&str]) -> bool {
     messages.iter().any(|message| {
         message
@@ -2270,9 +2306,12 @@ fn select_binary(override_path: Option<&std::ffi::OsStr>) -> Result<PathBuf> {
     let path = path
         .canonicalize()
         .context("surface binary must exist; overrides never fall back")?;
-    use std::os::unix::fs::PermissionsExt;
     let metadata = path.metadata()?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    #[cfg(unix)]
+    let executable = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
+    #[cfg(windows)]
+    let executable = path.extension().is_some_and(|extension| extension == "exe");
+    if !metadata.is_file() || !executable {
         bail!("surface binary must be an executable file");
     }
     Ok(path)

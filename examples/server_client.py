@@ -155,6 +155,8 @@ def main() -> None:
             print("Mutation outcome unknown. Check current state before retrying.", file=sys.stderr)
             print(f"For an identical retry, use {retry}", file=sys.stderr)
         raise
+    # A Windows pipe uses an old code page by default.
+    sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False))
 
 
