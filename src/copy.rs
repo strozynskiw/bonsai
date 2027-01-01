@@ -496,6 +496,54 @@ mod tests {
         assert!(!is_text_item(&group));
     }
 
+    /// Copies text and an image through the real clipboard of this computer.
+    /// Another program holds its own handle, so the reads use a second one.
+    #[test]
+    #[ignore = "replaces what is on the clipboard of this computer"]
+    fn real_clipboard_carries_text_and_images_between_programs() {
+        let copied = "first line\nzażółć 🌲\n  indented";
+        let writer = Clipboard::system();
+        writer.set_text(copied).expect("text can be copied");
+        let text = Clipboard::system().get_text().expect("text can be read");
+        assert_eq!(
+            text.map(|text| text.replace("\r\n", "\n")).as_deref(),
+            Some(copied)
+        );
+        assert_eq!(
+            Clipboard::system()
+                .get_image()
+                .expect("no image is not an error"),
+            None
+        );
+
+        let rgba: Vec<u8> = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].concat();
+        let mut other = arboard::Clipboard::new().expect("the clipboard opens");
+        other
+            .set_image(arboard::ImageData {
+                width: 3,
+                height: 1,
+                bytes: rgba.clone().into(),
+            })
+            .expect("an image can be copied");
+        let image = Clipboard::system()
+            .get_image()
+            .expect("an image can be read");
+        assert_eq!(
+            image,
+            Some(ClipboardImage {
+                width: 3,
+                height: 1,
+                rgba
+            })
+        );
+        assert_eq!(
+            Clipboard::system()
+                .get_text()
+                .expect("no text is not an error"),
+            None
+        );
+    }
+
     /// `SystemClipboard::with_handle` caches the `arboard::Clipboard` for
     /// the instance lifetime — critical on Wayland where the data offer
     /// is tied to the handle's lifetime. A `set_text` → `get_text`

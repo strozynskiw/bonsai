@@ -49,6 +49,12 @@ jobs:
         CARGO_INCREMENTAL: "0"
         RUST_MIN_STACK: "16777216"
       run: cargo test --locked --profile quick --bin bonsai native_store_keeps -- --ignored
+    - name: Copy and paste through the Windows clipboard
+      if: ${{ !cancelled() }}
+      env:
+        CARGO_INCREMENTAL: "0"
+        RUST_MIN_STACK: "16777216"
+      run: cargo test --locked --profile quick --bin bonsai real_clipboard_carries -- --ignored
     # Integration tests build the program itself, which is what gets installed.
     - name: Install and upgrade the program
       if: ${{ !cancelled() }}
