@@ -37,7 +37,12 @@ pub(crate) fn parse_sandbox_command(input: &str) -> Result<SandboxCommandRequest
 
 /// Message when enabling is requested but no backend exists on this host.
 pub(crate) fn sandbox_unavailable_message() -> String {
-    "Sandbox unavailable: no OS backend on this platform. Nothing was enabled.".to_string()
+    if cfg!(windows) {
+        "Sandbox unavailable: Bonsai has none on Windows yet. Nothing was enabled."
+    } else {
+        "Sandbox unavailable: no OS backend on this platform. Nothing was enabled."
+    }
+    .to_string()
 }
 
 pub(crate) fn sandbox_set_message(on: bool, sandbox: &CommandSandbox) -> String {

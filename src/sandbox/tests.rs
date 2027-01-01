@@ -108,6 +108,28 @@ fn unavailable_backend_reports_no_capabilities() {
     assert_eq!(SandboxBackend::Unavailable.label(), "none");
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_never_counts_as_protected() {
+    use crate::tool::ApprovalLevel;
+
+    let project = tempfile::tempdir().unwrap();
+    let sandbox = CommandSandbox::new(detect_backend(), project.path());
+    // As `BONSAI_SANDBOX=1` or a saved setting would ask for.
+    sandbox.set_enabled(true);
+    sandbox.set_network_mode(NetworkMode::Auto);
+    assert!(!sandbox.is_active());
+    assert!(!sandbox.process_network_denied());
+    assert!(!sandbox.auto_https_available());
+    assert!(sandbox.offline_filter().is_none());
+    assert!(sandbox.may_write(project.path()));
+    assert_eq!(
+        sandbox.bash_level(ApprovalLevel::AutoAccept),
+        ApprovalLevel::Balanced
+    );
+    assert!(sandbox.network_summary().starts_with("no sandbox"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn bubblewrap_backend_reports_capabilities() {

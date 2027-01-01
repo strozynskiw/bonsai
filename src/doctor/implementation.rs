@@ -683,12 +683,7 @@ struct SandboxProbeRun {
 async fn sandbox_check(sandbox: &CommandSandbox, project_root: &Path) -> DoctorCheck {
     let backend = sandbox.backend();
     if !backend.is_available() {
-        return DoctorCheck::warning(
-            "sandbox",
-            "Sandbox",
-            "No supported OS sandbox backend is available.",
-            "Keep autonomy at ask or conservative; on Linux install Bubblewrap or use a kernel with Landlock (5.13 or newer), then rerun `/doctor`.",
-        );
+        return missing_sandbox_check(cfg!(windows));
     }
     if !sandbox.is_active() {
         return DoctorCheck::warning(
@@ -703,6 +698,21 @@ async fn sandbox_check(sandbox: &CommandSandbox, project_root: &Path) -> DoctorC
         return partial_sandbox_check(&backend, sandbox.deny_network());
     }
     sandbox_probe_check(backend.label(), sandbox.deny_network(), outcome)
+}
+
+fn missing_sandbox_check(windows: bool) -> DoctorCheck {
+    let (detail, action) = if windows {
+        (
+            "Bonsai has no sandbox on Windows yet. A command that runs can change any file you can change, and can use the network.",
+            "Keep autonomy at ask or conservative, and read a command before you approve it.",
+        )
+    } else {
+        (
+            "No supported OS sandbox backend is available.",
+            "Keep autonomy at ask or conservative; on Linux install Bubblewrap or use a kernel with Landlock (5.13 or newer), then rerun `/doctor`.",
+        )
+    };
+    DoctorCheck::warning("sandbox", "Sandbox", detail, action)
 }
 
 /// The fallback works, but it is worth knowing what it leaves open.
@@ -1567,6 +1577,15 @@ default_base_url = "http://localhost:11434/v1"
             assert!(check.summary.contains(expected), "{}", check.summary);
             assert!(check.next_action.unwrap().contains("Bubblewrap"));
         }
+    }
+
+    #[test]
+    fn a_missing_sandbox_is_explained_for_the_system() {
+        let windows = missing_sandbox_check(true);
+        assert!(windows.summary.contains("any file you can change"));
+        assert!(!windows.next_action.unwrap().contains("Bubblewrap"));
+        let elsewhere = missing_sandbox_check(false);
+        assert!(elsewhere.next_action.unwrap().contains("Bubblewrap"));
     }
 
     #[test]
