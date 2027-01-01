@@ -23,7 +23,14 @@ use oxc::span::{GetSpan, SourceType};
 // context editing, responsive planning and the agent, skill and MCP pages.
 const MAX_GZIP_BYTES: usize = 165_000;
 
+/// The main thread runs the agent. Linux and macOS give it 8 MiB; the Windows
+/// linker's 1 MiB is too little for a subagent.
+const WINDOWS_MAIN_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() -> Result<()> {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo::rustc-link-arg-bins=/STACK:{WINDOWS_MAIN_STACK_BYTES}");
+    }
     let root = std::env::var_os("CARGO_MANIFEST_DIR").context("Missing CARGO_MANIFEST_DIR")?;
     let source_dir = Path::new(&root).join("src/server/ui/assets");
     let output = std::env::var_os("OUT_DIR").context("Missing OUT_DIR")?;
