@@ -35,7 +35,10 @@ pub(crate) fn format_hooks_view(extensions: &ExtensionRegistry) -> String {
         .filter(|status| matches!(status.id, ExtensionId::Hook(_)))
         .collect();
     if hooks.is_empty() {
-        return "Hooks: none configured.".to_string();
+        return "No hooks yet. A hook runs your command around an edit, a shell command or a \
+                session, such as a formatter after each write.\n\nAsk bonsai to add one, or add \
+                [[hooks]] to .bonsai/config.toml."
+            .to_string();
     }
     let mut lines = vec!["Hooks:".to_string()];
     for status in hooks {
@@ -135,7 +138,9 @@ mod tests {
     #[test]
     fn view_reports_no_hooks() {
         let extensions = ExtensionRegistry::new();
-        assert_eq!(format_hooks_view(&extensions), "Hooks: none configured.");
+        let view = format_hooks_view(&extensions);
+        assert!(view.starts_with("No hooks yet."), "{view}");
+        assert!(view.contains("[[hooks]] to .bonsai/config.toml"), "{view}");
     }
 
     #[tokio::test]

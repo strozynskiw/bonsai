@@ -161,14 +161,54 @@ fn skill_detail_lines(row: &SkillRow) -> Vec<Line<'static>> {
     } else {
         // Logical lines only — the Paragraph wraps at `width` on render, and
         // `wrapped_line_count` accounts for that in the scroll-max math below.
-        for body_line in row.body.lines() {
+        for body_line in join_wrapped_lines(&row.body) {
             lines.push(Line::from(Span::styled(
-                body_line.to_string(),
+                body_line,
                 theme::body(theme::palette().text),
             )));
         }
     }
     lines
+}
+
+/// Joins Markdown prose that its author wrapped by hand, so the panel can wrap
+/// it once at its own width. Code, tables, headings and list items keep their lines.
+fn join_wrapped_lines(body: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut fenced = false;
+    let mut in_prose = false;
+    for line in body.lines() {
+        let text = line.trim_start();
+        let fence = text.starts_with("```") || text.starts_with("~~~");
+        let listed = is_list_item(text);
+        let heading_or_table = text.starts_with(['#', '|']);
+        let continues = in_prose
+            && !(text.is_empty() || fence || listed || heading_or_table || text.starts_with('>'));
+        match lines.last_mut() {
+            Some(previous) if continues => {
+                previous.push(' ');
+                previous.push_str(text);
+            }
+            _ => lines.push(line.to_string()),
+        }
+        fenced ^= fence;
+        let code = !continues && !listed && line.starts_with("    ");
+        // Two trailing spaces or a backslash ask for a line break.
+        let hard_break = line.ends_with("  ") || line.ends_with('\\');
+        in_prose = !(fenced || fence || code || hard_break || heading_or_table || text.is_empty());
+    }
+    lines
+}
+
+fn is_list_item(text: &str) -> bool {
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| text.starts_with(marker))
+    {
+        return true;
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && (text[digits..].starts_with(". ") || text[digits..].starts_with(") "))
 }
 
 /// Max detail scroll for the selected skill — total wrapped body height minus
@@ -179,4 +219,41 @@ pub(super) fn skill_detail_max_scroll(area: Rect, rows: &[SkillRow], cursor: usi
     };
     let (_, detail_area, _) = list_detail_regions(area, list_split(area));
     detail_max_scroll(detail_pane_inner(detail_area), &skill_detail_lines(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_wrapped_lines;
+
+    #[test]
+    fn hand_wrapped_prose_joins_and_everything_else_keeps_its_lines() {
+        let body = "# Title\nFirst line\ngoes on.\n\n1. Identify the\n   surface.\n2. Next\n\n\
+                    ```sh\none\ntwo\n```\nAfter\ncode.\n\n| a |\n| b |\n\n    indented\n    code\n\
+                    \nBreak  \nhere";
+        assert_eq!(
+            join_wrapped_lines(body),
+            [
+                "# Title",
+                "First line goes on.",
+                "",
+                "1. Identify the surface.",
+                "2. Next",
+                "",
+                "```sh",
+                "one",
+                "two",
+                "```",
+                "After code.",
+                "",
+                "| a |",
+                "| b |",
+                "",
+                "    indented",
+                "    code",
+                "",
+                "Break  ",
+                "here",
+            ]
+        );
+    }
 }

@@ -31,7 +31,7 @@ session, so it only explains what to use instead. See
 | `/find` | — | find text in this session's messages, tool output and patches (also `F7`) | no |
 | `/usage` | — | cross-project usage dashboard (6 tabs + heatmap) | no |
 | `/doctor` | `[json] [online]` | runtime diagnostics ([Troubleshooting](troubleshooting.md)) | yes |
-| `/bug` | `<description>` | build a local, user-reviewed support bundle | yes |
+| `/bug` | `<description>` | prepare a bug report that you check before sending | yes |
 | `/update` | — | check for the newest signed release and install it in the background; outcome lands in the chat (CLI: `bonsai update [--check]`) | no |
 | `/whats-new` | — | reopen this release's highlights, shown once after an update | no |
 

@@ -383,7 +383,7 @@ impl Inspection {
                         .and_then(|ids| ids.last())
                         .copied()
                 };
-                target.map_or(View::Work, View::Read)
+                target.map_or(View::Files, View::Read)
             }
         };
         Self {

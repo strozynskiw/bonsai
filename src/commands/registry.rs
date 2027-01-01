@@ -219,7 +219,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/episodes",
-        description: "Show the episode ledger (task-scoped context lifecycle)",
+        description: "See this chat's tasks and bring back archived ones",
         usage_hint: None,
         surface: tui_only_no_args(
             "/episodes is a TUI command — type /episodes inside the bonsai TUI to see episode lifecycle.",
@@ -333,7 +333,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/doctor",
-        description: "Diagnose release-critical runtime dependencies",
+        description: "Check that bonsai and the tools it needs work",
         usage_hint: Some("[json] [online]"),
         surface: both(),
         submit: None,
@@ -350,7 +350,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/bug",
-        description: "Build a local, user-reviewed support bundle",
+        description: "Prepare a bug report that you check before sending",
         usage_hint: Some("<description of the problem>"),
         surface: both(),
         submit: None,

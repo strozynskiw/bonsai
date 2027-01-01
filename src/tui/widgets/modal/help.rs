@@ -320,7 +320,10 @@ const KEY_GROUPS: &[(&str, &[(Keys, &str)])] = &[
     (
         "Run",
         &[
-            (Fixed("Enter"), "send; queue while a run is active"),
+            (
+                Fixed("Enter"),
+                "send; during a run, the agent reads it at its next step",
+            ),
             (
                 Fixed("! at the start"),
                 "run the draft as a shell command; Esc stops it",
