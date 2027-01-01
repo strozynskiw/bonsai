@@ -624,7 +624,8 @@ fn release_platform_claims_match_installer_and_workflow() {
             "website omits supported target `{label}`"
         );
     }
-    for unsupported in ["Windows", "musl Linux", "BSD", "32-bit systems"] {
+    assert!(GETTING_STARTED.contains("There is no sandbox on Windows"));
+    for unsupported in ["Musl Linux", "BSD", "32-bit systems"] {
         assert!(
             GETTING_STARTED.contains(unsupported),
             "getting-started guide omits unsupported platform `{unsupported}`"

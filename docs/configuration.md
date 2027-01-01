@@ -281,7 +281,8 @@ verification incomplete, just like `python -m unittest`. The Windows Python
 launcher also works for unittest and pytest result checks, including
 `py -3 -m unittest` and `py.exe -3.12 -m pytest`. For package scripts such
 as `npm.cmd test` and `bun run test`, a Node summary with no tests run also
-leaves verification incomplete. Native Windows support is still in progress.
+leaves verification incomplete. Bonsai on Windows is a
+[preview](getting-started.md#windows-preview).
 
 For a Make project, ask the agent to run `make test` from the project root.
 Bonsai can use that exact command as test evidence when it runs on the

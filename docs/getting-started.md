@@ -77,9 +77,44 @@ the leading `v`. Replace `vX.Y.Z` with that tag in either option below.
 - For a source build, insert `--tag vX.Y.Z` before `--locked`.
 
 Bonsai is developed and tested on macOS 13+ (Apple Silicon and Intel) and Ubuntu
-22.04+ (x86-64 and arm64); other glibc distributions are best effort. Windows,
-musl Linux, BSD, and 32-bit systems are not supported. Prebuilt binaries cover
-macOS (Apple Silicon and Intel) and Linux glibc (x86-64 and arm64).
+22.04+ (x86-64 and arm64); other glibc distributions are best effort. Windows is
+a [preview](#windows-preview). Musl Linux, BSD, and 32-bit systems are not
+supported. Prebuilt binaries cover macOS (Apple Silicon and Intel) and Linux
+glibc (x86-64 and arm64).
+
+### Windows (preview)
+
+The first release with a Windows build is the one after 0.13.0. Until then the
+installer stops with a message that there is no build for your system.
+
+> **There is no sandbox on Windows.** A command that runs can change any file
+> you can change, and can use the network. Bonsai asks before risky commands,
+> also at `auto-accept`, but nothing limits a command after you approve it. Do
+> not use `yolo` there.
+
+You need [Git for Windows](https://gitforwindows.org), because Bonsai runs
+commands in the Bash that comes with it. Then run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.ps1 | iex
+```
+
+It checks the same signature and checksums as on other systems, installs to
+`.local\bin` in your user folder and adds that folder to your `PATH`. Open a new
+terminal afterwards. `bonsai update` and automatic updates work too. On Windows
+for ARM the x86-64 build runs by emulation.
+
+Other limits of the preview:
+
+- `/rewind` and `/fork` are missing. Use Git to return to an earlier state.
+- There is no Desktop app.
+- [Automatic web reads](sandbox.md#first-network-request) stay off, because
+  they need a sandbox that blocks the network.
+- Commands use Bash syntax, not PowerShell or `cmd`.
+
+The unit tests and the installer are tested on Windows. Few people have used it
+for daily work yet, so please
+[report problems](https://github.com/strozynskiw/bonsai/issues).
 
 ### Quick checks
 

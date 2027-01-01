@@ -125,7 +125,8 @@ See [Configuration](configuration.md), [MCP](mcp.md), [Hooks](hooks.md),
 
 ## What bonsai is not (yet)
 
-Windows support and a stable (v1) server API are wanted but have no date. A
+Windows is a [preview without a sandbox](getting-started.md#windows-preview).
+Full support and a stable (v1) server API are wanted but have no date. A
 hosted service, an SDK, and a plugin marketplace are not planned. The local
 server and the editor (ACP) surface ship now as previews, deliberately outside
 the 1.0 stability contract. See the GitHub
