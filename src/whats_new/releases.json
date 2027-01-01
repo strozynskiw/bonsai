@@ -1,6 +1,36 @@
 {
   "releases": [
     {
+      "version": "0.14.0",
+      "date": "2027-01-01",
+      "highlights": [
+        {
+          "title": "Ask a side question with /btw",
+          "detail": "Get an answer about the chat without adding anything to it, even while the agent works. It works in the terminal and the browser."
+        },
+        {
+          "title": "Work with Jupyter notebooks",
+          "detail": "Bonsai reads and edits notebooks cell by cell, and the change you approve shows cells instead of raw JSON."
+        },
+        {
+          "title": "Match your terminal's light or dark look",
+          "detail": "Run /theme auto to switch between two themes you choose when your terminal's background changes. On Windows it always uses the dark one."
+        },
+        {
+          "title": "Rename your chats",
+          "detail": "Use /rename or the chat menu in the browser. The agent keeps the title you chose."
+        },
+        {
+          "title": "Use your own checks and get JSON answers",
+          "detail": "Hooks can check your messages and hold the agent until your check passes. In scripts, --output-schema returns JSON in the shape you need."
+        },
+        {
+          "title": "Do more on Windows",
+          "detail": "Rewind and Fork now work, and so do commands in editors and programs that ask questions. Windows still has no sandbox."
+        }
+      ]
+    },
+    {
       "version": "0.13.1",
       "date": "2027-01-01",
       "highlights": [
