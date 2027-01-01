@@ -104,6 +104,12 @@ It checks the same signature and checksums as on other systems, installs to
 terminal afterwards. `bonsai update` and automatic updates work too. On Windows
 for ARM the x86-64 build runs by emulation.
 
+If you want the sandbox, use Bonsai in
+[WSL 2](https://learn.microsoft.com/windows/wsl/install) instead. Install
+Bubblewrap there with `sudo apt install bubblewrap`, then the
+[Linux CLI](#install-the-cli) in a version after 0.13.0. Keep projects in your
+Linux home folder rather than under `/mnt/c`.
+
 Other limits of the preview:
 
 - `/rewind` and `/fork` are missing. Use Git to return to an earlier state.

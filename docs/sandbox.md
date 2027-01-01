@@ -22,6 +22,14 @@ yolo does not turn the sandbox off; leaving confinement is always an explicit
 | Windows | none | Commands run with all your rights. Bonsai asks as it does without a sandbox, so Bash `auto-accept` keeps the prompts of `balanced`. See the [Windows preview](getting-started.md#windows-preview). |
 | Other | none | `/sandbox on` reports that no backend is available. Autonomy and permission rules still apply, but no OS confinement is claimed. |
 
+### WSL
+
+WSL lets Linux programs start Windows programs, which would run outside the
+sandbox. Under Bubblewrap Bonsai hides the connection for this (`/run/WSL`), so
+programs like `cmd.exe` and `explorer.exe` do not start in a sandboxed command.
+Landlock cannot hide it. Install Bubblewrap in WSL, for example with
+`sudo apt install bubblewrap`, and check the result with `bonsai doctor`.
+
 ### Landlock fallback
 
 Bubblewrap stays the first choice. Landlock takes over when `bwrap` is not

@@ -10,6 +10,10 @@ use tokio::process::Command;
 use super::policy::SandboxPolicy;
 use super::{SandboxBackend, SpawnDecision};
 
+/// Sockets through which WSL starts Windows programs. Such a program runs
+/// outside the sandbox, with all rights of the user and the network.
+const WSL_SOCKETS: &str = "/run/WSL";
+
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +110,9 @@ pub(super) fn wrap(
         cmd.arg("--bind-try").arg(root).arg(root);
     }
 
+    // Last, so that no writable root brings the sockets back.
+    hide_folder(&mut cmd, Path::new(WSL_SOCKETS));
+
     let network_denied = policy.deny_network && backend.supports_network_deny();
     if !network_denied {
         cmd.arg("--share-net");
@@ -135,10 +142,60 @@ pub(super) fn wrap(
     )
 }
 
+/// Cover `folder` with an empty one. Bubblewrap cannot create a missing folder
+/// on the read-only root, so a folder that does not exist is left alone.
+fn hide_folder(command: &mut Command, folder: &Path) {
+    if folder.is_dir() {
+        command.arg("--tmpfs").arg(folder);
+    }
+}
+
 fn network_degradation(policy: &SandboxPolicy, backend: SandboxBackend) -> Option<String> {
     if policy.deny_network && !backend.supports_network_deny() {
         Some("network deny requested but Bubblewrap cannot isolate networking on this host".into())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_folder_covers_its_sockets() {
+        let parent = tempfile::tempdir().unwrap();
+        let folder = parent.path().join("WSL");
+        let arguments = |folder: &Path| {
+            let mut command = Command::new("bwrap");
+            hide_folder(&mut command, folder);
+            command
+                .as_std()
+                .get_args()
+                .map(std::ffi::OsStr::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert!(arguments(&folder).is_empty());
+
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("1_interop");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let hidden = arguments(&folder);
+        assert_eq!(hidden, ["--tmpfs".into(), folder.clone().into_os_string()]);
+
+        let Some(SandboxBackend::Bubblewrap { executable, .. }) = detect_backend() else {
+            return;
+        };
+        let sees_socket = |hidden: &[std::ffi::OsString]| {
+            let status = StdCommand::new(&executable)
+                .args(["--unshare-all", "--ro-bind", "/", "/"])
+                .args(hidden)
+                .args(["--", "/bin/sh", "-c", r#"test -S "$0""#])
+                .arg(&socket)
+                .status();
+            status.unwrap().success()
+        };
+        assert!(sees_socket(&[]));
+        assert!(!sees_socket(&hidden));
     }
 }
