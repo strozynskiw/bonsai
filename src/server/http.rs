@@ -1294,7 +1294,6 @@ fn saved_plan_summary(plan: &crate::storage::SavedPlanSummary) -> Value {
 }
 
 /// The controller of a loaded session, or `409 resume_required`.
-#[cfg(unix)]
 fn checkpoint_failure(error: super::controller::RewindError) -> Failure {
     use super::controller::RewindError;
     match error {
@@ -2055,7 +2054,6 @@ mod contract_tests {
             "Review fixes for [\"calc.py\"]\n\n1. Fix — calc.py:2\nSimplify return\n    result = a + b\n\n2. Ask — test.py\nWhat is covered?\n"
         );
         assert!(prompt.contains("review-selection"));
-        #[cfg(unix)]
         {
             let fork: super::super::controller::ForkRequest =
                 serde_json::from_value(fixture["requests"]["fork"].clone()).unwrap();

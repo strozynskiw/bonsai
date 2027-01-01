@@ -319,7 +319,6 @@ pub(super) fn render_review_scope_picker(f: &mut Frame, area: Rect, app: &AppSta
     render_decision_popup(f, area, app, "Review", layout);
 }
 
-#[cfg(unix)]
 pub(super) fn rewind_layout(
     checkpoints: &[(i64, String)],
     cursor: usize,
@@ -331,7 +330,6 @@ pub(super) fn rewind_layout(
     (header, body, footer)
 }
 
-#[cfg(unix)]
 pub(super) fn fork_layout(
     checkpoints: &[(i64, String)],
     cursor: usize,
@@ -353,7 +351,6 @@ pub(super) fn fork_layout(
     (header, body, footer)
 }
 
-#[cfg(unix)]
 fn checkpoint_body(
     checkpoints: &[(i64, String)],
     cursor: usize,

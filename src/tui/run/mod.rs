@@ -87,7 +87,6 @@ pub(super) use event_loop::{
     local_model_wizard_state_for_input, open_background_task_list,
     start_delete_selected_background_task,
 };
-#[cfg(unix)]
 pub(super) use persistence::apply_session_rewind;
 pub(super) use persistence::{
     OtherCheckout, refresh_session_completion_choices, resume_session, resume_session_or_reopen,

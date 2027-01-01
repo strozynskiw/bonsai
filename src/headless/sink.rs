@@ -108,7 +108,6 @@ impl HeadlessSink {
         self.finish_pending_writes()
     }
 
-    #[cfg(unix)]
     pub(crate) fn finish_rewind(&self, session: SessionId, output: &str) -> Result<()> {
         match self.format {
             OutputFormat::Text => self.write_stdout(&format!("{output}\n")),

@@ -333,7 +333,6 @@ impl HeadlessError {
 }
 
 pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, HeadlessError> {
-    #[cfg(unix)]
     if let PromptSource::Inline(input) = &config.prompt
         && input.split_whitespace().next() == Some("/rewind")
     {
@@ -376,7 +375,6 @@ pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, He
     }
 }
 
-#[cfg(unix)]
 async fn run_rewind(
     config: &HeadlessConfig,
     input: &str,

@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 mod checks_tests;
 mod context_tests;
 mod finish_tests;
-#[cfg(unix)]
 mod fork_tests;
 mod history_tests;
 mod image_tests;
@@ -22,7 +21,6 @@ mod model_alias_tests;
 mod output_tests;
 mod queue_tests;
 mod resume_tests;
-#[cfg(unix)]
 mod rewind_tests;
 mod router_tests;
 mod search_tests;
@@ -1525,7 +1523,6 @@ async fn plan_selection_comments_validate_scope_range_revision_and_retry_without
     assert!(context.contains("Parser plan"));
     assert!(context.contains("Stay in planning mode"));
     assert!(context.contains("plan-selection"));
-    #[cfg(unix)]
     {
         let entries = h.f.db.storage.list_turn_checkpoints(h.f.id).await.unwrap();
         assert_eq!(

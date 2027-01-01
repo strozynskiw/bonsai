@@ -1482,7 +1482,7 @@ async fn ensure_nothing_waits_inside(storage: &Storage, point: &RecoveryPoint) -
     let open = storage.open_recovery_points().await?;
     let ids: Vec<&str> = open
         .iter()
-        .filter(|inside| same_folder(&inside.repository_path, worktree))
+        .filter(|inside| crate::util::paths::same_folder(&inside.repository_path, worktree))
         .map(|inside| inside.id.as_str())
         .collect();
     anyhow::ensure!(
@@ -1499,10 +1499,9 @@ async fn ensure_nothing_waits_inside(storage: &Storage, point: &RecoveryPoint) -
 async fn include_in_enclosing_result(storage: &Storage, point: &RecoveryPoint) -> Result<()> {
     let open = storage.open_recovery_points().await?;
     let enclosing = open.iter().find(|enclosing| {
-        enclosing
-            .worktree_path
-            .as_deref()
-            .is_some_and(|worktree| same_folder(&point.repository_path, worktree))
+        enclosing.worktree_path.as_deref().is_some_and(|worktree| {
+            crate::util::paths::same_folder(&point.repository_path, worktree)
+        })
     });
     // A run that is still going captures its own result in the end.
     if let Some(enclosing) = enclosing.filter(|point| point.state == RecoveryState::Ready) {
@@ -1515,11 +1514,6 @@ async fn include_in_enclosing_result(storage: &Storage, point: &RecoveryPoint) -
 /// an empty path leaves, which would show in messages and prompts.
 fn project_in(worktree: &Path, relative: &Path) -> PathBuf {
     worktree.join(relative).components().collect()
-}
-
-fn same_folder(left: &Path, right: &Path) -> bool {
-    left == right
-        || matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
 }
 
 async fn ensure_not_live(storage: &Storage, point: &RecoveryPoint) -> Result<()> {

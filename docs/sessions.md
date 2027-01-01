@@ -268,7 +268,7 @@ with the session. The first `/pr` for that commit adds them to the description.
 
 ## Rewind a prompt
 
-On macOS and Linux, `/rewind` lists up to ten recent prompts submitted while the current session was idle.
+`/rewind` lists up to ten recent prompts submitted while the current session was idle.
 Use **c** to restore code, **v** to restore conversation, or **Enter** to
 restore both. Headless `bonsai -p '/rewind'` restores both for the latest
 checkpoint, and accepts a `code` or `conversation` argument. Use `-c <id>`
@@ -313,7 +313,8 @@ fork has its first turn, as after a rewind.
   [changes that conflict](recovery.md#resolve-conflicts). Changes in another
   session's worktree are not copied into a fork.
 
-Forking needs macOS or Linux, a trusted Git project and an idle session. The
+Forking needs a trusted Git project and an idle session. On Windows the terminal
+closes and shows the command that opens the fork. The
 [web UI](server.md#recovery) has the same feature.
 
 ## Lifecycle

@@ -112,13 +112,16 @@ Linux home folder rather than under `/mnt/c`.
 
 Other limits of the preview:
 
-- `/rewind` and `/fork` are missing. Use Git to return to an earlier state.
+- `/rewind` and `/fork` are missing in 0.13.1. Use Git to return to an earlier
+  state.
+- In 0.13.1, shell commands hang when you use Bonsai [in an editor](acp.md). Use
+  the terminal or the browser.
 - There is no Desktop app.
 - [Automatic web reads](sandbox.md#first-network-request) stay off, because
   they need a sandbox that blocks the network.
 - Commands use Bash syntax, not PowerShell or `cmd`.
 
-The unit tests and the installer are tested on Windows. Few people have used it
+Bonsai's tests run on Windows too. Few people have used it
 for daily work yet, so please
 [report problems](https://github.com/strozynskiw/bonsai/issues).
 

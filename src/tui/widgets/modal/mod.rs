@@ -401,7 +401,6 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
             render_review_scope_picker(f, modal, app, *cursor)
         }
         PickerModal::Finish(form) => finish::render_finish(f, modal, app, form),
-        #[cfg(unix)]
         PickerModal::RewindPicker {
             checkpoints,
             cursor,
@@ -424,7 +423,6 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
                 };
             render_decision_popup(f, modal, app, "Rewind", layout);
         }
-        #[cfg(unix)]
         PickerModal::ForkPicker {
             checkpoints,
             cursor,

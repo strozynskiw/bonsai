@@ -14,7 +14,6 @@ pub(in crate::tui::run) use restore::{
     resume_latest_prior_session, resume_session_inner, rotate_persisted_session,
     set_session_identity_or_default, terminal_session_status,
 };
-#[cfg(unix)]
 pub(in crate::tui) use snapshot::apply_session_rewind;
 #[cfg(test)]
 pub(in crate::tui::run) use snapshot::failed_persistence_flush_for_tests;

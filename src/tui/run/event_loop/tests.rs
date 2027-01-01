@@ -8354,7 +8354,6 @@ async fn isolated_export_writes_to_workspace_but_uses_source_session_identity() 
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn fork_picker_creates_a_session_to_reopen_only_in_a_trusted_project() {
     let root = tempfile::TempDir::new().unwrap();
@@ -8495,6 +8494,11 @@ async fn fork_picker_creates_a_session_to_reopen_only_in_a_trusted_project() {
     )
     .await
     .unwrap();
+    if cfg!(windows) {
+        // Nothing replaces a running program there; a message names the command.
+        assert_eq!(app.session.reopen, None);
+        return;
+    }
     assert_eq!(app.session.reopen, Some(fork));
     assert_eq!(app.task_state, TaskState::Exiting);
     assert_eq!(

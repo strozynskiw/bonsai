@@ -39,7 +39,6 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::DescribeBug => describe_bug(context),
         IdleAction::ExternalReview => external_review(context),
         IdleAction::Finish => finish(context),
-        #[cfg(unix)]
         IdleAction::Fork => fork(context),
         IdleAction::Init => init(context),
         IdleAction::InitWithArgs => init_with_args(context),
@@ -50,7 +49,6 @@ pub(super) fn execute<'a, 'state>(
         IdleAction::PullRequest => pull_request(context),
         IdleAction::Retry => retry(context),
         IdleAction::Review => review(context),
-        #[cfg(unix)]
         IdleAction::Rewind => rewind(context),
         IdleAction::Sandbox => sandbox(context),
         IdleAction::SecurityReview => security_review(context),
@@ -294,7 +292,6 @@ fn external_review<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFutur
     })
 }
 
-#[cfg(unix)]
 /// Execute the registered rewind command.
 fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     open_checkpoints(context, |checkpoints, _| {
@@ -305,7 +302,6 @@ fn rewind<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     })
 }
 
-#[cfg(unix)]
 /// Execute the registered fork command.
 fn fork<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
     open_checkpoints(context, |checkpoints, isolated| {
@@ -319,7 +315,6 @@ fn fork<'a, 'state>(context: IdleContext<'a, 'state>) -> CommandFuture<'a> {
 
 /// List this session's saved prompts. `picker` also learns whether the session
 /// works in its own worktree.
-#[cfg(unix)]
 fn open_checkpoints<'a, 'state>(
     context: IdleContext<'a, 'state>,
     picker: fn(Vec<(i64, String)>, bool) -> crate::tui::event::PickerModal,

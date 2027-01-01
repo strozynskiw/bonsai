@@ -321,9 +321,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::BudgetWarning { .. } => map_budget_warning_key(key),
             PickerModal::ReviewScopePicker { .. } => map_review_scope_picker_key(key),
             PickerModal::Finish(form) => map_finish_key(key, form),
-            #[cfg(unix)]
             PickerModal::RewindPicker { .. } => map_rewind_picker_key(key),
-            #[cfg(unix)]
             PickerModal::ForkPicker { .. } => map_fork_picker_key(key),
             PickerModal::ModelPicker { state, .. } => map_model_picker_key(key, state),
             PickerModal::History(state) => map_history_key(key, state),

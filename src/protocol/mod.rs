@@ -434,7 +434,6 @@ pub enum TranscriptItem {
     },
 }
 
-#[cfg(unix)]
 impl TranscriptItem {
     /// The text of a message the user can send again as it stands. A message
     /// with images is left out, because its text refers to them.

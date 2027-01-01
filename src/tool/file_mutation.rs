@@ -357,7 +357,6 @@ impl<'a> FileMutationGuard<'a> {
             (WriteContentContext::TargetedEdit, _, _) => false,
             _ => true,
         };
-        #[cfg(unix)]
         let rewind = crate::recovery::rewind::PendingMutation::prepare(
             self.project_root,
             project_relative_path,
@@ -375,7 +374,6 @@ impl<'a> FileMutationGuard<'a> {
         })
         .await
         .map_err(|error| mutation_error(error, write_context.message(preflighted.args_path)))?;
-        #[cfg(unix)]
         if let Some(rewind) = rewind {
             rewind.committed(Some(content.as_bytes()));
         }
@@ -404,7 +402,6 @@ impl<'a> FileMutationGuard<'a> {
         project_relative_path: Option<&Path>,
         precondition: WritePrecondition<'_>,
     ) -> Result<()> {
-        #[cfg(unix)]
         let rewind = crate::recovery::rewind::PendingMutation::prepare(
             self.project_root,
             project_relative_path,
@@ -425,7 +422,6 @@ impl<'a> FileMutationGuard<'a> {
                 format!("Failed to delete file: {}", preflighted.args_path),
             )
         })?;
-        #[cfg(unix)]
         if let Some(rewind) = rewind {
             rewind.committed(None);
         }
@@ -653,7 +649,6 @@ pub(crate) enum WritePrecondition<'a> {
     Exact(&'a str),
 }
 
-#[cfg(unix)]
 impl<'a> WritePrecondition<'a> {
     fn checkpoint_bytes(self) -> Option<Option<&'a [u8]>> {
         match self {

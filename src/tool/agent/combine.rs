@@ -795,7 +795,6 @@ impl<'a> Combiner<'a> {
         let run = child
             .run_new_with_budget(spec, self.stop.clone(), share, self.observer.cloned())
             .boxed();
-        #[cfg(unix)]
         let run = crate::recovery::rewind::RewindJournal::outside_project(run);
         let (result, usage, turns, _) = run.await;
         // Whatever it left running ends here, before its files are read.

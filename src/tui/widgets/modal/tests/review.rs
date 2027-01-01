@@ -20,9 +20,7 @@ fn surface_name(kind: &ModalKind) -> &'static str {
         ModalKind::Picker(PickerModal::BudgetWarning { .. }) => "BudgetWarning",
         ModalKind::Picker(PickerModal::ReviewScopePicker { .. }) => "ReviewScopePicker",
         ModalKind::Picker(PickerModal::Finish(_)) => "Finish",
-        #[cfg(unix)]
         ModalKind::Picker(PickerModal::RewindPicker { .. }) => "RewindPicker",
-        #[cfg(unix)]
         ModalKind::Picker(PickerModal::ForkPicker { .. }) => "ForkPicker",
         ModalKind::Picker(PickerModal::ThemePicker { .. }) => "ThemePicker",
         ModalKind::Picker(PickerModal::ModePicker { .. }) => "ModePicker",
@@ -130,7 +128,6 @@ fn all_surface_states_fit_and_keep_an_exit() {
             cursor: 0,
         }),
     );
-    #[cfg(unix)]
     add(
         "RewindPicker",
         ModalKind::Picker(P::RewindPicker {
@@ -141,7 +138,6 @@ fn all_surface_states_fit_and_keep_an_exit() {
             cursor: 0,
         }),
     );
-    #[cfg(unix)]
     add(
         "ForkPicker",
         ModalKind::Picker(P::ForkPicker {
@@ -556,11 +552,7 @@ fn all_surface_states_fit_and_keep_an_exit() {
         .collect::<std::collections::BTreeSet<_>>();
     // These have their own fixtures with backing transcript data below.
     surfaces.extend(["BlockDetail", "ToolDetail", "DiffPreview"]);
-    assert_eq!(
-        surfaces.len(),
-        60 + 2 * usize::from(cfg!(unix)),
-        "{surfaces:?}"
-    );
+    assert_eq!(surfaces.len(), 62, "{surfaces:?}");
     let mut missing = Vec::new();
     for (width, height) in [(50, 16), (64, 16), (80, 24), (104, 26), (140, 40), (40, 10)] {
         let area = Rect::new(0, 0, width, height);

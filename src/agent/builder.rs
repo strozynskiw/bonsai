@@ -250,7 +250,6 @@ impl Agent {
         Self {
             mutation_transcript: None,
             session_storage: None,
-            #[cfg(unix)]
             rewind: Default::default(),
             provider: builder.provider,
             tool_call_identities,

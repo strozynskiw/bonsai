@@ -1513,7 +1513,6 @@ pub(super) fn map_finish_key(key: KeyEvent, form: &crate::tui::finish::FinishFor
     KeyIntent::Action(AppAction::Effect(EffectAction::Finish(input)))
 }
 
-#[cfg(unix)]
 pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
     use crate::recovery::rewind::RewindMode;
     let action = match key.code {
@@ -1533,7 +1532,6 @@ pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
     KeyIntent::Action(action)
 }
 
-#[cfg(unix)]
 pub(super) fn map_fork_picker_key(key: KeyEvent) -> KeyIntent {
     let action = match key.code {
         KeyCode::Up => AppAction::Effect(EffectAction::CheckpointMove(-1)),

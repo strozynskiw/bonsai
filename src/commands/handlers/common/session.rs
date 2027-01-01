@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 pub(in crate::commands) fn rewind<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
     Box::pin(async move {
         let _context = context;

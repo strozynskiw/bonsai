@@ -41,8 +41,8 @@ session, so it only explains what to use instead. See
 | --- | --- | --- | --- |
 | `/new`, `/clear` | — | rotate to a fresh session (new cache key; episodes/plan cleared) | no; each run is a new session |
 | `/resume` | `[id]` | resume a saved session (bare = latest prior) | no |
-| `/rewind` | — | restore code, conversation, or both to before a prompt on macOS and Linux | [yes](sessions.md#rewind-a-prompt) |
-| `/fork` | — | continue from before a prompt in a new session with its own worktree, on macOS and Linux ([details](sessions.md#fork-a-session)) | no |
+| `/rewind` | — | restore code, conversation, or both to before a prompt | [yes](sessions.md#rewind-a-prompt) |
+| `/fork` | — | continue from before a prompt in a new session with its own worktree ([details](sessions.md#fork-a-session)) | no |
 | `/sessions` | `[all]` | list task sessions; `all` shows diagnostic identities | no |
 | `/forget` | `<id>` | delete a saved session | no |
 | `/search` | `[query]` | search messages across saved chats in all projects. Omit the query to open the search box | no |

@@ -40,7 +40,6 @@ pub(crate) enum IdleAction {
     Episodes,
     ExternalReview,
     Finish,
-    #[cfg(unix)]
     Fork,
     Init,
     InitWithArgs,
@@ -51,7 +50,6 @@ pub(crate) enum IdleAction {
     PullRequest,
     Retry,
     Review,
-    #[cfg(unix)]
     Rewind,
     Sandbox,
     SecurityReview,

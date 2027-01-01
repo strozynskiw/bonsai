@@ -77,7 +77,6 @@ pub(in crate::tui::run) async fn persist_required_snapshot(
     Ok(outgoing)
 }
 
-#[cfg(unix)]
 pub(in crate::tui) async fn apply_session_rewind(
     storage: &Storage,
     session_id: SessionId,

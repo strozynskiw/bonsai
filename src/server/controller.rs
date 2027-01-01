@@ -21,9 +21,7 @@ mod turn;
 pub(crate) use context::ContextEditOutcome;
 use turn::{ServerTurn, execute_turn};
 
-#[cfg(unix)]
 mod rewind;
-#[cfg(unix)]
 pub(crate) use rewind::{CheckpointList, ForkRequest, RewindError, RewindRequest};
 
 /// How often prompts are checked for ones that nothing waits for any more.

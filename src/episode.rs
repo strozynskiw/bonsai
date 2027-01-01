@@ -245,7 +245,6 @@ impl Episode {
 
     /// Attach only the immutable archive of the exact eviction that existed
     /// at the checkpoint. A later eviction of a formerly active row is distinct.
-    #[cfg(unix)]
     pub(crate) fn attach_checkpoint_archive(&mut self, persisted: &Self) {
         if self.seq == persisted.seq
             && self.opened_at_ms == persisted.opened_at_ms

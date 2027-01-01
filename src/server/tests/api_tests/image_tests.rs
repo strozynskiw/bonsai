@@ -54,7 +54,6 @@ async fn fallback_title_names_a_captionless_first_answer() {
     assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 1);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn image_turn_checkpoints_keep_the_prior_context_and_attachment_prefix() {
     let h = HttpFixture::new().await;

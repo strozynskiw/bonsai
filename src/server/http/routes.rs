@@ -204,7 +204,6 @@ pub(super) fn router() -> Router<Api> {
             "/sessions/{session}/interactions/{interaction}/responses",
             post(session_mutations::respond),
         );
-    #[cfg(unix)]
     let router = router
         .route(
             "/sessions/{session}/checkpoints",

@@ -313,7 +313,6 @@ pub(super) async fn pull_request(context: SessionRequest) -> Result<Response> {
     }
 }
 
-#[cfg(unix)]
 pub(super) async fn checkpoints(context: SessionRequest) -> Result<Response> {
     let api = &context.request.api;
     let sid = context.sid;

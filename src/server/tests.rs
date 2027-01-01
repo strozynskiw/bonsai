@@ -283,7 +283,6 @@ async fn session_runtime_restores_reasoning_without_changing_shared_defaults() -
 }
 
 mod api_tests;
-#[cfg(unix)]
 mod checkpoint_tests;
 mod pool_tests;
 
@@ -1692,7 +1691,6 @@ fn followup_delivery_is_invocation_owned_and_cannot_arrive_after_close() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn net_changes_in_live_events_prepend_pages_and_rewinds() {
     use super::{contract, sink::SessionSink};

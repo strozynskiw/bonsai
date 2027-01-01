@@ -13,6 +13,8 @@ mod edit_recovery;
 pub(crate) mod exclusive;
 mod file_mutation;
 pub(crate) use file_mutation::MutationConflict;
+#[cfg(windows)]
+mod checkpoint_file;
 pub(crate) mod git;
 pub(crate) mod glob;
 pub(crate) mod goal_complete;
@@ -45,6 +47,8 @@ pub(crate) mod schema;
 pub(crate) mod search;
 #[cfg(unix)]
 mod secure_fs;
+#[cfg(windows)]
+pub(crate) use checkpoint_file::open_checkpoint_file;
 pub(crate) use edit::POST_EDIT_EXCERPT_HEADING;
 #[cfg(unix)]
 pub(crate) use secure_fs::open_checkpoint_file;

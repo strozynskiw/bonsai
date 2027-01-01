@@ -881,7 +881,6 @@ separately selectable for the combined run when possible."
     let run = child
         .run_new_with_budget(spec, stop.clone(), share, observer)
         .boxed();
-    #[cfg(unix)]
     let run = crate::recovery::rewind::RewindJournal::outside_project(run);
     // What it read differs from the project, so its evidence stays here.
     let (result, usage, turns, _) = run.await;

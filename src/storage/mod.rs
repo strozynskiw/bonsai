@@ -61,9 +61,7 @@ mod quality_evidence;
 mod read_evidence;
 mod read_folders;
 mod recovery;
-#[cfg(unix)]
 mod rewind;
-#[cfg(unix)]
 pub(crate) use rewind::{CheckpointEpisodes, ForkAdmission, fork_receipt};
 mod self_review;
 pub(crate) mod server_api;

@@ -682,7 +682,7 @@ To explore another approach, choose **Fork…** in the chat context or
 message and click **Create fork**. The new chat keeps everything before that
 message and opens in **Ask** mode. **Open parent** takes you back.
 
-Forks require an idle session in a trusted Git project on macOS or Linux.
+Forks require an idle session in a trusted Git project.
 The new worktree copies the **current project checkout**, including local
 changes. It excludes unmerged changes in other worktrees. Choosing an older
 message changes how much conversation you copy, without rolling back files.
@@ -694,8 +694,7 @@ before it, then choose **Conversation**, **Files**, or **Files and conversation*
 Stop foreground and background work first. File restoration checks for conflicts
 and keeps unrelated edits; usage, goals, plans and todos stay unchanged. If
 the result cannot be confirmed, use **Check rewind result** to check the
-same request before continuing. Checkpoint rewind is available on macOS and
-Linux.
+same request before continuing.
 
 While a plan is drafting, **Planner chat** shows the files being read and
 the most recently updated section or phase. In **Board** or **Graph**,

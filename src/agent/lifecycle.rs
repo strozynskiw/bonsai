@@ -103,7 +103,6 @@ impl Agent {
     /// context inside the same durable session and must preserve accumulated
     /// verification and review evidence.
     pub(crate) async fn reset_for_new_session(&mut self) {
-        #[cfg(unix)]
         self.clear_active_checkpoint();
         self.goal.detach().await;
         // A dropped run may not have reached its normal schema cleanup.
@@ -356,7 +355,6 @@ impl Agent {
 
     pub(crate) fn set_execution_lane(&mut self, lane: ExecutionLane) {
         if self.execution_lane != lane {
-            #[cfg(unix)]
             self.clear_active_checkpoint();
             self.execution_lane = lane;
             self.caches.previous_request_body = None;

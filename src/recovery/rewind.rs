@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 use std::process::Stdio;
@@ -88,7 +89,7 @@ pub(crate) async fn preview_rewind(
         ensure!(
             checkpoints
                 .iter()
-                .all(|checkpoint| checkpoint.workspace == root),
+                .all(|checkpoint| crate::util::paths::same_folder(&checkpoint.workspace, root)),
             "These checkpoints belong to a different worktree"
         );
         require_worktree(root).await?;
@@ -163,7 +164,7 @@ pub(crate) async fn rewind_session(
         ensure!(
             checkpoints
                 .iter()
-                .all(|checkpoint| checkpoint.workspace == root),
+                .all(|checkpoint| crate::util::paths::same_folder(&checkpoint.workspace, root)),
             "These checkpoints belong to a different worktree"
         );
         require_worktree(root).await?;
@@ -339,7 +340,12 @@ impl PendingMutation {
                 Some(Self {
                     journal,
                     root: root.to_path_buf(),
-                    path: path.to_string(),
+                    // Git and older checkpoints separate folders with a slash.
+                    path: if cfg!(windows) {
+                        path.replace('\\', "/")
+                    } else {
+                        path.to_string()
+                    },
                     before,
                     settled: false,
                 })
@@ -365,12 +371,9 @@ impl PendingMutation {
                 Some(before) => before.mode,
                 None => match crate::tool::open_checkpoint_file(&self.root, Path::new(&self.path))
                     .and_then(|file| {
-                        Ok(file
-                            .context("missing committed file")?
-                            .metadata()?
-                            .permissions()
-                            .mode()
-                            & 0o7777)
+                        Ok(file_mode(
+                            &file.context("missing committed file")?.metadata()?,
+                        ))
                     }) {
                     Ok(mode) => mode,
                     Err(error) => {
@@ -611,12 +614,14 @@ impl WorkspaceRollback<'_> {
         // Git recreates files using 0666 or 0777 filtered by the process
         // umask. Refuse before applying if it would change Unix permissions.
         let creation_mode = |name, mode| -> Result<u32> {
-            let probe = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .open(tmp.path().join(name))?;
-            Ok(probe.metadata()?.permissions().mode() & 0o7777)
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(mode);
+            #[cfg(windows)]
+            let _: u32 = mode;
+            let probe = options.open(tmp.path().join(name))?;
+            Ok(file_mode(&probe.metadata()?))
         };
         let regular_mode = creation_mode("regular-mode", 0o666)?;
         let executable_mode = creation_mode("executable-mode", 0o777)?;
@@ -707,6 +712,10 @@ impl WorkspaceRollback<'_> {
 fn rewind_git(root: &Path) -> tokio::process::Command {
     let mut command = crate::util::git::async_inspection_command(root);
     command.kill_on_drop(true);
+    // Git for Windows converts line endings by default. A checkpoint restores
+    // the exact bytes.
+    #[cfg(windows)]
+    command.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"]);
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -717,6 +726,18 @@ fn rewind_git(root: &Path) -> tokio::process::Command {
         command.env_remove(key);
     }
     command
+}
+
+/// The permissions of a file as Git understands them.
+#[cfg(unix)]
+fn file_mode(metadata: &std::fs::Metadata) -> u32 {
+    metadata.permissions().mode() & 0o7777
+}
+
+/// Windows has no such permissions, so every file counts as a regular one.
+#[cfg(windows)]
+fn file_mode(_metadata: &std::fs::Metadata) -> u32 {
+    0o644
 }
 
 fn read_image(root: &Path, path: &str, max_bytes: usize) -> Result<Option<FileImage>> {
@@ -732,7 +753,7 @@ fn read_image(root: &Path, path: &str, max_bytes: usize) -> Result<Option<FileIm
     let Some(file) = crate::tool::open_checkpoint_file(root, path)? else {
         return Ok(None);
     };
-    let mode = file.metadata()?.permissions().mode() & 0o7777;
+    let mode = file_mode(&file.metadata()?);
     let mut bytes = Vec::new();
     file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(
@@ -748,6 +769,7 @@ fn write_image(root: &Path, path: &str, image: Option<&FileImage>) -> Result<()>
         let parent = target.parent().context("Checkpoint path has no parent")?;
         std::fs::create_dir_all(parent)?;
         std::fs::write(&target, &image.bytes)?;
+        #[cfg(unix)]
         if image.mode & 0o100 != 0 {
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
         }
@@ -849,6 +871,7 @@ mod tests {
         assert_eq!(std::fs::read(root.join("second.txt")).unwrap(), b"user\n");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn rewind_refuses_to_change_private_file_permissions() {
         let project = tempfile::tempdir().unwrap();

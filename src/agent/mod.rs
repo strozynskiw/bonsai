@@ -498,7 +498,6 @@ enum WorkerCheckpoint {
 pub struct Agent {
     mutation_transcript: Option<MutationTranscript>,
     session_storage: Option<crate::storage::Storage>,
-    #[cfg(unix)]
     rewind: rewind::TurnCheckpointState,
     pub(crate) goal: crate::goal::GoalService,
     goal_run_lease: Option<crate::goal::GoalRunLease>,
@@ -2180,7 +2179,6 @@ mod prompts;
 mod read_persistence;
 mod retry;
 mod reviewers;
-#[cfg(unix)]
 mod rewind;
 mod run_loop;
 mod run_loop_executor;

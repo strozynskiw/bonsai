@@ -2,7 +2,6 @@
 use super::extract::{MutationKind, SessionRequest};
 use super::*;
 
-#[cfg(unix)]
 pub(super) async fn fork(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Checkpoint).await?;
     let api = &context.request.api;
@@ -32,7 +31,6 @@ pub(super) async fn fork(context: SessionRequest, req: Request) -> Result<Respon
 }
 
 /// Add the message the fork was made before, which receipts do not store.
-#[cfg(unix)]
 async fn with_fork_prompt(api: &Api, mut receipt: Value) -> Value {
     if let Some(fork) = receipt["session_id"].as_i64() {
         match api.0.storage.fork_prompt(SessionId::from_raw(fork)).await {
@@ -43,7 +41,6 @@ async fn with_fork_prompt(api: &Api, mut receipt: Value) -> Value {
     receipt
 }
 
-#[cfg(unix)]
 pub(super) async fn rewind(context: SessionRequest, req: Request) -> Result<Response> {
     let _lock = context.mutation(MutationKind::Checkpoint).await?;
     let api = &context.request.api;

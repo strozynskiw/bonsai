@@ -346,7 +346,6 @@ impl Agent {
     /// Shared preamble of [`Self::run`] and [`Self::run_with_queue`]: arm the
     /// turn with the fresh user input before either hands off to the run loop.
     async fn begin_run(&mut self, input: &UserInput, sink: &SharedSink) -> Result<OpeningPrompt> {
-        #[cfg(unix)]
         self.checkpoint_before_prompt(input, sink).await;
         // A human-submitted turn resets the peer hop chain (anti-loop): only
         // auto-wake turns carry hops forward.
@@ -699,17 +698,12 @@ impl Agent {
             GoalAdmission::Direct => self.goal.active_run_lease().await,
             GoalAdmission::Surface(lease) => lease,
         };
-        #[cfg(unix)]
         let journal = self.rewind_journal();
         let run = coordinator::run(self, cancellation, sink.clone(), queued_messages, opening);
-        #[cfg(unix)]
         let result = match journal {
             Some(journal) => journal.scope(run).await,
             None => run.await,
         };
-        #[cfg(not(unix))]
-        let result = run.await;
-        #[cfg(unix)]
         self.persist_turn_checkpoint(&sink).await;
         let goal = self.goal_run_lease.take();
         self.set_run_tool_schema(None);

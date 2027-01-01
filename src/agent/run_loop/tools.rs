@@ -309,7 +309,6 @@ impl Agent {
         tool_cancellation: &CancellationToken,
         tool_decisions: &ToolDecisions,
     ) -> (ToolOutput, crate::output::ToolExecutionStatus) {
-        #[cfg(unix)]
         observe_rewind_effect(tool.as_ref(), &args);
         let sink = context.sink().clone();
         let settling = if tool.effect_policy() != crate::tool::ToolEffectPolicy::Delegated {
@@ -471,7 +470,6 @@ async fn run_pre_tool_hook(
     batch_is_parallel: bool,
     tool_decisions: &ToolDecisions,
 ) -> std::result::Result<serde_json::Value, CallStop> {
-    #[cfg(unix)]
     if crate::recovery::rewind::journal_is_active() && !hooks.hook_names().is_empty() {
         crate::recovery::rewind::mark_unavailable(
             "configured hooks can change files outside the checkpoint journal",
@@ -662,7 +660,6 @@ async fn run_post_tool_hook(
     }
 }
 
-#[cfg(unix)]
 fn observe_rewind_effect(tool: &dyn crate::tool::Tool, args: &serde_json::Value) {
     use crate::tool::ToolEffectPolicy;
     if !crate::recovery::rewind::journal_is_active() {

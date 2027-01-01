@@ -58,7 +58,6 @@ const ONBOARDING_START_HINTS: &[(&str, &str)] = &[
     ("S", "skip setup"),
     ("Esc", "later"),
 ];
-#[cfg(unix)]
 pub(super) const REWIND_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "move"),
     ("c", "code"),
@@ -66,7 +65,6 @@ pub(super) const REWIND_HINTS: &[(&str, &str)] = &[
     ("Enter", "both"),
     ("Esc", "cancel"),
 ];
-#[cfg(unix)]
 pub(super) const FORK_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "move"),
     ("Enter", "create fork"),
@@ -683,9 +681,7 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         ModalKind::Picker(PickerModal::BudgetWarning { .. }) => BUDGET_WARNING_HINTS,
         ModalKind::Picker(PickerModal::ReviewScopePicker { .. }) => REVIEW_SCOPE_HINTS,
         ModalKind::Picker(PickerModal::Finish(form)) => super::finish::finish_hints(form),
-        #[cfg(unix)]
         ModalKind::Picker(PickerModal::RewindPicker { .. }) => REWIND_HINTS,
-        #[cfg(unix)]
         ModalKind::Picker(PickerModal::ForkPicker { .. }) => FORK_HINTS,
         ModalKind::Picker(PickerModal::AuthorizeProviderPicker { .. }) => AUTHORIZE_PICKER_HINTS,
         ModalKind::Picker(PickerModal::UnauthorizeProviderPicker { .. }) => {

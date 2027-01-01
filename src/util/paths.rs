@@ -48,6 +48,12 @@ pub(crate) fn starts_with_drive(path: &str) -> bool {
     matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
+/// Whether both name the same folder, even if they are written differently.
+pub(crate) fn same_folder(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
+}
+
 /// Every way to write `path`, in a fixed order. One, except on Windows.
 pub(crate) fn spellings(path: &Path) -> Vec<String> {
     let given = path.to_string_lossy().into_owned();
@@ -96,6 +102,8 @@ mod tests {
         let back = from_shell(&in_shell(&folder));
         assert_eq!(back.canonicalize().unwrap(), folder);
         assert_eq!(plain(&folder).canonicalize().unwrap(), folder);
+        assert!(same_folder(&plain(&folder), &folder));
+        assert!(!same_folder(folder.parent().unwrap(), &folder));
         assert!(!shown(&folder).display().to_string().contains(r"\\?\"));
     }
 }

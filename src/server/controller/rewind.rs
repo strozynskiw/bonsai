@@ -65,7 +65,8 @@ impl CheckpointList {
             .into_iter()
             .map(|row| {
                 pending |= !row.journal_ready;
-                different |= root.is_some_and(|root| root != row.workspace);
+                different |=
+                    root.is_some_and(|root| !crate::util::paths::same_folder(root, &row.workspace));
                 Checkpoint {
                     id: row.id,
                     prompt: row.prompt,

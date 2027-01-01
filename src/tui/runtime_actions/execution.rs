@@ -5,7 +5,6 @@ use crate::tui::event::{
     CoreAction, EffectAction, InputAction, ModalAction, ModalControlAction, PickerAction,
 };
 
-#[cfg(unix)]
 pub(super) async fn apply_rewind_picker(
     app: &mut AppState,
     deps: &RuntimeActionDeps,
@@ -98,7 +97,6 @@ pub(super) async fn apply_rewind_picker(
 }
 
 /// Create the selected fork, then close so Bonsai can reopen in its worktree.
-#[cfg(unix)]
 async fn apply_fork_picker(
     app: &mut AppState,
     deps: &RuntimeActionDeps,
@@ -123,7 +121,6 @@ async fn apply_fork_picker(
     }
 }
 
-#[cfg(unix)]
 async fn fork_current_session(
     app: &AppState,
     deps: &RuntimeActionDeps,
@@ -161,7 +158,6 @@ async fn fork_current_session(
 }
 
 /// The rows a checkpoint's saved position counts.
-#[cfg(unix)]
 fn checkpoint_transcript(app: &AppState) -> Vec<crate::protocol::TranscriptItem> {
     app.transcript
         .iter()
@@ -303,14 +299,12 @@ pub(super) async fn dispatch(
                         decision,
                     );
                 }
-                #[cfg(unix)]
                 Some(PendingConfirmation::Rewind { mode, id, .. }) => {
                     apply_rewind_picker(app, deps.as_ref(), state, mode, Some(id)).await;
                 }
                 _ => {}
             }
         }
-        #[cfg(unix)]
         AppAction::Effect(EffectAction::CheckpointMove(delta)) => {
             if let Some(ModalKind::Picker(
                 crate::tui::event::PickerModal::RewindPicker {
@@ -329,11 +323,9 @@ pub(super) async fn dispatch(
                     .min(checkpoints.len().saturating_sub(1));
             }
         }
-        #[cfg(unix)]
         AppAction::Effect(EffectAction::RewindSubmit(mode)) => {
             apply_rewind_picker(app, deps.as_ref(), state, mode, None).await;
         }
-        #[cfg(unix)]
         AppAction::Effect(EffectAction::ForkSubmit) => {
             apply_fork_picker(app, deps.as_ref(), *state.current_session_id).await;
         }

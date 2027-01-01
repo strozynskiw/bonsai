@@ -386,7 +386,6 @@ impl PreparedResume {
             &selection,
             summary.source_plan_id,
         );
-        #[cfg(unix)]
         if summary.forked_from.is_some() {
             match deps.storage.fork_prompt(session_id).await {
                 Ok(prompt) => app.composer.offer_text(prompt),

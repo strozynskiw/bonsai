@@ -28,7 +28,6 @@ impl Agent {
             self.mode == AgentMode::Coding,
             "Checks require the coding agent"
         );
-        #[cfg(unix)]
         self.checkpoint_before_prompt(&input, &sink).await;
         self.begin_verification_observation_window();
         self.refresh_execution_policy_snapshot();
@@ -40,17 +39,12 @@ impl Agent {
         self.last_retryable_turn = false;
         self.arm_check_report(workflow.kind, &workflow.checks);
 
-        #[cfg(unix)]
         let journal = self.rewind_journal();
         let run = self.execute_checks(workflow, cancellation, &sink);
-        #[cfg(unix)]
         let result = match journal {
             Some(journal) => journal.scope(run).await,
             None => run.await,
         };
-        #[cfg(not(unix))]
-        let result = run.await;
-        #[cfg(unix)]
         self.persist_turn_checkpoint(&sink).await;
         self.finish_verification_run(&result).await;
         if result.is_ok() {

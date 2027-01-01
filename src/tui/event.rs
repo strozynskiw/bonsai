@@ -103,12 +103,10 @@ pub enum PickerModal {
     },
     /// `/finish` and `/pr`: commit, then push on a separate yes.
     Finish(Box<crate::tui::finish::FinishForm>),
-    #[cfg(unix)]
     RewindPicker {
         checkpoints: Vec<(i64, String)>,
         cursor: usize,
     },
-    #[cfg(unix)]
     ForkPicker {
         checkpoints: Vec<(i64, String)>,
         cursor: usize,
@@ -392,7 +390,6 @@ pub(crate) enum PendingConfirmation {
         decision: PromptDecision,
         request: u64,
     },
-    #[cfg(unix)]
     Rewind {
         id: i64,
         mode: crate::recovery::rewind::RewindMode,
@@ -1852,12 +1849,9 @@ pub enum EffectAction {
     SubmitSavedSearch,
     PlanDiscardConfirmSubmit,
     Finish(crate::tui::finish::FinishInput),
-    #[cfg(unix)]
     /// Move in the rewind or the fork list.
     CheckpointMove(i16),
-    #[cfg(unix)]
     RewindSubmit(crate::recovery::rewind::RewindMode),
-    #[cfg(unix)]
     ForkSubmit,
     AgentBrowserAdd,
     AgentBrowserEdit,

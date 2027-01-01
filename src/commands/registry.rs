@@ -470,7 +470,6 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
         },
     },
-    #[cfg(unix)]
     CommandSpec {
         name: "/rewind",
         description: "Restore code, conversation, or both to before a prompt",
@@ -492,7 +491,6 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
         },
     },
-    #[cfg(unix)]
     CommandSpec {
         name: "/fork",
         description: "Try another approach in a new session, from before a prompt",
@@ -2019,8 +2017,7 @@ mod tests {
 
     #[test]
     fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
-        // /rewind and /fork need Unix.
-        assert_eq!(COMMANDS.len(), 75 + 2 * usize::from(cfg!(unix)));
+        assert_eq!(COMMANDS.len(), 77);
         let mut names = std::collections::BTreeMap::new();
         for spec in COMMANDS {
             for name in std::iter::once(&spec.name).chain(spec.aliases) {

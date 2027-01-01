@@ -2694,7 +2694,6 @@ async fn resumed_recall_recognizes_shortened_framing_but_never_changed_content()
     assert!(agent.read_evidence_snapshot().is_empty());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn conversation_rewind_keeps_only_archives_available_at_the_checkpoint() {
     let (mut agent, store, _fixture) = episode_agent_with_responses(vec![

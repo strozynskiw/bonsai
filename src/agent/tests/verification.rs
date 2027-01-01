@@ -4515,7 +4515,6 @@ async fn continue_after_a_finished_check_run_needs_an_action() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn rewind_checkpoint_failures_emit_safe_guidance_for_chat_and_checks() {
     for (operation, checks) in [("INSERT", false), ("UPDATE", false), ("UPDATE", true)] {
