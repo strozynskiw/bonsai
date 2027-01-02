@@ -13,6 +13,7 @@ use crate::model_catalog::{AvailableModel, LiveModelAvailability, ModelFeature, 
 use crate::output::SharedSink;
 use crate::provider::reasoning::{ReasoningCodec, anthropic_adaptive_effort};
 use crate::provider::think_tags::ThinkTagSplitter;
+use crate::provider::thinking_binding::{conversation_digest, drop_unbound_thinking};
 use crate::provider::transform::{self, ContentPart};
 use crate::provider::{
     ANTHROPIC_PARAMETERS, NO_REASONING, Protocol, Provider, ProviderCapabilities, ProviderFactory,
@@ -628,7 +629,14 @@ impl AnthropicCompatibleProvider {
         // rolling-history layout in catalog config because its read-coverage
         // tail changes after virtually every tool call. Do not globalize that
         // provider-specific ordering or remove the declarative selection.
-        let project_state_layout = if self.prompt_cache_policy.uses_append_only_project_state() {
+        //
+        // Models with bound thinking are the exception: moving a snapshot or a
+        // note is an edit of earlier history, which invalidates their signed
+        // thinking. Everything stays where it was first sent.
+        let binds_thinking = self.binds_thinking_to_conversation();
+        let project_state_layout = if binds_thinking {
+            transform::ProjectStateWireLayout::AppendOnly
+        } else if self.prompt_cache_policy.uses_append_only_project_state() {
             transform::ProjectStateWireLayout::LatestAtEnd
         } else {
             transform::ProjectStateWireLayout::SystemTail
@@ -643,6 +651,11 @@ impl AnthropicCompatibleProvider {
         // later turn.
         let wire_messages =
             transform::sanitize_image_parts_for_wire(wire_messages.as_ref(), self.supports_vision);
+        let wire_messages = if binds_thinking {
+            transform::demote_non_leading_system_messages(wire_messages.as_ref())
+        } else {
+            std::borrow::Cow::Borrowed(wire_messages.as_ref())
+        };
         let (system, mut anthropic_messages) = transform_messages_with_replay(
             wire_messages.as_ref(),
             &self.native_replay,
@@ -656,7 +669,7 @@ impl AnthropicCompatibleProvider {
         // turn so the next turn reads it back.
         if self.supports_prompt_cache {
             mark_last_tool_cacheable(&mut tools);
-            if self.prompt_cache_policy.uses_append_only_project_state() {
+            if !binds_thinking && self.prompt_cache_policy.uses_append_only_project_state() {
                 mark_rolling_history_cacheable(&mut anthropic_messages);
             } else {
                 mark_last_message_cacheable(&mut anthropic_messages);
@@ -683,7 +696,25 @@ impl AnthropicCompatibleProvider {
             .project_request(&self.tool_call_scope, &mut body);
         self.tool_call_identities
             .project_reuse_references(&mut body, &identity_ids);
+        // Last, because the digest must cover the exact bytes that are sent.
+        if binds_thinking {
+            let bindings = self
+                .native_replay
+                .thinking_bindings(&self.native_replay_scope, context);
+            let dropped = drop_unbound_thinking(&mut body, &bindings);
+            if dropped > 0 {
+                tracing::debug!(dropped, "left out thinking from before a history change");
+            }
+        }
         Ok(body)
+    }
+
+    /// Whether this model ties signed thinking to the exact conversation that
+    /// produced it. The check arrived with later adaptive-thinking models, and
+    /// the earlier ones accept the same append-only requests.
+    fn binds_thinking_to_conversation(&self) -> bool {
+        // MiniMax shares the wire format but not the check.
+        self.reasoning_codec == ReasoningCodec::AnthropicAdaptive && self.model.contains("claude")
     }
 
     fn request_thinking(
@@ -791,6 +822,16 @@ impl AnthropicCompatibleProvider {
         crate::provider::annotate_cache_control_sections(&mut sections, &body);
         ProviderRequestPreview::with_wire_sections("POST", self.messages_endpoint(), body, sections)
     }
+}
+
+/// Whether the provider refused signed thinking from an earlier turn. The
+/// status and type are those of any invalid request, so the text decides.
+fn rejects_bound_thinking(error: &crate::provider::ProviderFailure) -> bool {
+    matches!(
+        error,
+        crate::provider::ProviderFailure::Http { status: 400, message, .. }
+            if message.contains("signature") && message.contains("thinking")
+    )
 }
 
 fn budget_below_max_tokens(max_tokens: u32) -> Option<u32> {
@@ -952,7 +993,9 @@ impl Provider for AnthropicCompatibleProvider {
     }
 
     fn project_state_cache_strategy(&self) -> crate::provider::ProjectStateCacheStrategy {
-        if self.prompt_cache_policy.uses_append_only_project_state() {
+        if self.binds_thinking_to_conversation()
+            || self.prompt_cache_policy.uses_append_only_project_state()
+        {
             // IMPORTANT OPENCODE CACHE CONTRACT: this must agree with the
             // request-side rolling breakpoint. Keeping mutable state in
             // message zero makes the breakpoint irrelevant because the prompt
@@ -1021,29 +1064,53 @@ impl Provider for AnthropicCompatibleProvider {
         let effective_reasoning = self.reasoning_for_request(messages, options, context)?;
         let mut request_settings = None;
         let mut output_ceiling_tokens = None;
-        let serialized_body = crate::provider::serialize_request_body(
-            "Anthropic",
-            || self.ensure_authorized(),
-            || {
-                let body = self
-                    .prepare_request_for_estimation(messages, tools, options, context)?
-                    .body;
-                output_ceiling_tokens = body.get("max_tokens").and_then(Value::as_u64);
-                request_settings = Some(crate::provider::AnthropicReplaySettings {
-                    reasoning: effective_reasoning,
-                    thinking: body.get("thinking").cloned(),
-                    output_config: body.get("output_config").cloned(),
-                });
-                Ok(body)
-            },
-            |body| self.request_preview_from_body(body),
-            &self.last_request_diagnostics,
-        )?;
+        let mut digest = None;
+        let mut serialize = || {
+            crate::provider::serialize_request_body(
+                "Anthropic",
+                || self.ensure_authorized(),
+                || {
+                    let body = self
+                        .prepare_request_for_estimation(messages, tools, options, context)?
+                        .body;
+                    digest = self
+                        .binds_thinking_to_conversation()
+                        .then(|| conversation_digest(&body));
+                    output_ceiling_tokens = body.get("max_tokens").and_then(Value::as_u64);
+                    request_settings = Some(crate::provider::AnthropicReplaySettings {
+                        reasoning: effective_reasoning,
+                        thinking: body.get("thinking").cloned(),
+                        output_config: body.get("output_config").cloned(),
+                    });
+                    Ok(body)
+                },
+                |body| self.request_preview_from_body(body),
+                &self.last_request_diagnostics,
+            )
+        };
 
-        let builder = self.message_stream_request();
-        let builder = builder.body(serialized_body);
-        let Some(response) = streaming::send_json_stream(builder, &cancellation_token).await?
-        else {
+        let mut sent = streaming::send_json_stream(
+            self.message_stream_request().body(serialize()?),
+            &cancellation_token,
+        )
+        .await;
+        // The digest should prevent this. If the provider compares more than
+        // Bonsai knows about, continue without the old thinking instead of
+        // failing the same way on every later request.
+        if self.binds_thinking_to_conversation()
+            && let Err(error) = &sent
+            && rejects_bound_thinking(error)
+        {
+            tracing::warn!(%error, "provider rejected earlier thinking; retrying without it");
+            self.native_replay
+                .forget_thinking_bindings(&self.native_replay_scope, context);
+            sent = streaming::send_json_stream(
+                self.message_stream_request().body(serialize()?),
+                &cancellation_token,
+            )
+            .await;
+        }
+        let Some(response) = sent? else {
             return Ok(StreamedResponse::interrupted());
         };
 
@@ -1075,6 +1142,7 @@ impl Provider for AnthropicCompatibleProvider {
                             }),
                             content_blocks: parsed.replay_blocks,
                             request_settings,
+                            conversation_digest: digest,
                         },
                     ),
                 })?;
@@ -2634,6 +2702,200 @@ mod tests {
         assert_eq!(assistant["content"][1]["id"], "toolu_1");
     }
 
+    fn adaptive_provider(server: &MockServer) -> AnthropicCompatibleProvider {
+        let mut provider = loopback_anthropic_provider(server, "claude-sonnet-5-6");
+        provider.reasoning_codec = ReasoningCodec::AnthropicAdaptive;
+        provider.supports_prompt_cache = true;
+        provider
+    }
+
+    fn signed_answer(signature: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_string(native_content_sse(
+            &[
+                json!({"type":"thinking","thinking":"","signature":signature}),
+                json!({"type":"text","text":"answer"}),
+            ],
+            Some("end_turn"),
+        ))
+    }
+
+    fn without_cache_markers(mut value: Value) -> Value {
+        match &mut value {
+            Value::Object(fields) => {
+                fields.remove("cache_control");
+                for field in fields.values_mut() {
+                    *field = without_cache_markers(field.take());
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    *item = without_cache_markers(item.take());
+                }
+            }
+            _ => {}
+        }
+        value
+    }
+
+    /// Claude rejects signed thinking after any change to what came before it.
+    /// Project notes and harness notes therefore have to be added at the end.
+    #[tokio::test]
+    async fn adaptive_requests_only_ever_append() {
+        use crate::provider::test_utils::named_user_message;
+        let state = |text: &str| {
+            named_user_message(
+                crate::context::PROJECT_STATE_MESSAGE_NAME,
+                &format!("{}{text}", crate::context::PROJECT_STATE_UPDATE_PREFIX),
+            )
+        };
+        let server = MockServer::start().await;
+        let provider = adaptive_provider(&server);
+        assert_eq!(
+            provider.project_state_cache_strategy(),
+            crate::provider::ProjectStateCacheStrategy::AppendOnlyHistory
+        );
+        let history = [
+            system_message("rules"),
+            state("git: clean"),
+            user_message("one"),
+            assistant_message("answer"),
+            state("git: 1 change"),
+            system_message("note for this turn"),
+            user_message("two"),
+            assistant_message("answer"),
+            user_message("three"),
+        ];
+        let bodies = [3, 7, 9]
+            .map(|end| without_cache_markers(provider.request_body(&history[..end], &[]).unwrap()));
+        for pair in bodies.windows(2) {
+            assert_eq!(pair[0]["system"], pair[1]["system"]);
+            let earlier = pair[0]["messages"].as_array().unwrap();
+            let later = pair[1]["messages"].as_array().unwrap();
+            assert_eq!(earlier[..], later[..earlier.len()]);
+        }
+        assert!(bodies[2].to_string().contains("note for this turn"));
+        assert_eq!(bodies[2]["system"][0]["text"], "rules");
+    }
+
+    #[tokio::test]
+    async fn only_adaptive_claude_models_bind_thinking() {
+        let server = MockServer::start().await;
+        let mut provider = adaptive_provider(&server);
+        assert!(provider.binds_thinking_to_conversation());
+        provider.model = "MiniMax-M4".to_string();
+        assert!(!provider.binds_thinking_to_conversation());
+        provider.model = "claude-sonnet-4-5".to_string();
+        provider.reasoning_codec = ReasoningCodec::AnthropicThinking;
+        assert!(!provider.binds_thinking_to_conversation());
+    }
+
+    #[tokio::test]
+    async fn adaptive_thinking_is_replayed_until_its_conversation_changes() {
+        use crate::provider::{ProviderRequestContext, ResponseId};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(signed_answer("bound"))
+            .mount(&server)
+            .await;
+        let provider = adaptive_provider(&server);
+        let id = ResponseId::new();
+        provider
+            .chat_stream_with_context(
+                &[system_message("rules"), user_message("one")],
+                &[],
+                Default::default(),
+                &ProviderRequestContext {
+                    response_id: Some(id.clone()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+                sink(),
+            )
+            .await
+            .unwrap();
+        for (system, first, kept) in [
+            ("rules", "one", true),
+            ("planning rules", "one", false),
+            ("rules", "summary of one", false),
+        ] {
+            let body = provider
+                .preview_request_with_context(
+                    &[
+                        system_message(system),
+                        user_message(first),
+                        assistant_message("answer"),
+                        user_message("two"),
+                    ],
+                    &[],
+                    &ProviderRequestContext {
+                        assistant_response_ids: Some(vec![Some(id.clone())]),
+                        response_id: None,
+                    },
+                )
+                .unwrap()
+                .body;
+            let content = body["messages"][1]["content"].as_array().unwrap();
+            assert_eq!(content[0]["type"] == "thinking", kept, "{system}/{first}");
+            assert_eq!(content.last().unwrap()["text"], "answer");
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_thinking_is_dropped_and_the_request_retried_once() {
+        use crate::provider::{ProviderRequestContext, ResponseId};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                if body.to_string().contains("signature") {
+                    return ResponseTemplate::new(400).set_body_json(json!({
+                        "type":"error",
+                        "error":{
+                            "type":"invalid_request_error",
+                            "message":"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."
+                        }
+                    }));
+                }
+                signed_answer("bound")
+            })
+            .mount(&server)
+            .await;
+        let provider = adaptive_provider(&server);
+        let ids = [ResponseId::new(), ResponseId::new(), ResponseId::new()];
+        let history = [
+            user_message("one"),
+            assistant_message("answer"),
+            user_message("two"),
+            assistant_message("answer"),
+            user_message("three"),
+        ];
+        // One request for the first turn. Later turns are refused, retried,
+        // and refused thinking is not offered again.
+        for (turn, requests_so_far) in [(0, 1), (1, 3), (2, 5)] {
+            let response = provider
+                .chat_stream_with_context(
+                    &history[..=turn * 2],
+                    &[],
+                    Default::default(),
+                    &ProviderRequestContext {
+                        assistant_response_ids: Some(
+                            ids[..turn].iter().cloned().map(Some).collect(),
+                        ),
+                        response_id: Some(ids[turn].clone()),
+                    },
+                    CancellationToken::new(),
+                    sink(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.content, "answer");
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                requests_so_far
+            );
+        }
+    }
+
     fn native_content_sse(blocks: &[Value], finish: Option<&str>) -> String {
         let mut frames = vec![format!(
             "event: message_start\ndata: {}",
@@ -2944,6 +3206,7 @@ mod tests {
                         thinking: Some(json!({"type":"enabled","budget_tokens":8000})),
                         output_config: None,
                     }),
+                    conversation_digest: None,
                 }),
             })
             .unwrap();

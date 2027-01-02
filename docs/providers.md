@@ -171,6 +171,12 @@ Anthropic Messages streaming (`anthropic-version: 2023-06-01`):
   or incompatible response metadata remains unknown; it never selects older
   settings past a newer completed response. An output cap that cannot preserve
   the tool-turn thinking budget fails instead of changing it mid-turn.
+  Claude models with adaptive thinking tie each thinking block to everything
+  sent before it. For them Bonsai adds project and harness notes at the end of
+  the chat instead of in `system`, and stores a digest of the conversation with
+  each response. After compaction, a mode switch or another change to earlier
+  history, the turns stay and only the thinking that no longer matches is left
+  out. If the provider still rejects it, the request is retried once without it.
   This follows the [Claude tool-loop echo contract](https://platform.claude.com/docs/en/build-with-claude/thinking-tool-workflows).
 - Usage arrives across `message_start` and `message_delta` (MiniMax reports
   final input + cache totals in the latter); both are folded into bonsai's

@@ -18,6 +18,7 @@ mod streaming;
 #[cfg(test)]
 pub(crate) mod test_utils;
 mod think_tags;
+mod thinking_binding;
 mod token;
 mod tool_call_identity;
 mod tool_calls;

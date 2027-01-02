@@ -116,6 +116,10 @@ pub struct AnthropicNativeReplay {
     /// The actual request configuration must survive rebuilds during tool use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_settings: Option<AnthropicReplaySettings>,
+    /// Digest of the conversation this response answered. Signed thinking is
+    /// only valid after exactly that conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_digest: Option<String>,
 }
 
 /// Thinking configuration submitted for one Anthropic assistant/tool turn.
@@ -379,6 +383,48 @@ impl NativeReplayStore {
         match self.lock().get(&(response_id.clone(), scope.to_string())) {
             Some(NativeReplayPayload::AnthropicMessages(native)) => native.request_settings.clone(),
             _ => None,
+        }
+    }
+
+    /// Conversation digests for the thinking this request would send back.
+    pub(crate) fn thinking_bindings(
+        &self,
+        scope: &str,
+        context: &ProviderRequestContext,
+    ) -> super::thinking_binding::ThinkingBindings {
+        let records = self.lock();
+        let mut bindings = super::thinking_binding::ThinkingBindings::new();
+        for id in context.assistant_response_ids.iter().flatten().flatten() {
+            let Some(NativeReplayPayload::AnthropicMessages(native)) =
+                records.get(&(id.clone(), scope.to_string()))
+            else {
+                continue;
+            };
+            let Some(digest) = &native.conversation_digest else {
+                continue;
+            };
+            for key in native
+                .content_blocks
+                .iter()
+                .flatten()
+                .filter_map(super::thinking_binding::thinking_key)
+            {
+                bindings.insert(key.to_string(), digest.clone());
+            }
+        }
+        bindings
+    }
+
+    /// Never send this request's earlier thinking again, after the provider
+    /// rejected it.
+    pub(crate) fn forget_thinking_bindings(&self, scope: &str, context: &ProviderRequestContext) {
+        let mut records = self.lock();
+        for id in context.assistant_response_ids.iter().flatten().flatten() {
+            if let Some(NativeReplayPayload::AnthropicMessages(native)) =
+                records.get_mut(&(id.clone(), scope.to_string()))
+            {
+                native.conversation_digest = None;
+            }
         }
     }
 
