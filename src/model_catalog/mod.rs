@@ -1630,7 +1630,7 @@ fn resolve_target(
         .reasoning_codec
         .or_else(|| live.and_then(|model| model.reasoning_codec))
         .or(connection.reasoning_codec)
-        .unwrap_or_else(|| ReasoningCodec::default_for_transport(transport));
+        .unwrap_or_else(|| ReasoningCodec::default_for_model(transport, &remote_model_id));
     let parameter_preview = target
         .max_tokens
         .or(output_limit)

@@ -17,7 +17,7 @@ fn builtin_toml_parses_and_preserves_explicit_empty_reasoning() {
     let catalog = load_builtin_catalog().unwrap();
 
     assert_eq!(catalog.connections.len(), 25);
-    assert_eq!(catalog.targets.len(), 264);
+    assert_eq!(catalog.targets.len(), 267);
     assert!(
         catalog
             .connections
@@ -859,7 +859,7 @@ fn builtin_resolver_resolves_exact_targets() {
     }
 
     let catalog = ModelCatalog::load_builtin().unwrap();
-    assert_eq!(catalog.list_resolved_models().unwrap().len(), 264);
+    assert_eq!(catalog.list_resolved_models().unwrap().len(), 267);
 
     let cases = [
         EquivalenceCase {

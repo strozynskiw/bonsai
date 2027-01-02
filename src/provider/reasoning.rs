@@ -67,6 +67,18 @@ impl ReasoningCodec {
         }
     }
 
+    /// The codec for a model the catalog does not describe. New Claude models
+    /// reject thinking budgets, so an unlisted one must not inherit the
+    /// budget format that other Anthropic-compatible models still need.
+    pub(crate) fn default_for_model(transport: TransportProtocol, remote_model: &str) -> Self {
+        if transport == TransportProtocol::AnthropicMessages
+            && claude_version(remote_model).is_some_and(|version| version >= (4, 6))
+        {
+            return Self::AnthropicAdaptive;
+        }
+        Self::default_for_transport(transport)
+    }
+
     pub(crate) fn encode_json(self, selection: ReasoningSelection) -> Option<Value> {
         match self {
             Self::OpenAiCompatible => openai_compatible_reasoning(selection),
@@ -274,6 +286,25 @@ fn codex_responses_reasoning(selection: ReasoningSelection) -> Option<Value> {
     let mut payload = effort_payload(selection).unwrap_or_else(|| json!({}));
     payload["summary"] = json!("detailed");
     Some(payload)
+}
+
+/// Version of a `claude-<family>-<major>[-<minor>]` model ID, with any gateway
+/// prefix. Older IDs put the number before the family and give `None`.
+fn claude_version(remote_model: &str) -> Option<(u32, u32)> {
+    let (_, name) = remote_model.rsplit_once("claude-")?;
+    let mut parts = name.split(['-', '.', ':', '@', '[']);
+    let family = parts.next()?;
+    if family.is_empty() || !family.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let major = parts.next()?.parse().ok()?;
+    // A release date can follow the major version directly.
+    let minor = parts
+        .next()
+        .filter(|part| part.len() <= 2)
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(0);
+    Some((major, minor))
 }
 
 /// The `thinking` payload for adaptive-generation Anthropic models.
@@ -577,6 +608,38 @@ mod tests {
         }
         assert_eq!(anthropic_thinking(ReasoningSelection::Default), None);
         assert_eq!(anthropic_thinking(ReasoningSelection::Off), None);
+    }
+
+    #[test]
+    fn unlisted_claude_models_get_the_thinking_format_of_their_generation() {
+        let codec =
+            |model| ReasoningCodec::default_for_model(TransportProtocol::AnthropicMessages, model);
+        for model in [
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+            "claude-fable-5-2",
+            "claude-nova-7",
+            "claude-sonnet-4-6",
+            "claude-opus-5-20260401",
+            "anthropic/claude-haiku-5.5",
+            "global.anthropic.claude-sonnet-5-6",
+        ] {
+            assert_eq!(codec(model), ReasoningCodec::AnthropicAdaptive, "{model}");
+        }
+        for model in [
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-5-20250929",
+            "claude-opus-4-20250514",
+            "claude-3-5-sonnet-20241022",
+            "claude-haiku-local",
+            "MiniMax-M3",
+        ] {
+            assert_eq!(codec(model), ReasoningCodec::AnthropicThinking, "{model}");
+        }
+        assert_eq!(
+            ReasoningCodec::default_for_model(TransportProtocol::OpenAiChat, "claude-sonnet-5-6"),
+            ReasoningCodec::OpenAiCompatible
+        );
     }
 
     #[test]
