@@ -23,6 +23,17 @@ class TierATest(unittest.TestCase):
         self.assertIsNone(summary["cost_per_pass"])
         self.assertEqual(TIER_A["summarize"]([row(0)])["cost_usd"], 0)
 
+    def test_effort_ledger_must_stay_inside_the_original_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            home.mkdir()
+            outside = root / "elsewhere"
+            outside.mkdir()
+            (outside / "bonsai.db").write_bytes(b"must not be opened")
+            (home / ".bonsai").symlink_to(outside, target_is_directory=True)
+            self.assertEqual(TIER_A["parent_efforts"](home, 2), [])
+
     def test_codex_launch_uses_isolated_state_and_no_api_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             launcher = Path(tmp) / "bonsai"
@@ -52,7 +63,12 @@ print(json.dumps(dict(type="final", status="completed", session_id=2, provider="
 ''')
             launcher.chmod(0o700)
             dest = Path(tmp) / "result.jsonl"
-            env = dict(os.environ, CODEX_API_KEY="fake", CODEX_HOME="unused")
+            # /tmp on macOS and some CI scratch roots are symlinks.
+            alias = Path(tmp) / "scratch"
+            target = Path(tmp).resolve() / "scratch-real"
+            target.mkdir()
+            alias.symlink_to(target, target_is_directory=True)
+            env = dict(os.environ, CODEX_API_KEY="fake", CODEX_HOME="unused", TMPDIR=str(alias))
             command = [sys.executable, "-I", str(RUN), "run", "--bonsai", str(launcher),
                        "--provider", "codex", "--model", "openai/fixture", "--effort", "high",
                        "--task", "mx-readonly-question", "--reps", "1", "--out", str(dest),
