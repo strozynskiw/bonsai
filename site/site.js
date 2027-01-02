@@ -141,21 +141,18 @@ if (models) {
 
 const install = document.getElementById("install");
 if (install) {
-  const links = install.querySelectorAll(".choices a");
+  const cli = document.getElementById("cli");
+  const desktop = document.getElementById("desktop");
   function updateDestination() {
     const target = document.getElementById(location.hash.slice(1));
+    cli.hidden = desktop.contains(target);
+    desktop.hidden = !cli.hidden;
     const details = target?.closest("details");
     if (details) details.open = true;
-    const edition = location.hash === "#desktop" ? "#desktop" : "#cli";
-    for (const link of links) {
-      const current = link.hash === edition;
-      document.querySelector(link.hash).hidden = !current;
-      if (current) link.setAttribute("aria-current", "location");
-      else link.removeAttribute("aria-current");
-    }
     // A fragment can point into an initially hidden panel.
-    if (location.hash === edition || target === install) install.scrollIntoView();
-    if (details) target.scrollIntoView();
+    if (target === cli || target === desktop || target === install) install.scrollIntoView();
+    else if (details && target.hidden) details.scrollIntoView();
+    else if (details || desktop.contains(target)) target.scrollIntoView();
   }
   window.addEventListener("hashchange", updateDestination);
   updateDestination();

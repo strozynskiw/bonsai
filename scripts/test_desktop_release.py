@@ -83,8 +83,15 @@ class DesktopManifestTests(unittest.TestCase):
         site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")
         self.assertIn(command, (HERE.parent / "README.md").read_text(encoding="utf-8"))
         cli = site.split('<section id="cli"', 1)[1].split("</section>", 1)[0]
-        self.assertIn(f"<code>{command}</code>", cli.split("<details>", 1)[0])
-        self.assertEqual(re.findall(r'data-copy="([^"]+)"', cli)[0], command)
+        quick_start, alternatives = cli.split("<details>", 1)
+        self.assertIn(f"<code>{command}</code>", quick_start)
+        self.assertEqual(re.findall(r'data-copy="([^"]+)"', quick_start), [command])
+        self.assertIn("<code>bonsai</code>", quick_start)
+        self.assertIn('href="#desktop"', quick_start)
+        self.assertIn("github.com/strozynskiw/bonsai/blob/master/install.sh", cli)
+        methods = alternatives.split("</details>", 1)[0]
+        for option in ("brew install", "cargo install", "sudo apt install", "install.ps1"):
+            self.assertIn(option, methods)
 
     def test_site_displays_and_copies_a_working_cargo_fallback(self) -> None:
         # A release commit can exist before its tag is published. Keep the

@@ -1211,41 +1211,77 @@ html:not(.js) .task-groups canvas {
 /* Installation and guides */
 .install {
   border-top: 1px solid var(--rule);
-  text-align: center;
-  padding-bottom: 29px;
+  padding-block: clamp(36px, 5vw, 64px);
 }
 .install .width {
-  max-width: 810px;
+  max-width: 900px;
 }
-.install p {
-  max-width: 55ch;
-  margin: 15px auto 22px;
-  text-wrap: balance;
+.install-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
-.install .choices {
-  margin-inline: auto;
+.install-heading img {
+  width: clamp(40px, 7vw, 58px);
+  height: auto;
 }
-
 .install section {
-  padding-block: 25px;
-  border-bottom: 1px solid var(--rule);
-  scroll-margin-top: 275px;
+  margin-top: 24px;
+  scroll-margin-top: 145px;
 }
-.install h3 {
+#desktop-title {
   font-size: 24px;
   letter-spacing: -0.04em;
 }
 .install section p {
   font-size: 15px;
-  max-width: 65ch;
-  margin: 12px auto 18px;
+  margin: 8px 0 16px;
 }
 .install .install-guide {
-  margin: 18px auto 0;
+  margin: 18px 0 0;
 }
 .install small {
   display: block;
-  margin-top: 18px;
+  margin-top: 14px;
+}
+.quick-start {
+  --step: 30px;
+  list-style: none;
+  margin: 0 0 24px;
+  padding: 0;
+}
+.quick-start li {
+  position: relative;
+  padding-left: calc(var(--step) + 14px);
+}
+.quick-start li::before {
+  content: counter(list-item);
+  position: absolute;
+  left: 0;
+  width: var(--step);
+  border-radius: 50%;
+  background: var(--wash);
+  color: var(--action);
+  font: 600 14px/var(--step) var(--mono);
+  text-align: center;
+}
+.quick-start li:first-child::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--step) / 2);
+  top: calc(var(--step) + 6px);
+  bottom: -16px;
+  border-left: 1px solid var(--rule);
+}
+.quick-start h3 {
+  font-size: 18px;
+  line-height: var(--step);
+  letter-spacing: -0.025em;
+}
+.install .quick-start p {
+  margin: 4px 0 0;
+  max-width: 74ch;
 }
 .install-options {
   font-size: 14px;
@@ -1262,10 +1298,29 @@ html:not(.js) .task-groups canvas {
   margin: 9px auto 15px;
 }
 .install-option code {
-  word-break: break-all;
   flex: 1;
   user-select: all;
   font-size: 13px;
+}
+.primary-command {
+  color: #f2fae9;
+  background: light-dark(#142f29, #0c211d);
+  padding: 17px 19px;
+  border-radius: 10px;
+  margin: 12px 0 22px;
+}
+.primary-command code {
+  word-break: break-all;
+  text-wrap: balance;
+}
+.primary-command code::before {
+  content: "$ ";
+  color: #c1ed9d;
+  user-select: none;
+}
+.primary-command .copy {
+  color: #153b2a;
+  background: #c1ed9d;
 }
 .copy {
   min-width: 84px;
@@ -1277,7 +1332,8 @@ html:not(.js) .task-groups canvas {
   background: var(--action);
   text-transform: capitalize;
 }
-.install ul {
+#desktop-packages,
+.install-targets {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   padding: 0;
@@ -1288,11 +1344,12 @@ html:not(.js) .task-groups canvas {
   font-size: 14px;
 }
 .install-targets {
-  max-width: 450px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  margin: 8px 0;
 }
 #desktop-packages li > * {
   display: block;
-  padding: 12px 5px;
+  padding: 12px;
   border: 1px solid var(--rule);
   border-radius: 7px;
 }
@@ -1301,12 +1358,62 @@ html:not(.js) .task-groups canvas {
   background: var(--surface);
   color: var(--action);
 }
-.install summary {
-  margin-bottom: 12px;
+.install-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: start;
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
 }
-.install details:last-child {
-  padding-bottom: 0;
-  border-bottom: none;
+.install-actions > a,
+.install-actions summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  min-height: 36px;
+  color: var(--action);
+  font-size: 14px;
+  font-weight: 620;
+}
+.install-actions > a {
+  grid-area: 1 / 1;
+  z-index: 1;
+}
+.install-actions > a:last-child {
+  grid-column: 2;
+  justify-self: end;
+  color: var(--quiet);
+  font-weight: 500;
+}
+/* Keep the summary between the links while its contents span the row below. */
+.install-actions details {
+  grid-area: 1 / 1 / auto / -1;
+  border: 0;
+  padding: 0;
+  font-size: 14px;
+}
+.install-actions summary {
+  margin-inline: auto;
+}
+.install-actions summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.install-actions details[open] summary {
+  margin-bottom: 18px;
+}
+.install-actions summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.install-actions details[open] summary::after {
+  content: "";
+  transform: translateY(2px) rotate(225deg);
 }
 .resources {
   padding: 36px 0 0;
@@ -1500,12 +1607,30 @@ footer .logo {
   .feature .phases select {
     min-height: 36px;
   }
+  .quick-start {
+    --step: 26px;
+  }
+  .quick-start li {
+    padding-left: 36px;
+  }
+  .quick-start h3 {
+    font-size: 16px;
+  }
   .install .install-option {
     flex-direction: column;
     align-items: stretch;
   }
-  .install ul {
-    font-size: 12px;
+  .primary-command {
+    padding: 14px;
+  }
+  .primary-command .copy {
+    align-self: end;
+  }
+  .install-actions details {
+    grid-row: 2;
+  }
+  .install-actions summary {
+    margin-inline: 0;
   }
   #desktop-packages {
     grid-template-columns: 1fr;
@@ -1649,9 +1774,6 @@ footer .logo {
     font-size: 12px;
     gap: 5px;
   }
-  .install-targets {
-    grid-template-columns: 1fr;
-  }
   .choices :is(button, a) {
     padding-inline: 8px;
   }
@@ -1663,6 +1785,8 @@ footer .logo {
   .choices :is(a, button),
   .work .paths button,
   .work .decision button,
+  .install-actions > a,
+  .install-actions summary,
   .copy,
   .cta,
   .links a,
