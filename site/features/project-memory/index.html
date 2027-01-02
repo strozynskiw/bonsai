@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Project memory · Bonsai</title>
+    <meta
+      name="description"
+      content="Save the reasoning behind a change. When a related task comes up, Bonsai can bring that decision into a new conversation."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://bonsaicode.ai/features/project-memory/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Project memory · Bonsai" />
+    <meta
+      property="og:description"
+      content="Save the reasoning behind a change. When a related task comes up, Bonsai can bring that decision into a new conversation."
+    />
+    <meta property="og:url" content="https://bonsaicode.ai/features/project-memory/" />
+    <link rel="icon" href="../../bonsai.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../site.css" />
+    <script src="../../site.js" defer></script>
+    <script src="../../landscape.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature" data-lake="project-memory">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="../../features/parallel-agents/">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="../../icons.svg#parallel-agents" />
+              </svg>
+              Parallel agents
+            </a>
+            <a href="../../features/code-review/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+              Code review
+            </a>
+            <a href="../../features/models/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+              Models
+            </a>
+            <a href="../../features/sessions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
+              Sessions
+            </a>
+            <a href="../../features/permissions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+              Permissions
+            </a>
+            <a aria-current="page" href="../../features/project-memory/">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="../../icons.svg#project-memory" />
+              </svg>
+              Project memory
+            </a>
+            <a href="../../features/desktop-web/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="../../features/custom-skills/">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="../../icons.svg#custom-skills" />
+              </svg>
+              Custom skills
+            </a>
+            <a href="../../features/scripts-ci/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#scripts-ci" /></svg>
+              Scripts &amp; CI
+            </a>
+            <a class="more-link" href="../../#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#more" /></svg>
+              More in Bonsai
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sun" /></svg>
+        </button>
+        <a class="cta" href="../../#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#project-memory" /></svg>
+          Project memory
+        </div>
+        <h1>Keep decisions across chats.</h1>
+        <p>
+          Save the reasoning behind a change. When a related task comes up, Bonsai can bring that decision
+          into a new conversation.
+        </p>
+        <div class="showcase" data-switch>
+          <div class="ribbon">
+            <b>
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#folder" /></svg>
+              orchard
+            </b>
+            <div class="choices" role="group" aria-label="Example project decisions">
+              <button data-choice="0" aria-pressed="true">CSV exports</button>
+              <button data-choice="1" aria-pressed="false">Prices</button>
+              <button data-choice="2" aria-pressed="false">Dates</button>
+            </div>
+          </div>
+          <div aria-live="polite">
+            <div data-panel="0">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18">
+                      <use href="../../icons.svg#bookmark" />
+                    </svg>
+                    Saved last week
+                  </b>
+                  <p>
+                    Billing reads the first line of every CSV to find the columns, even on days with no
+                    orders.
+                  </p>
+                </div>
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#chat" /></svg>
+                    New chat
+                  </b>
+                  <strong>Fix exports for empty days.</strong>
+                  <p>I’ll keep the header so billing can still read the file.</p>
+                </div>
+              </div>
+              <div class="result">
+                <b>
+                  <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#file" /></svg>
+                  export.ts
+                </b>
+                <code>+ if (!rows.length) return header;</code>
+              </div>
+            </div>
+            <div data-panel="1">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18">
+                      <use href="../../icons.svg#bookmark" />
+                    </svg>
+                    Saved last week
+                  </b>
+                  <p>The ledger stores whole cents. We only round prices for display.</p>
+                </div>
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#chat" /></svg>
+                    New chat
+                  </b>
+                  <strong>Add a total to the invoice.</strong>
+                  <p>I’ll add the cents first, then format the total for display.</p>
+                </div>
+              </div>
+              <div class="result">
+                <b>
+                  <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#file" /></svg>
+                  invoice.ts
+                </b>
+                <code>+ return formatCents(totalCents);</code>
+              </div>
+            </div>
+            <div data-panel="2">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18">
+                      <use href="../../icons.svg#bookmark" />
+                    </svg>
+                    Saved last week
+                  </b>
+                  <p>Our daily reports follow the store’s time zone, even when the server runs on UTC.</p>
+                </div>
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#chat" /></svg>
+                    New chat
+                  </b>
+                  <strong>Group orders by day.</strong>
+                  <p>I’ll use the store’s local date so late orders land on the right day.</p>
+                </div>
+              </div>
+              <div class="result">
+                <b>
+                  <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#file" /></svg>
+                  report.ts
+                </b>
+                <code>+ const day = localDate(order, store.tz);</code>
+              </div>
+            </div>
+          </div>
+        </div>
+        <a class="cta" href="#setup">
+          Save a decision
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Choose what travels with the repo.</h2>
+            <div aria-live="polite">
+              <p data-panel="0">
+                Commit a project memory so your teammates can use the same decision in their chats.
+              </p>
+              <p data-panel="1">
+                Keep a preference across projects. Personal memory stays in your Bonsai home folder.
+              </p>
+            </div>
+            <div class="choices" role="group" aria-label="Memory scope">
+              <button data-choice="0" aria-pressed="true">Project</button>
+              <button data-choice="1" aria-pressed="false">Personal</button>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              bonsai / terminal
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>› /remember project Keep CSV headers even when there are no orders.</strong>
+                <span>Saved in .bonsai/memory/</span>
+                <strong>› /memory</strong>
+                <span>Review, edit or forget a saved fact.</span>
+              </div>
+              <div data-panel="1">
+                <strong>› /remember Show me a short test summary after each change.</strong>
+                <span>Saved in $BONSAI_HOME/memory/</span>
+                <strong>› /memory</strong>
+                <span>Review, edit or forget a saved fact.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="tinted">
+        <div class="width feature-note">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#project-memory" /></svg>
+          <div>
+            <h2>Plain Markdown, one fact per file.</h2>
+            <p>
+              In full mode, Bonsai recalls up to three relevant memories per turn. You can edit the files
+              directly.
+            </p>
+          </div>
+          <a class="textlink" href="https://docs.bonsaicode.ai/memory.html">Memory guide</a>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="../../#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="../../#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>
+            Explore
+            <a class="textlink" href="../../features/custom-skills/">Custom skills</a>
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="../../">Home</a>
+          <a href="../../#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

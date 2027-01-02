@@ -57,6 +57,22 @@ for (const group of document.querySelectorAll("[data-switch]")) {
   }
 }
 
+// Simulated approval in the Desktop & web example.
+const workspace = document.querySelector(".workspace");
+if (workspace) {
+  const reset = workspace.querySelector('[data-answer="pending"]');
+  for (const button of workspace.querySelectorAll("[data-answer]")) {
+    button.addEventListener("click", () => {
+      for (const panel of workspace.querySelectorAll("[data-approval]")) {
+        panel.hidden = panel.dataset.approval !== button.dataset.answer;
+      }
+      reset.hidden = button === reset;
+      const next = reset.hidden ? workspace.querySelector('[data-answer="allowed"]') : reset;
+      next.focus({ preventScroll: true });
+    });
+  }
+}
+
 const models = document.querySelector(".handoff");
 if (models) {
   const [plan, code] = models.querySelectorAll("select");

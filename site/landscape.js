@@ -30,7 +30,14 @@ function pixelBrush(canvas, seed) {
       rect(x - edge, y + d, 2 * edge + 1, 1, c);
     }
   }
-  return { rand, rect, dot, oval };
+  function fir(x, y, r, c) {
+    for (let j = 0; j < r; j++) {
+      const v = Math.floor(j * (0.19 + 0.075 * Math.sin(j * 2.7)));
+      rect(x - v, y - r + j, v * 2 + 1, 1, c);
+    }
+    rect(x, y - 1, 1, 3, c);
+  }
+  return { rand, rect, dot, oval, fir };
 }
 
 function paint(page) {
@@ -44,6 +51,10 @@ function paint(page) {
     w = (canvas.width = Math.ceil(W / unit)),
     h = (canvas.height = Math.round(H / unit));
   const base = h + 1;
+  if (page.dataset.lake) {
+    paintLake(canvas, page.dataset.lake, unit);
+    return;
+  }
   const { rand, rect, dot, oval } = pixelBrush(canvas, 217);
   const sky = night
     ? ["#3a6766", "#335c5a", "#28504f", "#1b4341", "#102e2d"]
@@ -248,12 +259,95 @@ function paint(page) {
   ].forEach((args) => crown(...args));
 }
 
+// The feature demos share a lakeshore, with a different skyline and moon for each page.
+function paintLake(canvas, feature, unit) {
+  const palettes = {
+    "project-memory": ["#456869", "#335c5a", "#28504f", "#1b4341", "#102e2d", "#081f21"],
+    "desktop-web": ["#4c6875", "#375a6c", "#284c5e", "#1d414d", "#112f38", "#0a2229"],
+    "custom-skills": ["#726873", "#5e5e66", "#3b5055", "#294545", "#153333", "#0a2327"],
+    "scripts-ci": ["#496769", "#396161", "#285459", "#1a444c", "#12343a", "#092329"],
+  };
+  const colors = palettes[feature];
+  const index = Object.keys(palettes).indexOf(feature);
+  const { width: w, height: h } = canvas;
+  const { rand, rect, dot, oval, fir } = pixelBrush(canvas, 807 + index * 214);
+  const peak = Math.round(Math.min(158, canvas.clientWidth * 0.24 + 24) / unit);
+  const lake = h - Math.round(peak * 0.18);
+  const crescent = feature === "desktop-web" || feature === "scripts-ci";
+  const moonX = Math.round(w * (crescent ? 0.103 : 0.897));
+  const moonY = h - Math.round(peak * 0.94);
+  const size = Math.round(Math.min(w * 0.036, peak * 0.16));
+  for (let n = 0; n < 150; n++) {
+    const x = rand() * w,
+      y = rand() * h * 0.89;
+    if (x < w * 0.12 || x > w * 0.88) dot(x, y, rand() > 0.84 ? "#fde3a7" : "#6c9395");
+  }
+  oval(moonX, moonY, size, size, "#ffdf9a");
+  if (crescent) {
+    const sky = getComputedStyle(canvas.parentElement).backgroundColor;
+    oval(moonX + Math.ceil(size * 0.46), moonY - Math.ceil(size * 0.25), size - 1, size - 1, sky);
+  }
+  for (let n = 0; n < 12; n++) {
+    rect(
+      moonX + rand() * size * 5 - size * 3,
+      moonY + rand() * size * 2,
+      size * rand() * 2 + 3,
+      1,
+      n % 4 ? "#709092" : "#fed69b",
+    );
+  }
+  for (let j = 0; j < 5; j++) {
+    let noise = 0;
+    for (let x = 0; x < w; x++) {
+      noise = noise * 0.89 + rand() - 0.5;
+      const u = x / w,
+        t = u * 14 + j * 1.6 + index * 0.6;
+      const ridge = 0.66 - j * 0.114 + Math.sin(t) * 0.083 + Math.cos(t * 2.15) * 0.042;
+      const y = lake - Math.round(peak * ridge * (0.6 + Math.abs(u - 0.5) * 0.8) + noise);
+      rect(x, y, 1, h - y, colors[j]);
+      if (j > 1 && rand() < 0.23) fir(x, y + 1, Math.floor(peak * (0.03 + 0.13 * rand())), colors[j]);
+    }
+  }
+  rect(0, lake, w, h - lake, colors[2]);
+  for (let n = 0; n < 112; n++) {
+    const x = rand() * w;
+    rect(
+      x,
+      lake + rand() * (h - lake),
+      1 + rand() * 9,
+      1,
+      Math.abs(moonX - x) < 8 ? "#efcb8d" : colors[1 + Math.floor(rand() * 4)],
+    );
+  }
+  const ink = colors[5];
+  for (let x = 0; x < w; x++) {
+    const edge = Math.abs(x / w - 0.5);
+    if (edge < 0.23) continue;
+    const y = h - (edge - 0.23) * peak * 0.91 + Math.sin(x * 0.2) * 1.6;
+    rect(x, y, 1, h - y, ink);
+    if (edge > 0.33 && rand() < 0.2) fir(x, y, Math.round(peak * (edge - 0.29) * (1 + rand() * 2.2)), ink);
+  }
+  const cx = Math.round(w * (crescent ? 0.83 : 0.17)),
+    cy = lake - 3;
+  rect(cx - 8, cy + 3, 16, 2, ink);
+  rect(cx - 6, cy - 3, 12, 7, ink);
+  for (let j = 0; j < 5; j++) rect(cx - 3 - j, cy - 8 + j, 7 + 2 * j, 1, ink);
+  rect(cx - 8, cy - 4, 17, 1, ink);
+  for (const k of [-4, 0, 3]) rect(cx + k, cy - 2, 2, 3, "#ffcd77");
+  if (!crescent) {
+    rect(cx - 4, cy - 10, 9, 3, ink);
+    for (let j = 0; j < 5; j++) rect(cx - 1 - j, cy - 15 + j, 3 + 2 * j, 1, ink);
+    rect(cx, cy - 18, 1, 5, ink);
+    rect(cx, cy - 10, 1, 2, "#fbd296");
+  }
+}
+
 // The three directory illustrations use the same fixed pixel grid at every viewport size.
 function paintLandmark(canvas) {
   const landmark = canvas.dataset.landmark;
   const k = ["lantern", "bridge", "gate"].indexOf(landmark);
   const { width: w, height: h } = canvas;
-  const { rand, rect, oval } = pixelBrush(canvas, 327 + k * 427);
+  const { rand, rect, oval, fir } = pixelBrush(canvas, 327 + k * 427);
   const dark = document.documentElement.dataset.theme === "dark";
   const daylight = [
     ["#ffedbf", "#ffba62", "#eeb783", "#cb8b61", "#976646", "#425849", "#193f37", "#ffdb76", "#f9964c"],
@@ -266,13 +360,6 @@ function paintLandmark(canvas) {
     ["#283f54", "#fff0ba", "#385a6c", "#325368", "#274457", "#193344", "#102931", "#a4c46c", "#6b975f"],
   ];
   const [sky, sun, far, mid, near, pine, ink, hi, grass] = (dark ? evenings : daylight)[k];
-  function fir(x, y, r, c) {
-    for (let j = 0; j < r; j++) {
-      const v = Math.floor(j * (0.19 + 0.075 * Math.sin(j * 2.7)));
-      rect(x - v, y - r + j, v * 2 + 1, 1, c);
-    }
-    rect(x, y - 1, 1, 3, c);
-  }
   rect(0, 0, w, h, sky);
   if (dark) {
     for (let i = 0; i < w / 7; i++) rect(rand() * w, rand() * h * 0.58, 1, 1, rand() < 0.25 ? sun : far);

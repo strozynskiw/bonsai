@@ -293,9 +293,12 @@ header .cta {
   border-radius: 10px;
   padding: 6px;
   min-width: 192px;
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
   box-shadow: 0 8px 26px #0e2e2726;
 }
 .menu a {
+  white-space: nowrap;
   gap: 10px;
   padding: 10px;
   border-radius: 6px;
@@ -349,6 +352,23 @@ nav a {
 }
 nav svg {
   color: var(--action);
+}
+@media (min-width: 1181px) and (max-width: 1340px) {
+  nav a {
+    font-size: 13px;
+    gap: 5px;
+  }
+}
+@media (max-width: 1180px) {
+  nav .wrap {
+    display: grid;
+    grid-template-columns: repeat(3, max-content);
+    max-width: 780px;
+    justify-content: space-evenly;
+  }
+  nav a {
+    min-height: 40px;
+  }
 }
 
 /* The sample project */
@@ -908,6 +928,155 @@ details[open] summary:after {
   display: block;
   margin-top: 12px;
 }
+
+/* Interactive feature examples */
+.showcase {
+  width: min(100%, 720px);
+  margin-bottom: 26px;
+  border: 1px solid #749595ad;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px #081e231f;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 15px;
+  --inset: color-mix(in srgb, var(--surface) 80%, #001117);
+}
+.showcase :is(.ribbon, .result, b) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.showcase :is(.ribbon, .result) {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 12px 20px;
+  background: var(--inset);
+  font-size: 14px;
+}
+.showcase .ribbon {
+  border-bottom: 1px solid var(--rule);
+}
+.showcase .result {
+  border-top: 1px solid var(--rule);
+  color: var(--quiet);
+}
+.showcase .choices {
+  flex-wrap: wrap;
+  background: none;
+  padding: 0;
+}
+.showcase .choices button {
+  padding: 8px 13px;
+}
+.showcase .choices [aria-pressed="true"] {
+  color: var(--back);
+  background: var(--action);
+}
+.showcase .phases b,
+.showcase code {
+  color: var(--action);
+}
+.showcase svg {
+  flex-shrink: 0;
+}
+.showcase strong {
+  display: block;
+  margin-top: 10px;
+}
+.showcase .phases p {
+  margin-top: 7px;
+  font-size: 15px;
+}
+.showcase ol {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  line-height: 1.7;
+  color: var(--quiet);
+}
+.showcase .command {
+  padding: 18px 22px;
+  min-height: 184px;
+}
+.showcase .command code {
+  word-break: keep-all;
+}
+.command pre {
+  margin: 10px 0 0;
+  background: none;
+  padding: 0;
+  white-space: pre-wrap;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: 30% 1fr;
+  min-height: 215px;
+}
+.workspace .choices {
+  flex-direction: column;
+  align-items: stretch;
+  width: auto;
+  padding: 14px 10px;
+  background: var(--inset);
+  border-radius: 0;
+}
+.workspace .choices button {
+  text-align: left;
+}
+.workspace [data-panel] {
+  padding: 21px;
+}
+.workspace [data-panel] b {
+  color: var(--gold);
+}
+.workspace p {
+  margin-block: 6px;
+  font-size: 15px;
+}
+.workspace :is(small, .more, .reset) {
+  margin-top: 14px;
+}
+.workspace small {
+  display: block;
+}
+.workspace .cta {
+  font-size: 14px;
+  padding: 8px 14px;
+}
+.workspace .reset {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 14px;
+}
+html:not(.js) .showcase :is(.more, [data-panel] ~ [data-panel]) {
+  display: none;
+}
+.feature-note {
+  padding-block: 38px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.feature-note > svg {
+  width: 26px;
+  height: 26px;
+  color: var(--action);
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+.feature-note h2 {
+  font-size: clamp(22px, 2.5vw, 29px);
+  letter-spacing: -0.035em;
+}
+.feature-note p {
+  max-width: 64ch;
+  margin: 8px 0 0;
+}
+.feature-note .textlink {
+  margin-left: auto;
+  flex-shrink: 0;
+}
 .next {
   text-align: center;
 }
@@ -988,6 +1157,9 @@ html:not(.js) .task-groups canvas {
   font: 12px var(--mono);
   color: var(--quiet);
   margin-left: 6px;
+}
+.task-groups a:is([href^="features/"], [href^="?feature="]) strong::after {
+  content: "→";
 }
 .task-groups a:hover {
   text-decoration: none;
@@ -1190,11 +1362,42 @@ footer .logo {
 }
 @media (max-width: 660px) {
   nav .wrap {
-    justify-content: center;
-    gap: 0 20px;
+    gap: 0 6px;
   }
   nav a {
     min-height: 39px;
+  }
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+  .workspace .choices {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    padding: 8px;
+  }
+  .workspace .choices button {
+    text-align: center;
+    justify-content: center;
+    padding: 7px 4px;
+    font-size: 13px;
+  }
+  .workspace .choices svg,
+  .feature-note > svg {
+    display: none;
+  }
+  .feature-note {
+    display: block;
+  }
+  .feature-note .textlink {
+    margin-top: 14px;
+  }
+  .showcase :is(.ribbon, .result, .command),
+  .workspace [data-panel] {
+    padding: 14px;
+  }
+  .showcase .ribbon button {
+    font-size: 13px;
+    padding-inline: 8px;
   }
 }
 @media (max-width: 610px) {
@@ -1363,6 +1566,13 @@ footer .logo {
   }
 }
 @media (max-width: 460px) {
+  nav svg {
+    display: none;
+  }
+  .workspace .cta {
+    font-size: 13px;
+    padding-inline: 10px;
+  }
   header .docs {
     display: none;
   }
@@ -1396,10 +1606,11 @@ footer .logo {
     gap: 5px;
   }
   nav .wrap {
-    gap: 0 12px;
+    grid-template-columns: repeat(3, 1fr);
+    text-align: center;
   }
-  nav svg {
-    display: none;
+  nav a {
+    justify-content: center;
   }
   .install-targets {
     grid-template-columns: 1fr;

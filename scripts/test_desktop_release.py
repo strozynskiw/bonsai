@@ -51,6 +51,24 @@ class DesktopManifestTests(unittest.TestCase):
         self.assertTrue(views)
         self.assertEqual(set(re.findall(r'href="\?feature=([^"]+)"', site)), views)
 
+    def test_feature_navigation_reaches_every_page(self) -> None:
+        site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")
+        pages = dict(re.findall(r'<template data-feature="([^"]+)">(.*?)</template>', site, re.S))
+        home = site.split("<template ", 1)[0]
+        links = re.compile(r'href="\?feature=([^"]+)"')
+        strip = home.split('<nav id="features"', 1)[1].split("</nav>", 1)[0]
+        self.assertCountEqual(links.findall(strip), pages.keys())
+        directory = home.split('id="more-features"', 1)[1].split("</section>", 1)[0]
+        for slug in ("project-memory", "desktop-web", "custom-skills", "scripts-ci"):
+            self.assertIn(slug, links.findall(directory))
+        for name, view in {"": home, **pages}.items():
+            with self.subTest(page=name):
+                menu = view.split('<details class="menu">', 1)[1].split("</details>", 1)[0]
+                self.assertCountEqual(links.findall(menu), pages.keys())
+                current = re.findall(r'aria-current="page" href="\?feature=([^"]+)"', menu)
+                self.assertEqual(current, [name] if name else [])
+                self.assertIn('<a href="./" class="logo"', view)
+
     def test_site_offers_the_documented_standalone_installer_first(self) -> None:
         command = "curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh"
         site = (HERE.parent / "site/index.html").read_text(encoding="utf-8")

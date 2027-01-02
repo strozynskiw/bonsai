@@ -314,9 +314,12 @@
         border-radius: 10px;
         padding: 6px;
         min-width: 192px;
+        max-height: calc(100dvh - 80px);
+        overflow-y: auto;
         box-shadow: 0 8px 26px #0e2e2726;
       }
       .menu a {
+        white-space: nowrap;
         gap: 10px;
         padding: 10px;
         border-radius: 6px;
@@ -370,6 +373,23 @@
       }
       nav svg {
         color: var(--action);
+      }
+      @media (min-width: 1181px) and (max-width: 1340px) {
+        nav a {
+          font-size: 13px;
+          gap: 5px;
+        }
+      }
+      @media (max-width: 1180px) {
+        nav .wrap {
+          display: grid;
+          grid-template-columns: repeat(3, max-content);
+          max-width: 780px;
+          justify-content: space-evenly;
+        }
+        nav a {
+          min-height: 40px;
+        }
       }
 
       /* The sample project */
@@ -929,6 +949,155 @@
         display: block;
         margin-top: 12px;
       }
+
+      /* Interactive feature examples */
+      .showcase {
+        width: min(100%, 720px);
+        margin-bottom: 26px;
+        border: 1px solid #749595ad;
+        border-radius: 12px;
+        background: var(--surface);
+        box-shadow: 0 8px 24px #081e231f;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        text-align: left;
+        font-size: 15px;
+        --inset: color-mix(in srgb, var(--surface) 80%, #001117);
+      }
+      .showcase :is(.ribbon, .result, b) {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .showcase :is(.ribbon, .result) {
+        flex-wrap: wrap;
+        justify-content: space-between;
+        padding: 12px 20px;
+        background: var(--inset);
+        font-size: 14px;
+      }
+      .showcase .ribbon {
+        border-bottom: 1px solid var(--rule);
+      }
+      .showcase .result {
+        border-top: 1px solid var(--rule);
+        color: var(--quiet);
+      }
+      .showcase .choices {
+        flex-wrap: wrap;
+        background: none;
+        padding: 0;
+      }
+      .showcase .choices button {
+        padding: 8px 13px;
+      }
+      .showcase .choices [aria-pressed="true"] {
+        color: var(--back);
+        background: var(--action);
+      }
+      .showcase .phases b,
+      .showcase code {
+        color: var(--action);
+      }
+      .showcase svg {
+        flex-shrink: 0;
+      }
+      .showcase strong {
+        display: block;
+        margin-top: 10px;
+      }
+      .showcase .phases p {
+        margin-top: 7px;
+        font-size: 15px;
+      }
+      .showcase ol {
+        margin: 10px 0 0;
+        padding-left: 20px;
+        line-height: 1.7;
+        color: var(--quiet);
+      }
+      .showcase .command {
+        padding: 18px 22px;
+        min-height: 184px;
+      }
+      .showcase .command code {
+        word-break: keep-all;
+      }
+      .command pre {
+        margin: 10px 0 0;
+        background: none;
+        padding: 0;
+        white-space: pre-wrap;
+      }
+      .workspace {
+        display: grid;
+        grid-template-columns: 30% 1fr;
+        min-height: 215px;
+      }
+      .workspace .choices {
+        flex-direction: column;
+        align-items: stretch;
+        width: auto;
+        padding: 14px 10px;
+        background: var(--inset);
+        border-radius: 0;
+      }
+      .workspace .choices button {
+        text-align: left;
+      }
+      .workspace [data-panel] {
+        padding: 21px;
+      }
+      .workspace [data-panel] b {
+        color: var(--gold);
+      }
+      .workspace p {
+        margin-block: 6px;
+        font-size: 15px;
+      }
+      .workspace :is(small, .more, .reset) {
+        margin-top: 14px;
+      }
+      .workspace small {
+        display: block;
+      }
+      .workspace .cta {
+        font-size: 14px;
+        padding: 8px 14px;
+      }
+      .workspace .reset {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        font-size: 14px;
+      }
+      html:not(.js) .showcase :is(.more, [data-panel] ~ [data-panel]) {
+        display: none;
+      }
+      .feature-note {
+        padding-block: 38px;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+      }
+      .feature-note > svg {
+        width: 26px;
+        height: 26px;
+        color: var(--action);
+        align-self: flex-start;
+        flex-shrink: 0;
+      }
+      .feature-note h2 {
+        font-size: clamp(22px, 2.5vw, 29px);
+        letter-spacing: -0.035em;
+      }
+      .feature-note p {
+        max-width: 64ch;
+        margin: 8px 0 0;
+      }
+      .feature-note .textlink {
+        margin-left: auto;
+        flex-shrink: 0;
+      }
       .next {
         text-align: center;
       }
@@ -1009,6 +1178,9 @@
         font: 12px var(--mono);
         color: var(--quiet);
         margin-left: 6px;
+      }
+      .task-groups a:is([href^="features/"], [href^="?feature="]) strong::after {
+        content: "→";
       }
       .task-groups a:hover {
         text-decoration: none;
@@ -1211,11 +1383,42 @@
       }
       @media (max-width: 660px) {
         nav .wrap {
-          justify-content: center;
-          gap: 0 20px;
+          gap: 0 6px;
         }
         nav a {
           min-height: 39px;
+        }
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+        .workspace .choices {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          padding: 8px;
+        }
+        .workspace .choices button {
+          text-align: center;
+          justify-content: center;
+          padding: 7px 4px;
+          font-size: 13px;
+        }
+        .workspace .choices svg,
+        .feature-note > svg {
+          display: none;
+        }
+        .feature-note {
+          display: block;
+        }
+        .feature-note .textlink {
+          margin-top: 14px;
+        }
+        .showcase :is(.ribbon, .result, .command),
+        .workspace [data-panel] {
+          padding: 14px;
+        }
+        .showcase .ribbon button {
+          font-size: 13px;
+          padding-inline: 8px;
         }
       }
       @media (max-width: 610px) {
@@ -1384,6 +1587,13 @@
         }
       }
       @media (max-width: 460px) {
+        nav svg {
+          display: none;
+        }
+        .workspace .cta {
+          font-size: 13px;
+          padding-inline: 10px;
+        }
         header .docs {
           display: none;
         }
@@ -1417,10 +1627,11 @@
           gap: 5px;
         }
         nav .wrap {
-          gap: 0 12px;
+          grid-template-columns: repeat(3, 1fr);
+          text-align: center;
         }
-        nav svg {
-          display: none;
+        nav a {
+          justify-content: center;
         }
         .install-targets {
           grid-template-columns: 1fr;
@@ -1471,6 +1682,14 @@
 <symbol id="icon-moon" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M20 15.5A9 9 0 0 1 8.5 4 9 9 0 1 0 20 15.5Z"/></symbol>
 <symbol id="icon-sun" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0"/></symbol>
 <symbol id="icon-more" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
+<symbol id="icon-project-memory" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15"/></symbol>
+<symbol id="icon-desktop-web" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 4h18v16H3zM3 9h18M6 6.5h.3M9 6.5h.3M9 9v11"/></symbol>
+<symbol id="icon-custom-skills" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 3h9l4 4v10H8zM16 3v5h5M4 7H3v14h13v-1M11 11h6M11 14h4"/></symbol>
+<symbol id="icon-scripts-ci" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 4h18v16H3zM6 9l3 3-3 3M12 15h5"/></symbol>
+<symbol id="icon-bookmark" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 3h14v18l-7-5-7 5z"/></symbol>
+<symbol id="icon-chat" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 4h18v13H9l-6 4z"/></symbol>
+<symbol id="icon-folder" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M2 5h8l2 3h10v12H2z"/></symbol>
+<symbol id="icon-file" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 2h9l5 5v15H5zM14 2v6h5M8 12h8M8 16h6"/></symbol>
 </svg>
     <div id="page">
     <a class="skip" href="#main">Skip to content</a>
@@ -1503,6 +1722,22 @@
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
             </a>
             <a class="more-link" href="#more-features">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
@@ -1566,6 +1801,22 @@
         <a href="?feature=permissions">
           <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
           Permissions
+        </a>
+        <a href="?feature=project-memory">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+          Project memory
+        </a>
+        <a href="?feature=desktop-web">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+          Desktop &amp; web
+        </a>
+        <a href="?feature=custom-skills">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+          Custom skills
+        </a>
+        <a href="?feature=scripts-ci">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+          Scripts &amp; CI
         </a>
       </div>
     </nav>
@@ -1749,7 +2000,7 @@
                 </a>
               </li>
               <li>
-                <a href="https://docs.bonsaicode.ai/memory.html">
+                <a href="?feature=project-memory">
                   <strong>Project memory</strong>
                   Save project decisions and conventions for future sessions.
                 </a>
@@ -1761,9 +2012,9 @@
                 </a>
               </li>
               <li>
-                <a href="https://docs.bonsaicode.ai/desktop.html#run">
-                  <strong>Browser UI</strong>
-                  Run <code>bonsai web</code> to manage local sessions in your browser.
+                <a href="?feature=desktop-web">
+                  <strong>Desktop &amp; web</strong>
+                  Manage local sessions in the app or open a browser with <code>bonsai web</code>.
                 </a>
               </li>
             </ul>
@@ -1803,7 +2054,7 @@
             <h3>Extend Bonsai</h3>
             <ul>
               <li>
-                <a href="https://docs.bonsaicode.ai/skills.html">
+                <a href="?feature=custom-skills">
                   <strong>Custom skills</strong>
                   Turn a recurring task into instructions Bonsai can reuse.
                 </a>
@@ -1815,8 +2066,8 @@
                 </a>
               </li>
               <li>
-                <a href="https://docs.bonsaicode.ai/headless.html#output-formats">
-                  <strong>Scripts and CI</strong>
+                <a href="?feature=scripts-ci">
+                  <strong>Scripts &amp; CI</strong>
                   Run an agent from a script and get the result as JSON.
                 </a>
               </li>
@@ -2220,7 +2471,7 @@ test = ["npm test"]</pre>
     <div class="scene night feature">
       <canvas aria-hidden="true"></canvas>
       <header class="wrap">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
@@ -2246,6 +2497,22 @@ test = ["npm test"]</pre>
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
             </a>
             <a class="more-link" href="./#more-features">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
@@ -2413,12 +2680,513 @@ test = ["npm test"]</pre>
     <footer class="scene">
       <canvas aria-hidden="true"></canvas>
       <div class="width">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
         <div class="links">
-          <a href="">Home</a>
+          <a href="./">Home</a>
+          <a href="./#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+    </template>
+    <template data-feature="custom-skills">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature" data-lake="custom-skills">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="?feature=parallel-agents">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-parallel-agents" />
+              </svg>
+              Parallel agents
+            </a>
+            <a href="?feature=code-review">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-code-review" /></svg>
+              Code review
+            </a>
+            <a href="?feature=models">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-models" /></svg>
+              Models
+            </a>
+            <a href="?feature=sessions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-sessions" /></svg>
+              Sessions
+            </a>
+            <a href="?feature=permissions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
+              Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-project-memory" />
+              </svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a aria-current="page" href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-custom-skills" />
+              </svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
+            </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-sun" /></svg>
+        </button>
+        <a class="cta" href="./#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+          Custom skills
+        </div>
+        <h1>Write the checklist once.</h1>
+        <p>
+          Turn a routine task into a skill your team can reuse. Keep the steps in the repo and load them
+          whenever you need them.
+        </p>
+        <div class="showcase" data-switch>
+          <div class="ribbon">
+            <b>
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-folder" /></svg>
+              .bonsai/skills
+            </b>
+            <div class="choices" role="group" aria-label="Sample skill">
+              <button data-choice="0" aria-pressed="true">Release</button>
+              <button data-choice="1" aria-pressed="false">Migration</button>
+              <button data-choice="2" aria-pressed="false">Docs</button>
+            </div>
+          </div>
+          <div aria-live="polite">
+            <div data-panel="0">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="#icon-file" /></svg>
+                    release/SKILL.md
+                  </b>
+                  <ol>
+                    <li>Read commits since the last tag.</li>
+                    <li>Group changes by impact.</li>
+                    <li>Draft notes for review.</li>
+                  </ol>
+                </div>
+                <div>
+                  <code>› /skill release</code>
+                  <strong>Release notes</strong>
+                  <p>Fixes · Empty exports now include column names so billing imports can read them.</p>
+                </div>
+              </div>
+            </div>
+            <div data-panel="1">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="#icon-file" /></svg>
+                    migration/SKILL.md
+                  </b>
+                  <ol>
+                    <li>Read the proposed schema.</li>
+                    <li>Check existing rows.</li>
+                    <li>Flag unsafe defaults.</li>
+                  </ol>
+                </div>
+                <div>
+                  <code>› /skill migration</code>
+                  <strong>Migration review</strong>
+                  <p>
+                    The new currency field is required. Backfill existing rows before making it mandatory.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div data-panel="2">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="#icon-file" /></svg>
+                    docs/SKILL.md
+                  </b>
+                  <ol>
+                    <li>Read the changed flags.</li>
+                    <li>Compare the CLI examples.</li>
+                    <li>Draft a corrected example.</li>
+                  </ol>
+                </div>
+                <div>
+                  <code>› /skill docs</code>
+                  <strong>Guide update</strong>
+                  <p>
+                    The export command takes a destination now. Use
+                    <code>orchard export --out orders.csv</code>.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <a class="cta" href="#setup">
+          Create a skill
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Start with a Markdown file.</h2>
+            <div aria-live="polite">
+              <p data-panel="0">
+                Put
+                <code>SKILL.md</code>
+                in a named folder under
+                <code>.bonsai/skills/</code>. Trust the project and restart Bonsai to load the index.
+              </p>
+              <p data-panel="1">
+                Use
+                <code>/skills</code>
+                to see what’s available. Load a checklist into this chat with
+                <code>/skill</code>
+                followed by its name.
+              </p>
+            </div>
+            <div class="choices" role="group" aria-label="Skill setup">
+              <button data-choice="0" aria-pressed="true">Define</button>
+              <button data-choice="1" aria-pressed="false">Use</button>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              <span data-panel="0">release/SKILL.md</span>
+              <span data-panel="1">bonsai / terminal</span>
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>
+                  ---
+                  <br />
+                  name: release
+                  <br />
+                  description: Draft release notes
+                  <br />
+                  ---
+                </strong>
+                <span>Group changes since the last tag by impact. Stop at a draft.</span>
+              </div>
+              <div data-panel="1">
+                <strong>› /skills</strong>
+                <span>release · Draft release notes</span>
+                <strong>› /skill release</strong>
+                <span>Loaded release for this chat.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="tinted">
+        <div class="width feature-note">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+          <div>
+            <h2>Only load what the task needs.</h2>
+            <p>
+              Bonsai sees a short description first. The full instructions enter the conversation when the
+              skill loads.
+            </p>
+          </div>
+          <a class="textlink" href="https://docs.bonsaicode.ai/skills.html">Skills guide</a>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="./#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="./#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>
+            Explore
+            <a class="textlink" href="?feature=scripts-ci">Scripts &amp; CI</a>
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="./">Home</a>
+          <a href="./#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+    </template>
+    <template data-feature="desktop-web">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature" data-lake="desktop-web">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="?feature=parallel-agents">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-parallel-agents" />
+              </svg>
+              Parallel agents
+            </a>
+            <a href="?feature=code-review">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-code-review" /></svg>
+              Code review
+            </a>
+            <a href="?feature=models">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-models" /></svg>
+              Models
+            </a>
+            <a href="?feature=sessions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-sessions" /></svg>
+              Sessions
+            </a>
+            <a href="?feature=permissions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
+              Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-project-memory" />
+              </svg>
+              Project memory
+            </a>
+            <a aria-current="page" href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-custom-skills" />
+              </svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
+            </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-sun" /></svg>
+        </button>
+        <a class="cta" href="./#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+          Desktop &amp; web
+        </div>
+        <h1>See which chat needs you.</h1>
+        <p>
+          Open your project in the desktop app or a browser. Check a running task, answer a request and review
+          the diff in one place.
+        </p>
+        <div class="showcase" data-switch>
+          <div class="ribbon">
+            <b>
+              <span class="dots"></span>
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-folder" /></svg>
+              orchard
+            </b>
+            <small>Sample workspace</small>
+          </div>
+          <div class="workspace">
+            <div class="choices" role="group" aria-label="Chats in orchard">
+              <button data-choice="0" aria-pressed="true">
+                <svg aria-hidden="true" width="18" height="18"><use href="#icon-chat" /></svg>
+                Fix CSV export
+              </button>
+              <button data-choice="1" aria-pressed="false">
+                <svg aria-hidden="true" width="18" height="18"><use href="#icon-file" /></svg>
+                Update guide
+              </button>
+              <button data-choice="2" aria-pressed="false">
+                <svg aria-hidden="true" width="18" height="18"><use href="#icon-cli" /></svg>
+                Test importer
+              </button>
+            </div>
+            <div aria-live="polite">
+              <div data-panel="0">
+                <div data-approval="pending">
+                  <b>Waiting for approval</b>
+                  <p>I added a test for days with no orders. Can I run the export suite?</p>
+                  <code>$ npm test -- export</code>
+                  <div class="more">
+                    <button class="cta" data-answer="allowed">Allow once</button>
+                    <button class="cta alt" data-answer="declined">Decline</button>
+                  </div>
+                </div>
+                <div data-approval="allowed" hidden>
+                  <b>Checks complete</b>
+                  <p>The new test confirms that empty exports keep their header.</p>
+                  <code>✓ 12 tests passed.</code>
+                </div>
+                <div data-approval="declined" hidden>
+                  <b>Approval declined</b>
+                  <p>I left the test in place for you to run later.</p>
+                  <code>No tests ran.</code>
+                </div>
+                <button class="reset" data-answer="pending" hidden>Reset example</button>
+              </div>
+              <div data-panel="1">
+                <b>Ready for review</b>
+                <p>I documented the empty CSV case in the export guide. Here’s the added line.</p>
+                <code>+ Empty exports include a header row.</code>
+                <small>exports.md · 1 line added</small>
+              </div>
+              <div data-panel="2">
+                <b>Running</b>
+                <p>The importer suite is checking that a header on its own counts as zero orders.</p>
+                <code>$ npm test -- importer</code>
+                <small>In progress · 8 of 12 checks complete</small>
+              </div>
+            </div>
+          </div>
+        </div>
+        <a class="cta" href="#setup">
+          Open a project
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Start in your project folder.</h2>
+            <div aria-live="polite">
+              <p data-panel="0">
+                With the CLI installed, start a local server and open the web UI in your default browser.
+              </p>
+              <p data-panel="1">
+                Open the installed desktop app from the CLI, or choose a project folder in the app.
+              </p>
+            </div>
+            <div class="choices" role="group" aria-label="Where to open Bonsai">
+              <button data-choice="0" aria-pressed="true">Browser</button>
+              <button data-choice="1" aria-pressed="false">Desktop</button>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              orchard / terminal
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>$ cd orchard</strong>
+                <strong>$ bonsai web</strong>
+                <span>A one-time link signs you into the local browser session.</span>
+              </div>
+              <div data-panel="1">
+                <strong>$ cd orchard</strong>
+                <strong>$ bonsai ui</strong>
+                <span>The app opens this folder and starts its local agent.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="tinted">
+        <div class="width feature-note">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+          <div>
+            <h2>Prefer a standalone app?</h2>
+            <p>Desktop includes the agent. Open a folder from the app on macOS, Debian or Ubuntu.</p>
+          </div>
+          <a class="textlink" href="https://docs.bonsaicode.ai/desktop.html#run">Desktop guide</a>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="./#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="./#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>
+            Explore
+            <a class="textlink" href="?feature=project-memory">Project memory</a>
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="./">Home</a>
           <a href="./#best-practices">Best practices</a>
           <a href="https://docs.bonsaicode.ai/">Docs</a>
           <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
@@ -2432,7 +3200,7 @@ test = ["npm test"]</pre>
     <div class="scene night feature">
       <canvas aria-hidden="true"></canvas>
       <header class="wrap">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
@@ -2458,6 +3226,22 @@ test = ["npm test"]</pre>
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
             </a>
             <a class="more-link" href="./#more-features">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
@@ -2665,12 +3449,12 @@ test = ["npm test"]</pre>
     <footer class="scene">
       <canvas aria-hidden="true"></canvas>
       <div class="width">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
         <div class="links">
-          <a href="">Home</a>
+          <a href="./">Home</a>
           <a href="./#best-practices">Best practices</a>
           <a href="https://docs.bonsaicode.ai/">Docs</a>
           <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
@@ -2684,7 +3468,7 @@ test = ["npm test"]</pre>
     <div class="scene night feature">
       <canvas aria-hidden="true"></canvas>
       <header class="wrap">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
@@ -2710,6 +3494,22 @@ test = ["npm test"]</pre>
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
             </a>
             <a class="more-link" href="./#more-features">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
@@ -2891,12 +3691,12 @@ test = ["npm test"]</pre>
     <footer class="scene">
       <canvas aria-hidden="true"></canvas>
       <div class="width">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
         <div class="links">
-          <a href="">Home</a>
+          <a href="./">Home</a>
           <a href="./#best-practices">Best practices</a>
           <a href="https://docs.bonsaicode.ai/">Docs</a>
           <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
@@ -2910,7 +3710,7 @@ test = ["npm test"]</pre>
     <div class="scene night feature">
       <canvas aria-hidden="true"></canvas>
       <header class="wrap">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
@@ -2936,6 +3736,22 @@ test = ["npm test"]</pre>
             <a aria-current="page" href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
             </a>
             <a class="more-link" href="./#more-features">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
@@ -3094,12 +3910,513 @@ test = ["npm test"]</pre>
     <footer class="scene">
       <canvas aria-hidden="true"></canvas>
       <div class="width">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
         <div class="links">
-          <a href="">Home</a>
+          <a href="./">Home</a>
+          <a href="./#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+    </template>
+    <template data-feature="project-memory">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature" data-lake="project-memory">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="?feature=parallel-agents">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-parallel-agents" />
+              </svg>
+              Parallel agents
+            </a>
+            <a href="?feature=code-review">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-code-review" /></svg>
+              Code review
+            </a>
+            <a href="?feature=models">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-models" /></svg>
+              Models
+            </a>
+            <a href="?feature=sessions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-sessions" /></svg>
+              Sessions
+            </a>
+            <a href="?feature=permissions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
+              Permissions
+            </a>
+            <a aria-current="page" href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-project-memory" />
+              </svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-custom-skills" />
+              </svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
+            </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-sun" /></svg>
+        </button>
+        <a class="cta" href="./#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+          Project memory
+        </div>
+        <h1>Keep decisions across chats.</h1>
+        <p>
+          Save the reasoning behind a change. When a related task comes up, Bonsai can bring that decision
+          into a new conversation.
+        </p>
+        <div class="showcase" data-switch>
+          <div class="ribbon">
+            <b>
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-folder" /></svg>
+              orchard
+            </b>
+            <div class="choices" role="group" aria-label="Example project decisions">
+              <button data-choice="0" aria-pressed="true">CSV exports</button>
+              <button data-choice="1" aria-pressed="false">Prices</button>
+              <button data-choice="2" aria-pressed="false">Dates</button>
+            </div>
+          </div>
+          <div aria-live="polite">
+            <div data-panel="0">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18">
+                      <use href="#icon-bookmark" />
+                    </svg>
+                    Saved last week
+                  </b>
+                  <p>
+                    Billing reads the first line of every CSV to find the columns, even on days with no
+                    orders.
+                  </p>
+                </div>
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="#icon-chat" /></svg>
+                    New chat
+                  </b>
+                  <strong>Fix exports for empty days.</strong>
+                  <p>I’ll keep the header so billing can still read the file.</p>
+                </div>
+              </div>
+              <div class="result">
+                <b>
+                  <svg aria-hidden="true" width="18" height="18"><use href="#icon-file" /></svg>
+                  export.ts
+                </b>
+                <code>+ if (!rows.length) return header;</code>
+              </div>
+            </div>
+            <div data-panel="1">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18">
+                      <use href="#icon-bookmark" />
+                    </svg>
+                    Saved last week
+                  </b>
+                  <p>The ledger stores whole cents. We only round prices for display.</p>
+                </div>
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="#icon-chat" /></svg>
+                    New chat
+                  </b>
+                  <strong>Add a total to the invoice.</strong>
+                  <p>I’ll add the cents first, then format the total for display.</p>
+                </div>
+              </div>
+              <div class="result">
+                <b>
+                  <svg aria-hidden="true" width="18" height="18"><use href="#icon-file" /></svg>
+                  invoice.ts
+                </b>
+                <code>+ return formatCents(totalCents);</code>
+              </div>
+            </div>
+            <div data-panel="2">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18">
+                      <use href="#icon-bookmark" />
+                    </svg>
+                    Saved last week
+                  </b>
+                  <p>Our daily reports follow the store’s time zone, even when the server runs on UTC.</p>
+                </div>
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="#icon-chat" /></svg>
+                    New chat
+                  </b>
+                  <strong>Group orders by day.</strong>
+                  <p>I’ll use the store’s local date so late orders land on the right day.</p>
+                </div>
+              </div>
+              <div class="result">
+                <b>
+                  <svg aria-hidden="true" width="18" height="18"><use href="#icon-file" /></svg>
+                  report.ts
+                </b>
+                <code>+ const day = localDate(order, store.tz);</code>
+              </div>
+            </div>
+          </div>
+        </div>
+        <a class="cta" href="#setup">
+          Save a decision
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Choose what travels with the repo.</h2>
+            <div aria-live="polite">
+              <p data-panel="0">
+                Commit a project memory so your teammates can use the same decision in their chats.
+              </p>
+              <p data-panel="1">
+                Keep a preference across projects. Personal memory stays in your Bonsai home folder.
+              </p>
+            </div>
+            <div class="choices" role="group" aria-label="Memory scope">
+              <button data-choice="0" aria-pressed="true">Project</button>
+              <button data-choice="1" aria-pressed="false">Personal</button>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              bonsai / terminal
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>› /remember project Keep CSV headers even when there are no orders.</strong>
+                <span>Saved in .bonsai/memory/</span>
+                <strong>› /memory</strong>
+                <span>Review, edit or forget a saved fact.</span>
+              </div>
+              <div data-panel="1">
+                <strong>› /remember Show me a short test summary after each change.</strong>
+                <span>Saved in $BONSAI_HOME/memory/</span>
+                <strong>› /memory</strong>
+                <span>Review, edit or forget a saved fact.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="tinted">
+        <div class="width feature-note">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+          <div>
+            <h2>Plain Markdown, one fact per file.</h2>
+            <p>
+              In full mode, Bonsai recalls up to three relevant memories per turn. You can edit the files
+              directly.
+            </p>
+          </div>
+          <a class="textlink" href="https://docs.bonsaicode.ai/memory.html">Memory guide</a>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="./#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="./#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>
+            Explore
+            <a class="textlink" href="?feature=custom-skills">Custom skills</a>
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="./">Home</a>
+          <a href="./#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+    </template>
+    <template data-feature="scripts-ci">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature" data-lake="scripts-ci">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="?feature=parallel-agents">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-parallel-agents" />
+              </svg>
+              Parallel agents
+            </a>
+            <a href="?feature=code-review">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-code-review" /></svg>
+              Code review
+            </a>
+            <a href="?feature=models">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-models" /></svg>
+              Models
+            </a>
+            <a href="?feature=sessions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-sessions" /></svg>
+              Sessions
+            </a>
+            <a href="?feature=permissions">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
+              Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-project-memory" />
+              </svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="#icon-custom-skills" />
+              </svg>
+              Custom skills
+            </a>
+            <a aria-current="page" href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
+            </a>
+            <a class="more-link" href="./#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
+              More in Bonsai
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-sun" /></svg>
+        </button>
+        <a class="cta" href="./#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+          Scripts &amp; CI
+        </div>
+        <h1>Run Bonsai from a script.</h1>
+        <p>
+          Give Bonsai one task from your shell or a CI job. Get a plain answer, parse the result as JSON or
+          follow each event as it happens.
+        </p>
+        <div class="showcase" data-switch>
+          <div class="ribbon">
+            <b>
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Output format
+            </b>
+            <div class="choices" role="group" aria-label="Output format">
+              <button data-choice="0" aria-pressed="false">Text</button>
+              <button data-choice="1" aria-pressed="true">JSON</button>
+              <button data-choice="2" aria-pressed="false">Stream</button>
+            </div>
+          </div>
+          <div aria-live="polite">
+            <div data-panel="0">
+              <div class="command">
+                <code>$ bonsai -p "Explain the CSV fix" --output-format text</code>
+                <pre>
+Empty exports now keep the header. Billing can read the columns even on days with no orders.</pre>
+              </div>
+              <div class="result">
+                <b>Sample answer</b>
+                <span>Plain text on stdout</span>
+              </div>
+            </div>
+            <div data-panel="1">
+              <div class="command">
+                <code>$ bonsai -p "Explain the CSV fix" --output-format json</code>
+                <pre>
+{
+  "schema_version": 1,
+  "status": "completed",
+  "output": "Empty exports now keep the header."
+}</pre>
+              </div>
+              <div class="result">
+                <b>Sample JSON excerpt</b>
+                <span>One object on stdout</span>
+              </div>
+            </div>
+            <div data-panel="2">
+              <div class="command">
+                <code>$ bonsai -p "Explain the CSV fix" --output-format stream-json</code>
+                <pre>
+{"schema_version":1,"type":"assistant_delta","text":"Empty exports now keep the header."}</pre>
+              </div>
+              <div class="result">
+                <b>Sample stream event</b>
+                <span>One JSON object per line</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <a class="cta" href="#setup">
+          Set run limits
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Set a stopping point.</h2>
+            <div aria-live="polite">
+              <p data-panel="0">
+                Give the job two minutes. If time runs out, Bonsai cancels the run and returns exit code 124.
+              </p>
+              <p data-panel="1">
+                Limit the agent to six tool-call iterations for this job. Use a separate timeout to limit
+                elapsed time.
+              </p>
+            </div>
+            <div class="choices" role="group" aria-label="Run limits">
+              <button data-choice="0" aria-pressed="true">Time</button>
+              <button data-choice="1" aria-pressed="false">Turns</button>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              orchard / shell
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>$ bonsai -p "Check the CSV fix" --timeout 120</strong>
+                <span>The timeout covers the whole run, including time spent waiting.</span>
+              </div>
+              <div data-panel="1">
+                <strong>$ bonsai -p "Check the CSV fix" --max-turns 6</strong>
+                <span>The limit applies to this run only.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="tinted">
+        <div class="width feature-note">
+          <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+          <div>
+            <h2>What if a command needs approval?</h2>
+            <p>
+              Headless runs can’t pause to ask you. Under the default policy, Bonsai denies actions that still
+              need approval.
+            </p>
+          </div>
+          <a class="textlink" href="https://docs.bonsaicode.ai/headless.html">CLI reference</a>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="./#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="./#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>
+            Explore
+            <a class="textlink" href="?feature=desktop-web">Desktop &amp; web</a>
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="./" class="logo" aria-label="Bonsai home">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="./">Home</a>
           <a href="./#best-practices">Best practices</a>
           <a href="https://docs.bonsaicode.ai/">Docs</a>
           <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
@@ -3113,7 +4430,7 @@ test = ["npm test"]</pre>
     <div class="scene night feature">
       <canvas aria-hidden="true"></canvas>
       <header class="wrap">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
@@ -3139,6 +4456,22 @@ test = ["npm test"]</pre>
             <a href="?feature=permissions">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-permissions" /></svg>
               Permissions
+            </a>
+            <a href="?feature=project-memory">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-project-memory" /></svg>
+              Project memory
+            </a>
+            <a href="?feature=desktop-web">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a href="?feature=custom-skills">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-custom-skills" /></svg>
+              Custom skills
+            </a>
+            <a href="?feature=scripts-ci">
+              <svg aria-hidden="true" width="18" height="18"><use href="#icon-scripts-ci" /></svg>
+              Scripts &amp; CI
             </a>
             <a class="more-link" href="./#more-features">
               <svg aria-hidden="true" width="18" height="18"><use href="#icon-more" /></svg>
@@ -3305,12 +4638,12 @@ test = ["npm test"]</pre>
     <footer class="scene">
       <canvas aria-hidden="true"></canvas>
       <div class="width">
-        <a href="" class="logo" aria-label="Bonsai home">
+        <a href="./" class="logo" aria-label="Bonsai home">
           <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGNvbG9yPSIjMzQ3NzRlIiB2aWV3Qm94PSIwIDAgMzQgMzEiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyI+PHBhdGggZmlsbD0iI2ExNmI0OCIgZD0iTTEzIDI1di00aDN2LTRoLTR2LTNIOHYtM2g2djNoNHYtNGgtM1Y2aDN2Mmg0djZoLTJ2M2g0di0zaDR2NGgtM3YyaC01djNoM3YyeiIvPjxwYXRoIGZpbGw9ImN1cnJlbnRDb2xvciIgZD0iTTEyIDJoNFYwaDh2Mmg0djRoLTN2MkgxMVY2SDhWNGg0ek0zIDloM1Y3aDV2Mmg0djRoLTN2Mkgxdi00aDJ6bTIwIDJoNFY5aDR2MmgzdjVIMjJ2LTNoMXpNNiAxN2g2djJoMnYzSDN2LTNoM3oiLz48cGF0aCBmaWxsPSIjOGZiYjYyIiBkPSJNMTIgMmg0VjBoN3YyaC01djJoLTZ6TTMgOWg0VjdoNHYzSDZ2Mkgzem0yMyAyaDJWOWgzdjNoLTV6TTYgMTdoNXYySDZ6Ii8+PHBhdGggZmlsbD0iI2JmNzU0OSIgZD0iTTYgMjRoMjN2M2gtM3YzSDl2LTNINnoiLz48cGF0aCBmaWxsPSIjODU1NDM1IiBkPSJNOSAyN2gxN3YxSDl6bTIgM2g0djFoLTR6bTEwIDBoNHYxaC00eiIvPjwvc3ZnPgo=" alt="" width="34" height="32" />
           bonsai
         </a>
         <div class="links">
-          <a href="">Home</a>
+          <a href="./">Home</a>
           <a href="./#best-practices">Best practices</a>
           <a href="https://docs.bonsaicode.ai/">Docs</a>
           <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
@@ -3397,6 +4730,22 @@ test = ["npm test"]</pre>
         for (const button of choices) {
           button.addEventListener("click", () => select(button));
           if (button.getAttribute("aria-pressed") === "true") select(button);
+        }
+      }
+
+      // Simulated approval in the Desktop & web example.
+      const workspace = document.querySelector(".workspace");
+      if (workspace) {
+        const reset = workspace.querySelector('[data-answer="pending"]');
+        for (const button of workspace.querySelectorAll("[data-answer]")) {
+          button.addEventListener("click", () => {
+            for (const panel of workspace.querySelectorAll("[data-approval]")) {
+              panel.hidden = panel.dataset.approval !== button.dataset.answer;
+            }
+            reset.hidden = button === reset;
+            const next = reset.hidden ? workspace.querySelector('[data-answer="allowed"]') : reset;
+            next.focus({ preventScroll: true });
+          });
         }
       }
 
@@ -3589,7 +4938,14 @@ test = ["npm test"]</pre>
             rect(x - edge, y + d, 2 * edge + 1, 1, c);
           }
         }
-        return { rand, rect, dot, oval };
+        function fir(x, y, r, c) {
+          for (let j = 0; j < r; j++) {
+            const v = Math.floor(j * (0.19 + 0.075 * Math.sin(j * 2.7)));
+            rect(x - v, y - r + j, v * 2 + 1, 1, c);
+          }
+          rect(x, y - 1, 1, 3, c);
+        }
+        return { rand, rect, dot, oval, fir };
       }
 
       function paint(page) {
@@ -3603,6 +4959,10 @@ test = ["npm test"]</pre>
           w = (canvas.width = Math.ceil(W / unit)),
           h = (canvas.height = Math.round(H / unit));
         const base = h + 1;
+        if (page.dataset.lake) {
+          paintLake(canvas, page.dataset.lake, unit);
+          return;
+        }
         const { rand, rect, dot, oval } = pixelBrush(canvas, 217);
         const sky = night
           ? ["#3a6766", "#335c5a", "#28504f", "#1b4341", "#102e2d"]
@@ -3807,12 +5167,95 @@ test = ["npm test"]</pre>
         ].forEach((args) => crown(...args));
       }
 
+      // The feature demos share a lakeshore, with a different skyline and moon for each page.
+      function paintLake(canvas, feature, unit) {
+        const palettes = {
+          "project-memory": ["#456869", "#335c5a", "#28504f", "#1b4341", "#102e2d", "#081f21"],
+          "desktop-web": ["#4c6875", "#375a6c", "#284c5e", "#1d414d", "#112f38", "#0a2229"],
+          "custom-skills": ["#726873", "#5e5e66", "#3b5055", "#294545", "#153333", "#0a2327"],
+          "scripts-ci": ["#496769", "#396161", "#285459", "#1a444c", "#12343a", "#092329"],
+        };
+        const colors = palettes[feature];
+        const index = Object.keys(palettes).indexOf(feature);
+        const { width: w, height: h } = canvas;
+        const { rand, rect, dot, oval, fir } = pixelBrush(canvas, 807 + index * 214);
+        const peak = Math.round(Math.min(158, canvas.clientWidth * 0.24 + 24) / unit);
+        const lake = h - Math.round(peak * 0.18);
+        const crescent = feature === "desktop-web" || feature === "scripts-ci";
+        const moonX = Math.round(w * (crescent ? 0.103 : 0.897));
+        const moonY = h - Math.round(peak * 0.94);
+        const size = Math.round(Math.min(w * 0.036, peak * 0.16));
+        for (let n = 0; n < 150; n++) {
+          const x = rand() * w,
+            y = rand() * h * 0.89;
+          if (x < w * 0.12 || x > w * 0.88) dot(x, y, rand() > 0.84 ? "#fde3a7" : "#6c9395");
+        }
+        oval(moonX, moonY, size, size, "#ffdf9a");
+        if (crescent) {
+          const sky = getComputedStyle(canvas.parentElement).backgroundColor;
+          oval(moonX + Math.ceil(size * 0.46), moonY - Math.ceil(size * 0.25), size - 1, size - 1, sky);
+        }
+        for (let n = 0; n < 12; n++) {
+          rect(
+            moonX + rand() * size * 5 - size * 3,
+            moonY + rand() * size * 2,
+            size * rand() * 2 + 3,
+            1,
+            n % 4 ? "#709092" : "#fed69b",
+          );
+        }
+        for (let j = 0; j < 5; j++) {
+          let noise = 0;
+          for (let x = 0; x < w; x++) {
+            noise = noise * 0.89 + rand() - 0.5;
+            const u = x / w,
+              t = u * 14 + j * 1.6 + index * 0.6;
+            const ridge = 0.66 - j * 0.114 + Math.sin(t) * 0.083 + Math.cos(t * 2.15) * 0.042;
+            const y = lake - Math.round(peak * ridge * (0.6 + Math.abs(u - 0.5) * 0.8) + noise);
+            rect(x, y, 1, h - y, colors[j]);
+            if (j > 1 && rand() < 0.23) fir(x, y + 1, Math.floor(peak * (0.03 + 0.13 * rand())), colors[j]);
+          }
+        }
+        rect(0, lake, w, h - lake, colors[2]);
+        for (let n = 0; n < 112; n++) {
+          const x = rand() * w;
+          rect(
+            x,
+            lake + rand() * (h - lake),
+            1 + rand() * 9,
+            1,
+            Math.abs(moonX - x) < 8 ? "#efcb8d" : colors[1 + Math.floor(rand() * 4)],
+          );
+        }
+        const ink = colors[5];
+        for (let x = 0; x < w; x++) {
+          const edge = Math.abs(x / w - 0.5);
+          if (edge < 0.23) continue;
+          const y = h - (edge - 0.23) * peak * 0.91 + Math.sin(x * 0.2) * 1.6;
+          rect(x, y, 1, h - y, ink);
+          if (edge > 0.33 && rand() < 0.2) fir(x, y, Math.round(peak * (edge - 0.29) * (1 + rand() * 2.2)), ink);
+        }
+        const cx = Math.round(w * (crescent ? 0.83 : 0.17)),
+          cy = lake - 3;
+        rect(cx - 8, cy + 3, 16, 2, ink);
+        rect(cx - 6, cy - 3, 12, 7, ink);
+        for (let j = 0; j < 5; j++) rect(cx - 3 - j, cy - 8 + j, 7 + 2 * j, 1, ink);
+        rect(cx - 8, cy - 4, 17, 1, ink);
+        for (const k of [-4, 0, 3]) rect(cx + k, cy - 2, 2, 3, "#ffcd77");
+        if (!crescent) {
+          rect(cx - 4, cy - 10, 9, 3, ink);
+          for (let j = 0; j < 5; j++) rect(cx - 1 - j, cy - 15 + j, 3 + 2 * j, 1, ink);
+          rect(cx, cy - 18, 1, 5, ink);
+          rect(cx, cy - 10, 1, 2, "#fbd296");
+        }
+      }
+
       // The three directory illustrations use the same fixed pixel grid at every viewport size.
       function paintLandmark(canvas) {
         const landmark = canvas.dataset.landmark;
         const k = ["lantern", "bridge", "gate"].indexOf(landmark);
         const { width: w, height: h } = canvas;
-        const { rand, rect, oval } = pixelBrush(canvas, 327 + k * 427);
+        const { rand, rect, oval, fir } = pixelBrush(canvas, 327 + k * 427);
         const dark = document.documentElement.dataset.theme === "dark";
         const daylight = [
           ["#ffedbf", "#ffba62", "#eeb783", "#cb8b61", "#976646", "#425849", "#193f37", "#ffdb76", "#f9964c"],
@@ -3825,13 +5268,6 @@ test = ["npm test"]</pre>
           ["#283f54", "#fff0ba", "#385a6c", "#325368", "#274457", "#193344", "#102931", "#a4c46c", "#6b975f"],
         ];
         const [sky, sun, far, mid, near, pine, ink, hi, grass] = (dark ? evenings : daylight)[k];
-        function fir(x, y, r, c) {
-          for (let j = 0; j < r; j++) {
-            const v = Math.floor(j * (0.19 + 0.075 * Math.sin(j * 2.7)));
-            rect(x - v, y - r + j, v * 2 + 1, 1, c);
-          }
-          rect(x, y - 1, 1, 3, c);
-        }
         rect(0, 0, w, h, sky);
         if (dark) {
           for (let i = 0; i < w / 7; i++) rect(rand() * w, rand() * h * 0.58, 1, 1, rand() < 0.25 ? sun : far);

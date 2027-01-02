@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Custom skills · Bonsai</title>
+    <meta
+      name="description"
+      content="Turn a routine task into a skill your team can reuse. Keep the steps in the repo and load them whenever you need them."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://bonsaicode.ai/features/custom-skills/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Custom skills · Bonsai" />
+    <meta
+      property="og:description"
+      content="Turn a routine task into a skill your team can reuse. Keep the steps in the repo and load them whenever you need them."
+    />
+    <meta property="og:url" content="https://bonsaicode.ai/features/custom-skills/" />
+    <link rel="icon" href="../../bonsai.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../site.css" />
+    <script src="../../site.js" defer></script>
+    <script src="../../landscape.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="scene night feature" data-lake="custom-skills">
+      <canvas aria-hidden="true"></canvas>
+      <header class="wrap">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <details class="menu">
+          <summary>Features</summary>
+          <div>
+            <a href="../../features/parallel-agents/">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="../../icons.svg#parallel-agents" />
+              </svg>
+              Parallel agents
+            </a>
+            <a href="../../features/code-review/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+              Code review
+            </a>
+            <a href="../../features/models/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+              Models
+            </a>
+            <a href="../../features/sessions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
+              Sessions
+            </a>
+            <a href="../../features/permissions/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+              Permissions
+            </a>
+            <a href="../../features/project-memory/">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="../../icons.svg#project-memory" />
+              </svg>
+              Project memory
+            </a>
+            <a href="../../features/desktop-web/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop-web" /></svg>
+              Desktop &amp; web
+            </a>
+            <a aria-current="page" href="../../features/custom-skills/">
+              <svg aria-hidden="true" width="18" height="18">
+                <use href="../../icons.svg#custom-skills" />
+              </svg>
+              Custom skills
+            </a>
+            <a href="../../features/scripts-ci/">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#scripts-ci" /></svg>
+              Scripts &amp; CI
+            </a>
+            <a class="more-link" href="../../#more-features">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#more" /></svg>
+              More in Bonsai
+            </a>
+          </div>
+        </details>
+        <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
+        <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>
+        <button class="appearance" aria-label="Change theme" hidden>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#moon" /></svg>
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sun" /></svg>
+        </button>
+        <a class="cta" href="../../#install">Install</a>
+      </header>
+      <div id="main" tabindex="-1" class="hero wrap">
+        <div class="crumb">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#custom-skills" /></svg>
+          Custom skills
+        </div>
+        <h1>Write the checklist once.</h1>
+        <p>
+          Turn a routine task into a skill your team can reuse. Keep the steps in the repo and load them
+          whenever you need them.
+        </p>
+        <div class="showcase" data-switch>
+          <div class="ribbon">
+            <b>
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#folder" /></svg>
+              .bonsai/skills
+            </b>
+            <div class="choices" role="group" aria-label="Sample skill">
+              <button data-choice="0" aria-pressed="true">Release</button>
+              <button data-choice="1" aria-pressed="false">Migration</button>
+              <button data-choice="2" aria-pressed="false">Docs</button>
+            </div>
+          </div>
+          <div aria-live="polite">
+            <div data-panel="0">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#file" /></svg>
+                    release/SKILL.md
+                  </b>
+                  <ol>
+                    <li>Read commits since the last tag.</li>
+                    <li>Group changes by impact.</li>
+                    <li>Draft notes for review.</li>
+                  </ol>
+                </div>
+                <div>
+                  <code>› /skill release</code>
+                  <strong>Release notes</strong>
+                  <p>Fixes · Empty exports now include column names so billing imports can read them.</p>
+                </div>
+              </div>
+            </div>
+            <div data-panel="1">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#file" /></svg>
+                    migration/SKILL.md
+                  </b>
+                  <ol>
+                    <li>Read the proposed schema.</li>
+                    <li>Check existing rows.</li>
+                    <li>Flag unsafe defaults.</li>
+                  </ol>
+                </div>
+                <div>
+                  <code>› /skill migration</code>
+                  <strong>Migration review</strong>
+                  <p>
+                    The new currency field is required. Backfill existing rows before making it mandatory.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div data-panel="2">
+              <div class="phases">
+                <div>
+                  <b>
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#file" /></svg>
+                    docs/SKILL.md
+                  </b>
+                  <ol>
+                    <li>Read the changed flags.</li>
+                    <li>Compare the CLI examples.</li>
+                    <li>Draft a corrected example.</li>
+                  </ol>
+                </div>
+                <div>
+                  <code>› /skill docs</code>
+                  <strong>Guide update</strong>
+                  <p>
+                    The export command takes a destination now. Use
+                    <code>orchard export --out orders.csv</code>.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <a class="cta" href="#setup">
+          Create a skill
+          <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+    </div>
+    <main>
+      <section class="block" id="setup">
+        <div class="width split" data-switch>
+          <div>
+            <h2>Start with a Markdown file.</h2>
+            <div aria-live="polite">
+              <p data-panel="0">
+                Put
+                <code>SKILL.md</code>
+                in a named folder under
+                <code>.bonsai/skills/</code>. Trust the project and restart Bonsai to load the index.
+              </p>
+              <p data-panel="1">
+                Use
+                <code>/skills</code>
+                to see what’s available. Load a checklist into this chat with
+                <code>/skill</code>
+                followed by its name.
+              </p>
+            </div>
+            <div class="choices" role="group" aria-label="Skill setup">
+              <button data-choice="0" aria-pressed="true">Define</button>
+              <button data-choice="1" aria-pressed="false">Use</button>
+            </div>
+          </div>
+          <div class="terminal">
+            <div class="bar">
+              <span class="dots"></span>
+              <span data-panel="0">release/SKILL.md</span>
+              <span data-panel="1">bonsai / terminal</span>
+            </div>
+            <div class="transcript" aria-live="polite">
+              <div data-panel="0">
+                <strong>
+                  ---
+                  <br />
+                  name: release
+                  <br />
+                  description: Draft release notes
+                  <br />
+                  ---
+                </strong>
+                <span>Group changes since the last tag by impact. Stop at a draft.</span>
+              </div>
+              <div data-panel="1">
+                <strong>› /skills</strong>
+                <span>release · Draft release notes</span>
+                <strong>› /skill release</strong>
+                <span>Loaded release for this chat.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="tinted">
+        <div class="width feature-note">
+          <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#custom-skills" /></svg>
+          <div>
+            <h2>Only load what the task needs.</h2>
+            <p>
+              Bonsai sees a short description first. The full instructions enter the conversation when the
+              skill loads.
+            </p>
+          </div>
+          <a class="textlink" href="https://docs.bonsaicode.ai/skills.html">Skills guide</a>
+        </div>
+      </section>
+      <section class="block next">
+        <div class="width">
+          <h2>Try Bonsai in your project.</h2>
+          <p>Both the CLI and Desktop run the agent on your machine.</p>
+          <div class="get">
+            <a class="cta" href="../../#cli">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#cli" /></svg>
+              Install CLI
+            </a>
+            <a class="cta alt" href="../../#desktop">
+              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop" /></svg>
+              Get Desktop
+            </a>
+          </div>
+          <p>
+            Explore
+            <a class="textlink" href="../../features/scripts-ci/">Scripts &amp; CI</a>
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="scene">
+      <canvas aria-hidden="true"></canvas>
+      <div class="width">
+        <a href="../../" class="logo" aria-label="Bonsai home">
+          <img src="../../bonsai.svg" alt="" width="34" height="32" />
+          bonsai
+        </a>
+        <div class="links">
+          <a href="../../">Home</a>
+          <a href="../../#best-practices">Best practices</a>
+          <a href="https://docs.bonsaicode.ai/">Docs</a>
+          <a href="https://github.com/strozynskiw/bonsai">GitHub</a>
+          <a href="https://github.com/strozynskiw/bonsai/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
