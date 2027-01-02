@@ -26,55 +26,77 @@
     <a class="skip" href="#main">Skip to content</a>
     <div class="scene night feature">
       <canvas aria-hidden="true"></canvas>
-      <header class="wrap">
+      <header>
         <a href="../../" class="logo" aria-label="Bonsai home">
           <img src="../../bonsai.svg" alt="" width="34" height="32" />
           bonsai
         </a>
         <details class="menu">
           <summary>Features</summary>
-          <div>
-            <a href="../../features/parallel-agents/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
-              Parallel agents
-            </a>
-            <a href="../../features/code-review/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
-              Code review
-            </a>
-            <a href="../../features/models/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
-              Models
-            </a>
-            <a aria-current="page" href="../../features/sessions/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
-              Sessions
-            </a>
-            <a href="../../features/permissions/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
-              Permissions
-            </a>
-            <a href="../../features/project-memory/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#project-memory" /></svg>
-              Project memory
-            </a>
-            <a href="../../features/desktop-web/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop-web" /></svg>
-              Desktop &amp; web
-            </a>
-            <a href="../../features/custom-skills/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#custom-skills" /></svg>
-              Custom skills
-            </a>
-            <a href="../../features/scripts-ci/">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#scripts-ci" /></svg>
-              Scripts &amp; CI
-            </a>
-            <a class="more-link" href="../../#more-features">
-              <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#more" /></svg>
-              More in Bonsai
-            </a>
-          </div>
+          <nav id="features" aria-label="Features">
+            <div class="menu-groups wrap">
+              <section>
+                <canvas data-landmark="lantern" width="144" height="46" aria-hidden="true"></canvas>
+                <h2>Your workspace</h2>
+                <div id="links-lantern">
+                  <a href="../../features/desktop-web/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#desktop-web" /></svg>
+                    Desktop &amp; web
+                  </a>
+                  <a aria-current="page" href="../../features/sessions/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#sessions" /></svg>
+                    Sessions
+                  </a>
+                  <a href="../../features/project-memory/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#project-memory" /></svg>
+                    Project memory
+                  </a>
+                </div>
+              </section>
+              <section>
+                <canvas data-landmark="bridge" width="144" height="46" aria-hidden="true"></canvas>
+                <h2>Write &amp; review</h2>
+                <div id="links-bridge">
+                  <a href="../../features/models/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#models" /></svg>
+                    Models
+                  </a>
+                  <a href="../../features/parallel-agents/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#parallel-agents" /></svg>
+                    Parallel agents
+                  </a>
+                  <a href="../../features/code-review/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#code-review" /></svg>
+                    Code review
+                  </a>
+                </div>
+              </section>
+              <section>
+                <canvas data-landmark="gate" width="144" height="46" aria-hidden="true"></canvas>
+                <h2>Rules &amp; tools</h2>
+                <div id="links-gate">
+                  <a href="../../features/permissions/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#permissions" /></svg>
+                    Permissions
+                  </a>
+                  <a href="../../features/custom-skills/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#custom-skills" /></svg>
+                    Custom skills
+                  </a>
+                  <a href="../../features/scripts-ci/">
+                    <svg aria-hidden="true" width="18" height="18"><use href="../../icons.svg#scripts-ci" /></svg>
+                    Scripts &amp; CI
+                  </a>
+                </div>
+              </section>
+            </div>
+            <div class="menu-footer">
+              <div class="wrap">
+                <a class="textlink more-link" href="../../#more-features">More in Bonsai</a>
+                <a class="textlink" href="https://docs.bonsaicode.ai/">All documentation</a>
+              </div>
+            </div>
+          </nav>
         </details>
         <a class="docs" href="https://docs.bonsaicode.ai/">Docs</a>
         <a class="github" href="https://github.com/strozynskiw/bonsai">GitHub</a>

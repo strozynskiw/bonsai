@@ -175,13 +175,14 @@ canvas {
   inset: 0;
   z-index: -1;
 }
-:is(header, .get, nav .wrap, .logo, .repo-top, .prompt, .handoff-note, .more, .menu a, nav a) {
+:is(header, .get, .logo, .repo-top, .prompt, .handoff-note, .more, .menu a) {
   display: flex;
   align-items: center;
 }
 header {
   gap: 3.2%;
   padding-block: 16px;
+  padding-inline: max(6%, (100% - 1250px) / 2);
   font-size: 14px;
   font-weight: 600;
   min-height: 68px;
@@ -259,19 +260,17 @@ header .cta {
   margin-inline: -6px;
 }
 .appearance:hover,
-.menu a:hover,
+.menu-groups a:hover,
 .choices button:hover,
 .paths button:hover {
   background: var(--wash);
-}
-.menu {
-  position: relative;
 }
 .menu summary {
   font: inherit;
   padding-block: 8px;
 }
-.menu summary::after {
+.menu summary::after,
+.menu-groups button::after {
   content: "";
   width: 6px;
   height: 6px;
@@ -279,33 +278,82 @@ header .cta {
   border-width: 0 1.5px 1.5px 0;
   transform: translateY(-2px) rotate(45deg);
 }
-.menu[open] summary::after {
+.menu[open] summary::after,
+.menu-groups [aria-expanded="true"]::after {
   content: "";
   transform: translateY(2px) rotate(225deg);
 }
-.menu div {
+.menu[open] summary,
+.menu summary:hover {
+  color: var(--action);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 6px;
+}
+header:has(.menu[open]) {
+  margin-bottom: var(--menu-height, 0);
+  background: var(--surface);
+}
+.menu nav {
   position: absolute;
   top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
+  inset-inline: 0;
+  scroll-margin-top: 6rem;
   background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  padding: 6px;
-  min-width: 192px;
-  max-height: calc(100dvh - 80px);
-  overflow-y: auto;
-  box-shadow: 0 8px 26px #0e2e2726;
+  border-block: 1px solid var(--rule);
+  box-shadow: 0 7px 14px #1432290a;
 }
-.menu a {
-  white-space: nowrap;
+.menu-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4.6%;
+  padding-block: 20px 14px;
+}
+.menu-groups canvas {
+  height: clamp(46px, 7vw, 100px);
+  border-radius: 5px;
+  object-fit: cover;
+}
+html:not(.js) .menu-groups canvas {
+  display: none;
+}
+.menu-groups h2 {
+  margin: 12px 0 5px;
+  font-size: clamp(17px, 2.4vw, 22px);
+  letter-spacing: -0.038em;
+  line-height: 1.22;
+}
+.menu-groups a {
   gap: 10px;
-  padding: 10px;
+  min-height: 36px;
+  padding: 7px 6px;
+  margin-inline: -6px;
   border-radius: 6px;
+  font-size: 14px;
+  font-weight: 580;
+  line-height: 1.28;
 }
-.menu .more-link {
-  border-top: 1px solid var(--rule);
+.menu-groups svg {
+  flex-shrink: 0;
   color: var(--action);
+}
+.menu-groups [aria-current] {
+  background: var(--wash);
+}
+.menu-footer {
+  background: var(--paper);
+  border-top: 1px solid var(--rule);
+}
+.menu-footer .wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-block: 12px;
+}
+.menu-footer .textlink {
+  font-size: 13px;
 }
 .landscape {
   background: light-dark(#f7f6e8, #132e2d);
@@ -334,41 +382,6 @@ header .cta {
   display: block;
   margin-top: 12px;
   font-weight: 550;
-}
-nav {
-  border-bottom: 1px solid var(--rule);
-}
-nav .wrap {
-  justify-content: space-between;
-  gap: 0 10px;
-  flex-wrap: wrap;
-  padding-block: 6px;
-}
-nav a {
-  gap: 8px;
-  font-size: clamp(12px, 1.55vw, 15px);
-  min-height: 48px;
-  font-weight: 600;
-}
-nav svg {
-  color: var(--action);
-}
-@media (min-width: 1181px) and (max-width: 1340px) {
-  nav a {
-    font-size: 13px;
-    gap: 5px;
-  }
-}
-@media (max-width: 1180px) {
-  nav .wrap {
-    display: grid;
-    grid-template-columns: repeat(3, max-content);
-    max-width: 780px;
-    justify-content: space-evenly;
-  }
-  nav a {
-    min-height: 40px;
-  }
 }
 
 /* The sample project */
@@ -1333,6 +1346,9 @@ footer .logo {
 }
 
 @media (max-width: 760px) {
+  header {
+    padding-inline: 5%;
+  }
   .wrap,
   .width {
     width: 90%;
@@ -1340,12 +1356,6 @@ footer .logo {
   .cta {
     padding: 11px 12px;
     font-size: 13px;
-  }
-  nav a {
-    gap: 4px;
-  }
-  nav svg {
-    width: 15px;
   }
   .split {
     gap: 5%;
@@ -1361,12 +1371,6 @@ footer .logo {
   }
 }
 @media (max-width: 660px) {
-  nav .wrap {
-    gap: 0 6px;
-  }
-  nav a {
-    min-height: 39px;
-  }
   .workspace {
     grid-template-columns: 1fr;
   }
@@ -1414,6 +1418,49 @@ footer .logo {
     display: none;
   }
   header .cta {
+    font-size: 12px;
+  }
+  .menu-groups {
+    display: block;
+    padding-block: 6px;
+  }
+  .menu-groups section {
+    position: relative;
+  }
+  .menu-groups section + section {
+    border-top: 1px solid var(--rule);
+  }
+  .menu-groups h2 {
+    margin: 0;
+    font-size: 16px;
+  }
+  .menu-groups button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 51px;
+    padding: 8px 4px 8px 0;
+    text-align: left;
+  }
+  .menu-groups canvas {
+    position: absolute;
+    top: 11px;
+    right: 30px;
+    width: min(24vw, 91px);
+    height: 29px;
+    pointer-events: none;
+  }
+  .menu-groups section > div {
+    padding: 0 0 8px 6px;
+  }
+  .menu-groups a {
+    min-height: 42px;
+  }
+  .menu-footer .wrap {
+    padding-block: 8px;
+  }
+  .menu-footer .textlink {
     font-size: 12px;
   }
   .landscape .hero {
@@ -1566,9 +1613,6 @@ footer .logo {
   }
 }
 @media (max-width: 460px) {
-  nav svg {
-    display: none;
-  }
   .workspace .cta {
     font-size: 13px;
     padding-inline: 10px;
@@ -1605,13 +1649,6 @@ footer .logo {
     font-size: 12px;
     gap: 5px;
   }
-  nav .wrap {
-    grid-template-columns: repeat(3, 1fr);
-    text-align: center;
-  }
-  nav a {
-    justify-content: center;
-  }
   .install-targets {
     grid-template-columns: 1fr;
   }
@@ -1628,7 +1665,6 @@ footer .logo {
   .work .decision button,
   .copy,
   .cta,
-  nav a,
   .links a,
   .textlink {
     min-height: 44px;

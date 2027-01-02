@@ -56,14 +56,23 @@ class DesktopManifestTests(unittest.TestCase):
         pages = dict(re.findall(r'<template data-feature="([^"]+)">(.*?)</template>', site, re.S))
         home = site.split("<template ", 1)[0]
         links = re.compile(r'href="\?feature=([^"]+)"')
-        strip = home.split('<nav id="features"', 1)[1].split("</nav>", 1)[0]
-        self.assertCountEqual(links.findall(strip), pages.keys())
+        groups = {
+            "Your workspace": ["desktop-web", "sessions", "project-memory"],
+            "Write &amp; review": ["models", "parallel-agents", "code-review"],
+            "Rules &amp; tools": ["permissions", "custom-skills", "scripts-ci"],
+        }
         directory = home.split('id="more-features"', 1)[1].split("</section>", 1)[0]
         for slug in ("project-memory", "desktop-web", "custom-skills", "scripts-ci"):
             self.assertIn(slug, links.findall(directory))
         for name, view in {"": home, **pages}.items():
             with self.subTest(page=name):
                 menu = view.split('<details class="menu">', 1)[1].split("</details>", 1)[0]
+                self.assertEqual(view.count('<nav id="features"'), 1)
+                self.assertIn('<nav id="features"', menu)
+                sections = re.findall(r'<h2>(.*?)</h2>(.*?)</section>', menu, re.S)
+                self.assertEqual({title: links.findall(body) for title, body in sections}, groups)
+                self.assertIn('href="./#more-features"' if name else 'href="#more-features"', menu)
+                self.assertIn('href="https://docs.bonsaicode.ai/"', menu)
                 self.assertCountEqual(links.findall(menu), pages.keys())
                 current = re.findall(r'aria-current="page" href="\?feature=([^"]+)"', menu)
                 self.assertEqual(current, [name] if name else [])

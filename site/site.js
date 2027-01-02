@@ -31,6 +31,57 @@ applyTheme();
 themeButton.hidden = false;
 
 const menu = document.querySelector(".menu");
+const panel = menu.querySelector("nav");
+const compactMenu = matchMedia("(max-width: 610px)");
+const groups = Array.from(panel.querySelectorAll("section"));
+let expanded = panel.querySelector("[aria-current]")?.closest("section") || groups[0];
+
+// Keep the panel directly after its trigger in the tab order and make room above the hero.
+new ResizeObserver(() => {
+  menu.parentElement.style.setProperty("--menu-height", panel.offsetHeight + "px");
+}).observe(panel);
+
+function showGroups() {
+  for (const group of groups) {
+    const links = group.querySelector("div");
+    links.hidden = compactMenu.matches && group !== expanded;
+    group.querySelector("button")?.setAttribute("aria-expanded", String(!links.hidden));
+  }
+}
+
+function fitMenu() {
+  for (const group of groups) {
+    const heading = group.querySelector("h2");
+    const label = heading.textContent;
+    if (compactMenu.matches) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.setAttribute("aria-controls", group.querySelector("div").id);
+      button.addEventListener("click", () => {
+        expanded = expanded === group ? null : group;
+        showGroups();
+      });
+      heading.replaceChildren(button);
+    } else {
+      heading.textContent = label;
+    }
+  }
+  showGroups();
+}
+compactMenu.addEventListener("change", fitMenu);
+fitMenu();
+
+// Existing bookmarks pointed to the old feature strip.
+function openFeatures() {
+  if (location.hash === "#features") {
+    menu.open = true;
+    menu.querySelector("summary").focus({ preventScroll: true });
+    menu.parentElement.scrollIntoView();
+  }
+}
+window.addEventListener("hashchange", openFeatures);
+openFeatures();
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && menu.open) {
     menu.open = false;
@@ -39,6 +90,8 @@ document.addEventListener("keydown", (event) => {
 });
 for (const name of ["click", "focusin"]) {
   document.addEventListener(name, (event) => {
+    // Let pointer clicks finish before moving the content under the pointer.
+    if (name === "focusin" && !event.target.matches(":focus-visible")) return;
     if (!menu.contains(event.target) || (name === "click" && event.target.closest("a"))) menu.open = false;
   });
 }
