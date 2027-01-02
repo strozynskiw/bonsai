@@ -213,12 +213,11 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 )) as Arc<dyn crate::tool::Tool>
             });
         let mut goal_registry_cache = HashMap::new();
-        let base = Self::project_goal_tool(
+        let tool_registry = Self::project_goal_tool(
             agent.tool_registry_for_current_task().snapshot_extensions(),
             goal_tool.as_ref(),
             &mut goal_registry_cache,
         )?;
-        let tool_registry = state.policies.session_title.project_registry(base);
         let discovery = opening.map(|prompt| prompt.discovery).unwrap_or_default();
         if discovery == DiscoveryMode::BatchDraft
             && agent.mode == AgentMode::Planning
@@ -284,11 +283,10 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.goal_tool.as_ref(),
             &mut self.goal_registry_cache,
         )?;
-        let registry = self.state.policies.session_title.project_registry(base);
         let (dispatch, advertised) = self
             .tool_discovery
             .coding_reads(self.agent.grouped_coding_reads(self.agent.mode))
-            .project(registry)?;
+            .project(base)?;
         self.tool_registry = dispatch;
         self.tool_schema = self.agent.tool_schema_for_registry(&advertised);
         self.agent

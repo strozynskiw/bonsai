@@ -125,14 +125,9 @@ impl SessionTitleGuard {
         }
     }
 
-    pub(super) fn project_registry(&self, registry: Arc<ToolRegistry>) -> Arc<ToolRegistry> {
-        if self.policy.allows_initial_attempt() && !self.handled {
-            registry
-        } else {
-            registry.without("set_session_title")
-        }
-    }
-
+    /// Refuse title calls outside the one allowed attempt. The tool itself
+    /// stays advertised: tools come first in a request, so hiding it after the
+    /// attempt would discard the provider's prompt cache twice per user turn.
     pub(super) fn action_for(&mut self, tool_calls: &[ToolCall]) -> Option<SessionTitleAction> {
         let title_calls = tool_calls
             .iter()

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# A natural retry must recover the last substantive task and must not advertise
-# session-title metadata as an available action.
+# A natural retry must recover the last substantive task, and must send the same
+# tool list as before so the provider's prompt cache stays valid.
 set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 E2E_ASSERT_TRIES=80
 WAIT=0.3
-e2e_begin "09_continuation_resume: retry restores tools and skips title metadata"
+e2e_begin "09_continuation_resume: retry keeps the tool list and the task"
 
 provider_ready="$E2E_HOME/provider-url"
 provider_requests="$E2E_HOME/provider-requests.jsonl"
@@ -81,14 +81,14 @@ with open(request_log, encoding="utf-8") as stream:
 if len(requests) != 2:
     raise SystemExit(f"expected 2 provider requests, got {len(requests)}")
 
-tools = [
-    tool.get("function", {}).get("name")
-    for tool in requests[-1].get("tools", [])
-]
+first_tools, tools = (
+    [tool.get("function", {}).get("name") for tool in request.get("tools", [])]
+    for request in requests
+)
 if "bash" not in tools:
     raise SystemExit(f"continuation request did not restore bash: {tools}")
-if "set_session_title" in tools:
-    raise SystemExit(f"continuation request advertised set_session_title: {tools}")
+if requests[0].get("tools") != requests[1].get("tools"):
+    raise SystemExit(f"tool list changed on retry: {first_tools} -> {tools}")
 
 with sqlite3.connect(database_path) as database:
     row = database.execute(
@@ -106,7 +106,7 @@ with sqlite3.connect(database_path) as database:
         raise SystemExit(f"expected 2 substantive attempts, got {attempts}")
 PY
 then
-  _pass "retry schema has bash, omits title, and preserves the task identity"
+  _pass "retry keeps the tool list, bash and the task identity"
 else
   _fail "retry request or persisted task identity was incorrect"
 fi

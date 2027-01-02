@@ -264,7 +264,80 @@ async fn bare_continuation_rejects_title_churn_and_executes_real_work() {
     );
     let advertised_tools = advertised_tools.lock().await;
     assert_eq!(advertised_tools.len(), 3);
-    assert!(advertised_tools.iter().all(|names| names == &["bash"]));
+    assert!(
+        advertised_tools
+            .iter()
+            .all(|names| names == &advertised_tools[0]),
+        "a refused title must not change the tool list: {advertised_tools:?}"
+    );
+}
+
+/// Tools come first in a request, so a tool that comes and goes discards the
+/// provider's prompt cache and invalidates signed thinking.
+#[tokio::test]
+async fn the_tool_list_stays_the_same_within_and_across_turns() {
+    let fixture = TestFixture::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(MockTool::new(
+        "set_session_title",
+        "title changed",
+    )));
+    registry.register(Arc::new(SuccessfulBashTool));
+    let bash = |id: &str| {
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(id, "bash", r#"{"command":"ls"}"#)],
+            ..StreamedResponse::default()
+        })
+    };
+    let answer = || {
+        Ok(StreamedResponse {
+            content: "There is nothing to change.".to_string(),
+            ..StreamedResponse::default()
+        })
+    };
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "title-1",
+                "set_session_title",
+                r#"{"title":"List the files"}"#,
+            )],
+            ..StreamedResponse::default()
+        }),
+        bash("bash-1"),
+        answer(),
+        bash("bash-2"),
+        answer(),
+        answer(),
+    ]);
+    let advertised_tools = provider.tool_names();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        Arc::new(registry),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+
+    for prompt in [
+        "List the files here",
+        "Which of them are tests?",
+        "continue",
+    ] {
+        agent
+            .run(prompt, CancellationToken::new(), Arc::new(StdoutSink))
+            .await
+            .unwrap();
+    }
+
+    let advertised_tools = advertised_tools.lock().await;
+    assert_eq!(advertised_tools.len(), 6);
+    assert!(advertised_tools[0].contains(&"set_session_title".to_string()));
+    for names in advertised_tools.iter() {
+        assert_eq!(names, &advertised_tools[0]);
+    }
 }
 
 #[tokio::test]
